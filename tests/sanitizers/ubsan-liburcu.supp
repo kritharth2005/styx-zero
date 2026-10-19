@@ -1,0 +1,20 @@
+# UBSan runtime suppressions for the asan and fuzz presets.
+#
+# Only liburcu is compiled with -fsanitize-recover=alignment
+# (cmake/StyxLiburcu.cmake); every other check, and every check in Styx
+# code, is non-recoverable and ignores this file. halt_on_error=1 makes any
+# alignment report not listed here fatal (tests/sanitizers/ubsan_gate_canary.c
+# checks that).
+#
+# Each entry is one liburcu intrusive-list or sentinel-pointer idiom that
+# forms a member address on a non-object and never loads or stores through
+# it. Sites and evidence: docs/decisions/0002-liburcu-vendoring.md.
+# UBSan matches suppressions by function, not line; each function below
+# contains exactly the sites listed.
+
+# src/urcu-call-rcu-impl.h:927 and :934, cds_list_for_each_entry over call_rcu_data_list
+alignment:urcu_memb_barrier
+# src/urcu.c:254, cds_list_for_each_entry_safe over reader lists
+alignment:wait_for_readers
+# include/urcu/static/wfstack.h:145, CDS_WFS_END == (struct cds_wfs_head *)0x1
+alignment:_cds_wfs_push

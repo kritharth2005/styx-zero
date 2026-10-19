@@ -9,4 +9,9 @@ signature: userspace-rcu-0.15.7.tar.bz2.asc verified with GnuPG: good signature 
 license:  LGPL-2.1-or-later for the library sources (REUSE/SPDX tags per file, LICENSES/)
 use:      urcu-memb flavour only (feature 1 §4.3); built by cmake/StyxLiburcu.cmake
 contents: the release archive, unpacked (includes the generated configure script)
-local patches: none
+local patches (applied in this tree; each file in patches/ applies with `patch -p0` from this directory):
+          0001-call-rcu-allocate-call_rcu_data-with-its-alignment.patch
+              call_rcu_data_init() used malloc() for a struct aligned on
+              CAA_CACHE_LINE_SIZE (128 on x86), which is undefined behaviour that
+              UBSan reports. Still present on upstream master as of 2026-10-19.
+              See docs/decisions/0002-liburcu-vendoring.md.

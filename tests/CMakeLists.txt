@@ -21,3 +21,18 @@ set_source_files_properties(core/assert_ndebug_test.cpp
 styx_add_test_executable(styx_crypto_test
     crypto/hacl_vendored_test.cpp)
 target_link_libraries(styx_crypto_test PRIVATE styx::hacl)
+
+styx_add_test_executable(styx_session_test
+    session/urcu_vendored_test.cpp)
+target_link_libraries(styx_session_test PRIVATE styx::urcu_memb)
+
+if(STYX_SANITIZE MATCHES "undefined")
+    # Proves the liburcu UBSan exemption stays narrow (decision 0002): an
+    # alignment report outside the suppressed functions must still halt.
+    add_executable(ubsan_gate_canary sanitizers/ubsan_gate_canary.c)
+    target_compile_options(ubsan_gate_canary PRIVATE ${STYX_WARNING_FLAGS} ${STYX_URCU_UBSAN_RECOVER})
+    add_test(NAME UbsanGate.UnlistedAlignmentReportHalts COMMAND ubsan_gate_canary)
+    set_tests_properties(UbsanGate.UnlistedAlignmentReportHalts PROPERTIES
+        PASS_REGULAR_EXPRESSION "runtime error: member access within misaligned address"
+        FAIL_REGULAR_EXPRESSION "CANARY-CONTINUED")
+endif()

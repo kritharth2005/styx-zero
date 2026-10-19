@@ -443,9 +443,13 @@ static void call_rcu_data_init(struct call_rcu_data **crdpp,
 	int ret;
 	sigset_t newmask, oldmask;
 
-	crdp = malloc(sizeof(*crdp));
-	if (crdp == NULL)
-		urcu_die(errno);
+	/*
+	 * struct call_rcu_data is aligned on CAA_CACHE_LINE_SIZE, which can
+	 * exceed what malloc guarantees (alignof(max_align_t)).
+	 */
+	ret = posix_memalign((void **) &crdp, __alignof__(*crdp), sizeof(*crdp));
+	if (ret)
+		urcu_die(ret);
 	memset(crdp, '\0', sizeof(*crdp));
 	cds_wfcq_init(&crdp->cbs_head, &crdp->cbs_tail);
 	crdp->qlen = 0;

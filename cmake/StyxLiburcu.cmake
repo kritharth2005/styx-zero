@@ -1,0 +1,88 @@
+# Builds the vendored liburcu (third_party/liburcu, an autotools release
+# tarball) with its own configure script, and exposes styx::urcu_memb.
+# Feature 1 §4.3 uses the urcu-memb flavour only, so only src/ and include/
+# are built; doc/, tests/ and extras/ are skipped.
+# Decision record: docs/decisions/0002-liburcu-vendoring.md.
+
+include(ExternalProject)
+
+set(_urcu_src "${PROJECT_SOURCE_DIR}/third_party/liburcu")
+set(_urcu_prefix "${CMAKE_BINARY_DIR}/third_party/liburcu")
+set(_urcu_install "${_urcu_prefix}/install")
+
+find_program(STYX_MAKE_PROGRAM NAMES gmake make REQUIRED)
+cmake_host_system_information(RESULT _urcu_jobs QUERY NUMBER_OF_LOGICAL_CORES)
+
+# Same compiler, target flags (-m32 on i386) and sanitizers as the rest of
+# the build, so RCU code is instrumented like its callers.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _urcu_cfg)
+set(_urcu_san_flags ${STYX_SANITIZER_FLAGS})
+if(STYX_SANITIZE MATCHES "undefined")
+    # liburcu's intrusive-list and sentinel idioms trip UBSan's alignment
+    # check without any misaligned load or store. Making only that check
+    # recoverable, only here, lets tests/sanitizers/ubsan-liburcu.supp
+    # exempt the known functions while halt_on_error=1 keeps every other
+    # report fatal. Decision 0002 lists the sites.
+    set(STYX_URCU_UBSAN_RECOVER -fsanitize-recover=alignment)
+    list(APPEND _urcu_san_flags ${STYX_URCU_UBSAN_RECOVER})
+endif()
+list(JOIN _urcu_san_flags " " _urcu_san)
+set(_urcu_cflags "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_urcu_cfg}} ${_urcu_san}")
+set(_urcu_ldflags "${CMAKE_EXE_LINKER_FLAGS} ${_urcu_san}")
+
+set(_urcu_configure_args
+    --prefix=${_urcu_install}
+    --disable-shared
+    --enable-static
+    --with-pic
+    # Release tarball ships configure; never try to rerun automake.
+    --disable-maintainer-mode
+    --disable-dependency-tracking
+    # Implements uatomic with __atomic builtins. This is what makes
+    # liburcu's ThreadSanitizer annotations take effect
+    # (CONFIG_RCU_USE_ATOMIC_BUILTINS in include/urcu/arch/generic.h); used in
+    # every preset so TSan checks the same code the release build runs.
+    --enable-compiler-atomic-builtins)
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^i[3-6]86$")
+    list(APPEND _urcu_configure_args --host=i686-pc-linux-gnu)
+endif()
+
+set(_urcu_libs
+    "${_urcu_install}/lib/liburcu-memb.a"
+    "${_urcu_install}/lib/liburcu-common.a")
+
+ExternalProject_Add(liburcu_build
+    SOURCE_DIR "${_urcu_src}"
+    PREFIX "${_urcu_prefix}"
+    BINARY_DIR "${_urcu_prefix}/build"
+    INSTALL_DIR "${_urcu_install}"
+    CONFIGURE_COMMAND
+        ${CMAKE_COMMAND} -E env
+            "CC=${CMAKE_C_COMPILER}"
+            "CFLAGS=${_urcu_cflags}"
+            "LDFLAGS=${_urcu_ldflags}"
+        "<SOURCE_DIR>/configure" ${_urcu_configure_args}
+    BUILD_COMMAND ${STYX_MAKE_PROGRAM} -j${_urcu_jobs} -C src
+    INSTALL_COMMAND
+        ${STYX_MAKE_PROGRAM} -C include install
+        COMMAND ${STYX_MAKE_PROGRAM} -C src install
+    BUILD_BYPRODUCTS ${_urcu_libs}
+    # Build output goes to the log files under ${_urcu_prefix}; failures still
+    # print the log path.
+    LOG_CONFIGURE ON
+    LOG_BUILD ON
+    LOG_INSTALL ON
+    LOG_OUTPUT_ON_FAILURE ON)
+
+# Imported targets need their include directory to exist at configure time.
+file(MAKE_DIRECTORY "${_urcu_install}/include")
+
+find_package(Threads REQUIRED)
+
+add_library(styx_urcu_memb INTERFACE)
+add_library(styx::urcu_memb ALIAS styx_urcu_memb)
+add_dependencies(styx_urcu_memb liburcu_build)
+# SYSTEM: liburcu's headers are not ours to make -Wconversion clean.
+target_include_directories(styx_urcu_memb SYSTEM INTERFACE "${_urcu_install}/include")
+target_link_libraries(styx_urcu_memb INTERFACE ${_urcu_libs} Threads::Threads)
