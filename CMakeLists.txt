@@ -11,18 +11,19 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
-include(StyxToolchainCheck)
-include(StyxOptions)
-include(StyxSanitizers)
-include(StyxTargets)
-include(StyxLiburcu)
-
+# Before any configure-time compile check, so checks run in C++23 mode.
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 # No C++20 modules are used; skip the per-TU dependency scan they need.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+include(StyxToolchainCheck)
+include(StyxOptions)
+include(StyxSanitizers)
+include(StyxTargets)
+include(StyxLiburcu)
 
 add_subdirectory(src/styx/core)
 add_subdirectory(src/styx/crypto/generated/hacl)

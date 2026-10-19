@@ -5,6 +5,36 @@
 # Decision record: docs/decisions/0002-liburcu-vendoring.md.
 
 include(ExternalProject)
+include(CheckCSourceCompiles)
+include(CheckCXXSourceCompiles)
+
+# liburcu is configured with --enable-compiler-atomic-builtins (below), and its
+# include/urcu/uatomic/builtins.h #errors unless the preprocessor reports
+# every builtin it uses via __has_builtin. Check that here, in C (liburcu's
+# own sources) and in the project's C++ mode (Styx code that includes urcu),
+# so a broken toolchain fails at configure time rather than inside a header.
+# Decision 0004.
+set(_urcu_builtins_probe [=[
+#if defined(__has_builtin)
+#  if !__has_builtin(__atomic_store_n) || !__has_builtin(__atomic_load_n) \
+      || !__has_builtin(__atomic_exchange_n) || !__has_builtin(__atomic_compare_exchange_n) \
+      || !__has_builtin(__atomic_add_fetch) || !__has_builtin(__atomic_sub_fetch) \
+      || !__has_builtin(__atomic_or_fetch) || !__has_builtin(__atomic_thread_fence) \
+      || !__has_builtin(__atomic_signal_fence)
+#    error "__has_builtin does not report the __atomic builtins liburcu requires"
+#  endif
+#endif
+int main(void) { return 0; }
+]=])
+check_c_source_compiles("${_urcu_builtins_probe}" STYX_C_HAS_BUILTIN_ATOMICS)
+check_cxx_source_compiles("${_urcu_builtins_probe}" STYX_CXX_HAS_BUILTIN_ATOMICS)
+if(NOT STYX_C_HAS_BUILTIN_ATOMICS OR NOT STYX_CXX_HAS_BUILTIN_ATOMICS)
+    message(FATAL_ERROR
+        "This compiler's __has_builtin does not report the __atomic builtins "
+        "(C: ${STYX_C_HAS_BUILTIN_ATOMICS}, C++23: ${STYX_CXX_HAS_BUILTIN_ATOMICS}); "
+        "liburcu's compiler-atomic-builtins mode cannot be used. Clang 17 has this "
+        "bug; use Clang 18+ (docs/decisions/0004-clang-18-floor.md).")
+endif()
 
 set(_urcu_src "${PROJECT_SOURCE_DIR}/third_party/liburcu")
 set(_urcu_prefix "${CMAKE_BINARY_DIR}/third_party/liburcu")
