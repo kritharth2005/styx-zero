@@ -17,3 +17,7 @@ styx_add_test_executable(styx_core_test
 target_link_libraries(styx_core_test PRIVATE styx::core)
 set_source_files_properties(core/assert_ndebug_test.cpp
     PROPERTIES COMPILE_DEFINITIONS NDEBUG)
+
+styx_add_test_executable(styx_crypto_test
+    crypto/hacl_vendored_test.cpp)
+target_link_libraries(styx_crypto_test PRIVATE styx::hacl)

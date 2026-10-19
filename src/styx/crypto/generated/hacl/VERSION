@@ -1,0 +1,9 @@
+name:     HACL* (with EverCrypt dispatch layer and Vale x86-64 assembly)
+upstream: https://github.com/hacl-star/hacl-star
+commit:   504c2987452f87fe44bce9b9f12e19d6e051761f (main, 2026-04-10, "[CI] regenerate hints and dist")
+subtree:  dist/gcc-compatible, dist/karamel/include, dist/karamel/krmllib/dist/minimal
+toolchain (from INFO.txt): F* 7b347386330d0e5a331a220535b6f15288903234,
+          Karamel 254e099bd586b17461845f6b0cab44c3ef5080e9, Vale 0.3.19
+license:  MIT (dist/LICENSE.txt, copied as LICENSE.txt)
+produced: tools/regen/vendor-hacl.sh; files copied unmodified
+decision: docs/decisions/0001-k4-hacl-packaging.md
