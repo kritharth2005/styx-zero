@@ -58,6 +58,7 @@ if(STYX_SANITIZE MATCHES "undefined")
 endif()
 list(JOIN _urcu_san_flags " " _urcu_san)
 set(_urcu_cflags "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_urcu_cfg}} ${_urcu_san}")
+set(_urcu_cxxflags "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_urcu_cfg}} ${_urcu_san}")
 set(_urcu_ldflags "${CMAKE_EXE_LINKER_FLAGS} ${_urcu_san}")
 
 set(_urcu_configure_args
@@ -89,8 +90,13 @@ ExternalProject_Add(liburcu_build
     INSTALL_DIR "${_urcu_install}"
     CONFIGURE_COMMAND
         ${CMAKE_COMMAND} -E env
+            # configure also requires a C++11 compiler. Pass ours explicitly,
+            # or it falls back to whatever `g++` is on PATH: missing in a
+            # minimal image, and the wrong compiler in a Clang job.
             "CC=${CMAKE_C_COMPILER}"
+            "CXX=${CMAKE_CXX_COMPILER}"
             "CFLAGS=${_urcu_cflags}"
+            "CXXFLAGS=${_urcu_cxxflags}"
             "LDFLAGS=${_urcu_ldflags}"
         "<SOURCE_DIR>/configure" ${_urcu_configure_args}
     BUILD_COMMAND ${STYX_MAKE_PROGRAM} -j${_urcu_jobs} -C src
@@ -104,6 +110,21 @@ ExternalProject_Add(liburcu_build
     LOG_BUILD ON
     LOG_INSTALL ON
     LOG_OUTPUT_ON_FAILURE ON)
+
+# Rebuild liburcu from scratch whenever its vendored sources change (a version
+# bump or a local patch). Without this, neither ExternalProject nor liburcu's
+# own make (configured with --disable-dependency-tracking) notices a changed
+# header, and an existing build tree keeps the old object code.
+file(GLOB_RECURSE _urcu_inputs CONFIGURE_DEPENDS
+    "${_urcu_src}/src/*" "${_urcu_src}/include/*")
+list(APPEND _urcu_inputs "${_urcu_src}/configure")
+ExternalProject_Add_Step(liburcu_build fresh_tree
+    COMMENT "liburcu sources changed: starting from an empty build tree"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf <BINARY_DIR> <INSTALL_DIR>/lib
+    COMMAND ${CMAKE_COMMAND} -E make_directory <BINARY_DIR>
+    DEPENDEES patch
+    DEPENDERS configure
+    DEPENDS ${_urcu_inputs})
 
 # Imported targets need their include directory to exist at configure time.
 file(MAKE_DIRECTORY "${_urcu_install}/include")
