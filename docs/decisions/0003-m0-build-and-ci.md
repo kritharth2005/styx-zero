@@ -61,11 +61,36 @@ a 32-bit build. These are the choices the document leaves open.
   - `tools/lint/run-clang-tidy.sh` runs it over first-party sources. CI runs it
     against the Clang 18 fuzz build, whose compile database is the only one
     containing every first-party file.
+  - Linting only the fuzz build is sufficient; verified 2026-10-19 in the
+    `ubuntu:24.04` container with Clang 18.1.3. The fuzz compile database
+    has every first-party TU the release one has, plus `fuzz/` and the UBSan
+    canary. For each shared TU, the preprocessed lines that come from
+    first-party files are identical between release and fuzz. First-party code
+    has only `NDEBUG` (defined in both) and architecture conditionals, and no
+    sanitizer or fuzzing conditionals. So no first-party code is compiled out
+    or changed in the fuzz build, and clang-tidy does not need a separate
+    release run. Re-check if first-party code gains a build-variant
+    conditional.
   - Locally, clang-tidy 18 cannot parse GCC 16's libstdc++. It was run with
     Ubuntu 24.04's libstdc++ 14 headers (`-nostdinc++ -isystem ...`), which
     matches what CI sees. It was clean with clang-tidy 18.1.1 and 18.1.8. A
     mutation (unbraced `if`) makes the script fail with exit 123.
-  - CI does not check formatting yet.
+  - CI checks formatting with clang-format 18 (`tools/lint/check-format.sh`,
+    `--dry-run --Werror`).
+- **Local CI** (`tools/ci/run-local.sh`): runs every CI job in an
+  `ubuntu:24.04` container (`tools/ci/Dockerfile`) with the packages
+  the workflow installs. It adds g++-14, because the runner image ships it
+  and Clang 18 builds against the newest libstdc++ it finds. `tools/ci/jobs.sh`
+  mirrors the job steps of `ci.yml` and must be kept in step with it. Known
+  differences from the runner: CMake is Ubuntu's 3.28.3 (the project's
+  minimum) instead of the runner's newer preinstalled CMake, and a container
+  cannot lower `vm.mmap_rnd_bits` (a host-wide setting). If TSan fails for that
+  reason, `TSAN_LAUNCH="setarch -R"` disables ASLR for the tsan tests only.
+- **Test counts differ by preset on purpose.**
+  `UbsanGate.UnlistedAlignmentReportHalts` checks that an unlisted UBSan
+  alignment report halts the process, so it is built only when UBSan is on
+  (asan, fuzz). Every other test runs in every preset, including the
+  liburcu alignment regression test (decision 0002).
 
 ## M0 gate
 
@@ -75,6 +100,7 @@ M0 is complete only when CI is green on all of:
 - i386 (GCC 13, `-m32`)
 - fuzz (Clang 18, libFuzzer)
 - clang-tidy 18
+- clang-format 18 (`--dry-run --Werror`)
 
 ## Not done in M0
 

@@ -24,6 +24,14 @@ through `ExternalProject`. It uses the same compiler, `-m32` and sanitizer
 flags as the rest of the build, builds only `src/` and `include/`, and
 exposes `styx::urcu_memb` (static `liburcu-memb.a` + `liburcu-common.a`).
 
+Any change under `third_party/liburcu/src`, `include` or `configure` (a
+version bump or a local patch) makes the build start from an empty liburcu
+build tree (`fresh_tree` step). Neither ExternalProject nor liburcu's make
+(configured with `--disable-dependency-tracking`) otherwise notices a changed
+header. Without this step, reverting patch 0001 left an existing build running
+the patched code, and restoring it left the unpatched code. Both were observed
+before the fix, and the rebuild was verified after it.
+
 Configure options worth noting:
 
 - `--enable-compiler-atomic-builtins` in **every** preset. liburcu's
@@ -48,7 +56,7 @@ accesses on it.
 
 - Found by the asan preset (`urcu-call-rcu-impl.h:450`, misaligned
   `struct call_rcu_data`).
-- Still present on upstream `master` (checked 2026-10-19 through the GitHub API).
+- Still present on upstream `master` at commit `645fdc9b720606440a3b1ed74ad394e8eaad796b` (2026-07-28; checked 2026-10-19 through the GitHub API).
 - Whether it reports depends on heap layout. With the patch reverted, the
   same binary halts or passes depending on the gtest flags passed. That is
   because flag parsing shifts where the struct lands in ASan's size-class
@@ -56,16 +64,25 @@ accesses on it.
   → exit 0.
 - No current impact found: no aligned vector moves in `liburcu-memb.a`
   (release build, `objdump`).
+- Regression test: `UrcuVendoredTest.CallRcuDataHasItsDeclaredAlignment`
+  checks that the default and eight newly created `call_rcu_data` are
+  `CAA_CACHE_LINE_SIZE`-aligned. It needs no sanitizer and runs in every preset.
+  With the patch reverted it fails in debug and release (8 of 8 misaligned)
+  and in asan (UBSan halts at the unlisted allocation site). In tsan it
+  passes even unpatched, because TSan's allocator happens to return 128-aligned
+  blocks for this size, so the bug does not occur there.
 - Fix: `posix_memalign(.., __alignof__(*crdp), ..)`. It is freed with `free()`,
   which accepts it. Patch file:
   `third_party/liburcu/patches/0001-call-rcu-allocate-call_rcu_data-with-its-alignment.patch`.
   The vendored tree carries it applied; the commit before it is the pristine
   tarball.
-- **Upstream report:** drafted with a standalone reproducer (pristine
-  0.15.7, glibc `malloc`, `-fsanitize=alignment`: 5 of 5 runs report
-  line 450; with the patch, none do). It will be filed at
-  https://bugs.lttng.org/projects/urcu after owner review. Record the
-  ticket URL here once filed.
+- **Upstream report:** draft in
+  [`docs/upstream/liburcu-call-rcu-data-alignment.md`](../upstream/liburcu-call-rcu-data-alignment.md),
+  with a standalone reproducer (pristine 0.15.7, glibc `malloc`,
+  `-fsanitize=alignment`: 5 of 5 runs report line 450; with the patch, none
+  do). It cites upstream master at `645fdc9b` (checked 2026-10-19). Not
+  filed yet: it goes to https://bugs.lttng.org/projects/urcu after owner
+  review. Record the ticket URL here once filed.
 
 ## UBSan alignment exemption (exact sites)
 
@@ -120,8 +137,22 @@ fully checked.
   not listed) halts the process (exit 1), when heap layout makes the
   pointer misaligned (see above).
 
-Running a test binary outside ctest needs the same `UBSAN_OPTIONS`;
-otherwise the listed sites abort it.
+**Symbolization.** Suppressions match by function name, so the runtime must
+symbolize. GCC's runtime does this internally. Clang's needs an external
+`llvm-symbolizer`: without one, nothing matches and the liburcu tests fail. That
+fails closed, but CI must not depend on luck. `cmake/StyxSanitizers.cmake`
+therefore finds the `llvm-symbolizer` installed beside the Clang in use and
+fails configure if there is none (on Ubuntu, package `llvm-18`). It prepends
+that directory to `PATH` for every test.
+
+**Canary under Clang.** The halt is an `abort()` (`abort_on_error=1`), which
+ctest counts as a failure even when the output matches. So the canary runs
+through `tests/sanitizers/run_canary.cmake`. That script passes only if the
+process ended non-zero, the alignment report is present, and
+`CANARY-CONTINUED` is absent.
+
+Running a test binary outside ctest needs the same `UBSAN_OPTIONS` (and, with
+Clang, `llvm-symbolizer` on `PATH`); otherwise the listed sites abort it.
 
 ## Re-verification on every liburcu bump (required)
 
