@@ -6,7 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
+#include <bit>
+#include <cstdint>
 #include <thread>
 
 namespace {
@@ -84,6 +87,32 @@ TEST(UrcuVendoredTest, SynchronizeWaitsForReaderOnAnotherThread)
 
     releaser.join();
     reader.join();
+}
+
+// Regression test for third_party/liburcu patch 0001 (decision 0002).
+// struct call_rcu_data is declared __aligned__(CAA_CACHE_LINE_SIZE), 128 bytes
+// on x86, and upstream allocated it with malloc(), which guarantees only 16.
+// This checks the addresses directly, so it runs in every preset and does not
+// depend on UBSan or on heap layout happening to expose the bug.
+TEST(UrcuVendoredTest, CallRcuDataHasItsDeclaredAlignment)
+{
+    auto const aligned = [](call_rcu_data const* crdp) {
+        return std::bit_cast<std::uintptr_t>(crdp) % CAA_CACHE_LINE_SIZE == 0;
+    };
+
+    call_rcu_data* const shared = urcu_memb_get_default_call_rcu_data();
+    ASSERT_NE(shared, nullptr);
+    EXPECT_TRUE(aligned(shared));
+
+    std::array<call_rcu_data*, 8> own{};
+    for (call_rcu_data*& crdp : own) {
+        crdp = urcu_memb_create_call_rcu_data(0, -1);
+        ASSERT_NE(crdp, nullptr);
+        EXPECT_TRUE(aligned(crdp));
+    }
+    for (call_rcu_data* const crdp : own) {
+        urcu_memb_call_rcu_data_free(crdp);
+    }
 }
 
 } // namespace
