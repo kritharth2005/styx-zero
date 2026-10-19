@@ -30,3 +30,28 @@ if(STYX_SANITIZER_FLAGS)
     add_compile_options(${STYX_SANITIZER_FLAGS})
     add_link_options(${STYX_SANITIZER_FLAGS})
 endif()
+
+# Clang's sanitizer runtimes name functions in reports only through an
+# external llvm-symbolizer; GCC's runtime symbolizes internally. The UBSan
+# suppressions (tests/sanitizers/ubsan-liburcu.supp) match by function name,
+# so without a symbolizer they match nothing and every exempted liburcu site
+# fails the run. Use the llvm-symbolizer installed with this clang (same
+# LLVM release), and fail at configure time if there is none. The runtimes
+# look it up on PATH, so STYX_SANITIZER_TEST_ENV prepends its directory; it is
+# a single entry so it survives gtest_discover_tests' argument parsing, and
+# it is applied to every test (ENVIRONMENT_MODIFICATION).
+set(STYX_SANITIZER_TEST_ENV "")
+if(STYX_SANITIZER_FLAGS AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    file(REAL_PATH "${CMAKE_CXX_COMPILER}" _styx_clang_real)
+    get_filename_component(_styx_clang_dir "${_styx_clang_real}" DIRECTORY)
+    find_program(STYX_LLVM_SYMBOLIZER NAMES llvm-symbolizer
+        HINTS "${_styx_clang_dir}" NO_DEFAULT_PATH)
+    if(NOT STYX_LLVM_SYMBOLIZER)
+        string(REGEX MATCH "^[0-9]+" _styx_clang_major "${CMAKE_CXX_COMPILER_VERSION}")
+        message(FATAL_ERROR
+            "Sanitizer builds with Clang need llvm-symbolizer next to the compiler "
+            "(${_styx_clang_dir}); on Ubuntu install llvm-${_styx_clang_major}.")
+    endif()
+    get_filename_component(_styx_symbolizer_dir "${STYX_LLVM_SYMBOLIZER}" DIRECTORY)
+    set(STYX_SANITIZER_TEST_ENV "PATH=path_list_prepend:${_styx_symbolizer_dir}")
+endif()

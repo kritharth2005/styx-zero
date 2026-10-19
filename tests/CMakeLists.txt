@@ -7,7 +7,12 @@ function(styx_add_test_executable name)
     target_link_libraries(${name} PRIVATE GTest::gtest_main)
     # PRE_TEST: list tests when ctest runs, not at build time, so building
     # never executes a freshly linked binary.
-    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
+    if(STYX_SANITIZER_TEST_ENV)
+        gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST
+            PROPERTIES ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+    else()
+        gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
+    endif()
 endfunction()
 
 styx_add_test_executable(styx_core_test
@@ -31,8 +36,12 @@ if(STYX_SANITIZE MATCHES "undefined")
     # alignment report outside the suppressed functions must still halt.
     add_executable(ubsan_gate_canary sanitizers/ubsan_gate_canary.c)
     target_compile_options(ubsan_gate_canary PRIVATE ${STYX_WARNING_FLAGS} ${STYX_URCU_UBSAN_RECOVER})
-    add_test(NAME UbsanGate.UnlistedAlignmentReportHalts COMMAND ubsan_gate_canary)
+    # A script judges the run because the halt is an abort() signal under
+    # Clang (abort_on_error=1), which ctest counts as a failure regardless
+    # of PASS_REGULAR_EXPRESSION.
+    add_test(NAME UbsanGate.UnlistedAlignmentReportHalts
+        COMMAND ${CMAKE_COMMAND} -D CANARY=$<TARGET_FILE:ubsan_gate_canary>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/sanitizers/run_canary.cmake)
     set_tests_properties(UbsanGate.UnlistedAlignmentReportHalts PROPERTIES
-        PASS_REGULAR_EXPRESSION "runtime error: member access within misaligned address"
-        FAIL_REGULAR_EXPRESSION "CANARY-CONTINUED")
+        ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endif()

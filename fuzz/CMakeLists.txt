@@ -12,3 +12,5 @@ endfunction()
 styx_add_fuzz_target(fuzz_toolchain_smoke toolchain_smoke.cpp)
 target_link_libraries(fuzz_toolchain_smoke PRIVATE styx::core)
 add_test(NAME fuzz_toolchain_smoke COMMAND fuzz_toolchain_smoke -runs=10000)
+set_tests_properties(fuzz_toolchain_smoke PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
