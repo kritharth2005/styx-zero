@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# The steps of each job in .github/workflows/ci.yml, for running locally in
+# the tools/ci container (tools/ci/run-local.sh). Keep in step with ci.yml.
+#
+# Usage: tools/ci/jobs.sh [job...]
+#   jobs: gcc-13/<preset> clang-18/<preset> (preset: debug release asan tsan),
+#         i386 fuzz clang-tidy format. Default: all of them.
+set -uo pipefail
+
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+logs=${LOGS:-/tmp/styx-ci-logs}
+mkdir -p "$logs"
+
+preset_job() { # <cc> <cxx> <preset>
+    local launch=()
+    if [[ $3 == tsan && -n ${TSAN_LAUNCH:-} ]]; then
+        read -ra launch <<<"$TSAN_LAUNCH"
+    fi
+    rm -rf "build/$3"
+    CC=$1 CXX=$2 cmake --preset "$3" &&
+        cmake --build --preset "$3" &&
+        "${launch[@]}" ctest --preset "$3"
+}
+
+run_job() {
+    case $1 in
+    gcc-13/*) preset_job gcc-13 g++-13 "${1#*/}" ;;
+    clang-18/*) preset_job clang-18 clang++-18 "${1#*/}" ;;
+    i386)
+        rm -rf build/i386
+        CC=gcc-13 CXX=g++-13 cmake --preset i386 &&
+            cmake --build --preset i386 &&
+            file build/i386/tests/styx_core_test | tee /dev/stderr | grep -q 'ELF 32-bit' &&
+            ctest --preset i386
+        ;;
+    fuzz | clang-tidy)
+        rm -rf build/fuzz
+        cmake --preset fuzz -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 &&
+            cmake --build --preset fuzz &&
+            if [[ $1 == fuzz ]]; then
+                ctest --preset fuzz
+            else
+                CLANG_TIDY=clang-tidy-18 tools/lint/run-clang-tidy.sh build/fuzz
+            fi
+        ;;
+    format) CLANG_FORMAT=clang-format-18 tools/lint/check-format.sh ;;
+    *) echo "unknown job: $1" >&2; return 2 ;;
+    esac
+}
+
+all=()
+for c in gcc-13 clang-18; do
+    for p in debug release asan tsan; do all+=("$c/$p"); done
+done
+all+=(i386 fuzz clang-tidy format)
+(($#)) && all=("$@")
+
+failed=0
+for job in "${all[@]}"; do
+    log="$logs/${job//\//_}.log"
+    if run_job "$job" >"$log" 2>&1; then
+        printf 'PASS  %-16s %s\n' "$job" "$(grep -ahE 'tests passed' "$log" | tail -1)"
+    else
+        printf 'FAIL  %-16s see %s\n' "$job" "$log"
+        failed=1
+    fi
+done
+exit $failed

@@ -1,0 +1,13 @@
+# Local stand-in for the GitHub Actions ubuntu-24.04 runner, with the same
+# packages the CI jobs install (.github/workflows/ci.yml). g++-14 is included
+# because the runner image ships it, and Clang uses the newest libstdc++ it
+# finds. CMake is Ubuntu's 3.28.3, the project's minimum.
+# Usage: tools/ci/run-local.sh
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git make file python3 cmake ninja-build \
+        gcc-13 g++-13 gcc-13-multilib g++-13-multilib gcc-multilib g++-multilib g++-14 \
+        clang-18 llvm-18 libclang-rt-18-dev libfuzzer-18-dev clang-tidy-18 clang-format-18 \
+    && rm -rf /var/lib/apt/lists/*
+RUN git config --global --add safe.directory '*'
