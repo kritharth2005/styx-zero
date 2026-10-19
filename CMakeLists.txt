@@ -1,0 +1,37 @@
+cmake_minimum_required(VERSION 3.28)
+
+project(styx
+    VERSION 0.0.0
+    DESCRIPTION "Styx VPN"
+    LANGUAGES C CXX)
+
+if(PROJECT_IS_TOP_LEVEL AND CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+    message(FATAL_ERROR "In-source builds are not supported; use a preset (cmake --preset debug).")
+endif()
+
+list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+
+include(StyxToolchainCheck)
+include(StyxOptions)
+include(StyxSanitizers)
+include(StyxTargets)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+# No C++20 modules are used; skip the per-TU dependency scan they need.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_subdirectory(src/styx/core)
+
+if(STYX_BUILD_TESTS)
+    enable_testing()
+    # SYSTEM: our -Werror warning set must not apply to GoogleTest's headers.
+    add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL SYSTEM)
+    add_subdirectory(tests)
+endif()
+
+if(STYX_FUZZ)
+    add_subdirectory(fuzz)
+endif()

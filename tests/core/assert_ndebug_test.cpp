@@ -1,0 +1,18 @@
+// Compiled with NDEBUG forced on (see tests/CMakeLists.txt), so this checks
+// that STYX_ASSERT does not follow <cassert>'s convention in any build type.
+#ifndef NDEBUG
+#error "this translation unit must be compiled with NDEBUG"
+#endif
+
+#include "styx/core/assert.hpp"
+
+namespace {
+volatile bool always_false = false; // volatile: keep the check out of constant folding
+} // namespace
+
+void assert_false_with_ndebug();
+
+void assert_false_with_ndebug()
+{
+    STYX_ASSERT(always_false);
+}
