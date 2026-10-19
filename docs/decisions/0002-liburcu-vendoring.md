@@ -30,8 +30,8 @@ Configure options worth noting:
   ThreadSanitizer annotations only take effect with
   `CONFIG_RCU_USE_ATOMIC_BUILTINS` (`include/urcu/arch/generic.h`).
   Using it in all presets means TSan checks the same uatomic code that release
-  runs. Easy to change: one line. It has not been benchmarked against the
-  inline-asm uatomic; M4's micro-benchmark covers the read side.
+  runs. Confirmed by the owner (2026-10-19). It has not been benchmarked
+  against the inline-asm uatomic; M4's micro-benchmark covers the read side.
 - `--disable-maintainer-mode`, so that file timestamps from a git checkout
   never trigger an automake rerun.
 - The sys_membarrier fallback is left at upstream's default, which falls
@@ -61,7 +61,11 @@ accesses on it.
   `third_party/liburcu/patches/0001-call-rcu-allocate-call_rcu_data-with-its-alignment.patch`.
   The vendored tree carries it applied; the commit before it is the pristine
   tarball.
-- **Open:** report upstream. Not filed; it needs the owner's go-ahead.
+- **Upstream report:** drafted with a standalone reproducer (pristine
+  0.15.7, glibc `malloc`, `-fsanitize=alignment`: 5 of 5 runs report
+  line 450; with the patch, none do). It will be filed at
+  https://bugs.lttng.org/projects/urcu after owner review. Record the
+  ticket URL here once filed.
 
 ## UBSan alignment exemption (exact sites)
 
@@ -118,3 +122,20 @@ fully checked.
 
 Running a test binary outside ctest needs the same `UBSAN_OPTIONS`;
 otherwise the listed sites abort it.
+
+## Re-verification on every liburcu bump (required)
+
+The exemption is tied to 0.15.7's code. Any change to `third_party/liburcu`
+(version bump, new patch) must, in the same change:
+
+1. Re-apply or drop patch 0001 depending on whether upstream fixed it, and
+   update `VERSION`.
+2. Rebuild liburcu with recoverable UBSan and **no suppressions**, run the
+   liburcu tests, and list every alignment report with its function
+   (the method in "Attribution" above).
+3. Confirm each report is still one of the idioms in the table, and still
+   reached only from liburcu's own translation units. Update the table, line
+   numbers and `tests/sanitizers/ubsan-liburcu.supp` to match exactly.
+   Remove entries that no longer fire, and treat any new report as a
+   finding to investigate, not something to add to the list by default.
+4. Confirm `UbsanGate.UnlistedAlignmentReportHalts` still passes.

@@ -1,6 +1,6 @@
 # 0001: K4, HACL\* packaging and CPU dispatch
 
-**Status:** decided for M0. **One sub-item needs the owner (AVX-512, below).**
+**Status:** decided. AVX-512 gap accepted by the owner for now (2026-10-19); revisit in feature 5.
 **Date:** 2026-10-19
 
 ## Context
@@ -58,7 +58,7 @@ Verified at runtime on the dev machine (i7-12700H: AVX2, BMI2, ADX, no
 AVX-512) by `HaclVendoredTest.CpuDetectionIsConsistent` under debug, release,
 asan and tsan: `vec128=1 vec256=1 bmi2_adx=1`.
 
-## Gap: no AVX-512 ChaCha20-Poly1305 (needs owner decision)
+## Gap: no AVX-512 ChaCha20-Poly1305 (accepted for now)
 
 K4 lists AVX-512 as an expected path. **HACL\* at this commit has no AVX-512
 ChaCha20-Poly1305.** `EverCrypt_AutoConfig2` detects AVX-512
@@ -80,8 +80,13 @@ Options for the owner:
 2. Add an unverified AVX-512 implementation behind the same dispatch. That
    would weaken the "verified crypto" property the dependency was chosen for.
 
-Until decided, the build follows option 1, the only one that requires no
-new code.
+**Decision (owner, 2026-10-19): option 1.** AVX2 (`Simd256`) is the top
+x86-64 ChaCha20-Poly1305 path for now. **Revisit in feature 5 (parallel
+crypto pipeline)**, with measured numbers: AVX2 cycles per byte from the
+M4/feature 5 micro-benchmarks at 64, 512 and 1420-byte payloads, on
+AVX-512-capable hardware, compared against a candidate AVX-512
+implementation. Any AVX-512 path must also state what it does to the
+"verified crypto" property.
 
 ## Other observations (for later checks, not decided here)
 
