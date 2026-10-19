@@ -1,0 +1,6 @@
+# Build trees (presets write to build/<preset>; CLion writes cmake-build-*)
+/build/
+/cmake-build-*/
+
+# IDE state
+/.idea/
