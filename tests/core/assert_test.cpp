@@ -46,10 +46,13 @@ TEST_F(AssertTest, UsableAsSingleStatementInUnbracedIfElse)
 {
     bool const flag = false;
     int taken = 0;
+    // Deliberately unbraced: this is the case the do/while(false) wrapper exists for.
+    // NOLINTBEGIN(readability-braces-around-statements)
     if (flag)
         STYX_ASSERT(false);
     else
         taken = 1;
+    // NOLINTEND(readability-braces-around-statements)
     EXPECT_EQ(taken, 1);
 }
 

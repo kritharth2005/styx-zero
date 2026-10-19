@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <cstddef>
 #include <thread>
 
 namespace {
@@ -17,13 +16,18 @@ struct Node {
     rcu_head head;
 };
 
+// call_rcu callbacks receive only the rcu_head, so the result has to be
+// reachable without a context pointer.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<int> reclaimed{0};
 
+// liburcu's C API passes ownership through a bare rcu_head*; there is no
+// owner<> type to carry it. Test-only: Styx frees keypairs into a slab.
 void reclaim(rcu_head* head)
 {
     Node* const node = caa_container_of(head, Node, head);
     reclaimed.fetch_add(node->value, std::memory_order_relaxed);
-    delete node;
+    delete node; // NOLINT(cppcoreguidelines-owning-memory)
 }
 
 TEST(UrcuVendoredTest, PublishReadAndDeferredReclaim)
@@ -32,7 +36,7 @@ TEST(UrcuVendoredTest, PublishReadAndDeferredReclaim)
     urcu_memb_register_thread();
 
     Node* slot = nullptr;
-    Node* const fresh = new Node{7, {}};
+    Node* const fresh = new Node{7, {}}; // NOLINT(cppcoreguidelines-owning-memory)
     rcu_assign_pointer(slot, fresh);
 
     urcu_memb_read_lock();
@@ -61,15 +65,17 @@ TEST(UrcuVendoredTest, SynchronizeWaitsForReaderOnAnotherThread)
         urcu_memb_register_thread();
         urcu_memb_read_lock();
         in_section.store(true, std::memory_order_release);
-        while (!release.load(std::memory_order_acquire))
+        while (!release.load(std::memory_order_acquire)) {
             std::this_thread::yield();
+        }
         left_section.store(true, std::memory_order_release);
         urcu_memb_read_unlock();
         urcu_memb_unregister_thread();
     });
 
-    while (!in_section.load(std::memory_order_acquire))
+    while (!in_section.load(std::memory_order_acquire)) {
         std::this_thread::yield();
+    }
 
     std::thread releaser([&] { release.store(true, std::memory_order_release); });
     urcu_memb_synchronize_rcu();

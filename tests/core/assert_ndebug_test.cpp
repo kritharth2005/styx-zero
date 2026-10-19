@@ -7,7 +7,9 @@
 #include "styx/core/assert.hpp"
 
 namespace {
-volatile bool always_false = false; // volatile: keep the check out of constant folding
+// Mutable and volatile on purpose: keeps the check out of constant folding.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+bool volatile always_false = false;
 } // namespace
 
 void assert_false_with_ndebug();

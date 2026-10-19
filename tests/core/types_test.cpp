@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
@@ -14,12 +15,12 @@ static_assert(std::numeric_limits<styx::u64>::digits == 64);
 static_assert(std::numeric_limits<styx::u32>::digits == 32);
 static_assert(std::numeric_limits<styx::u16>::digits == 16);
 static_assert(std::numeric_limits<styx::u8>::digits == 8);
-static_assert(std::numeric_limits<styx::i64>::digits == 63);
+static_assert(std::numeric_limits<styx::i64>::digits + 1 == 64); // digits excludes the sign bit
 
 TEST(TypesTest, U64HoldsFullRangeOnEveryTarget)
 {
     styx::u64 const max = std::numeric_limits<styx::u64>::max();
-    EXPECT_EQ(max, 0xFFFF'FFFF'FFFF'FFFFull);
+    EXPECT_EQ(max, 0xFFFF'FFFF'FFFF'FFFFULL);
 }
 
 } // namespace

@@ -42,13 +42,40 @@ a 32-bit build. These are the choices the document leaves open.
   building never executes a freshly linked binary. That keeps the i386 build
   from depending on running test binaries during the build.
 - **CI** (`.github/workflows/ci.yml`) pins the minimum compilers (GCC 13,
-  Clang 17) on `ubuntu-24.04`, so the floor stated in CLAUDE.md is what
-  gets tested. `actions/checkout` is pinned by commit SHA. The tsan job
+  Clang 18; decision 0004) on `ubuntu-24.04`, so the floor stated in
+  CLAUDE.md is what gets tested. `actions/checkout` is pinned by commit SHA. The tsan job
   lowers `vm.mmap_rnd_bits` to 28 because TSan's shadow layout fails with
   the runner kernel's default ASLR entropy.
 
+- **Formatting and linting** (added at the owner's request):
+  - `.clang-format` (clang-format 17+) matches the existing style: 4-space
+    indent, 100 columns, east const, `T* p`, braces on their own line for
+    functions. `third_party/.clang-format` and
+    `src/styx/crypto/generated/.clang-format` disable formatting for vendored
+    and generated code.
+  - `.clang-tidy` (clang-tidy 18) enables bugprone, cert, clang-analyzer,
+    concurrency, cppcoreguidelines, misc, modernize, performance,
+    portability and readability, with every warning an error. Each disabled
+    check and tuned option has its reason in the file. Code-level exceptions
+    are individual `NOLINT`s with a reason beside them.
+  - `tools/lint/run-clang-tidy.sh` runs it over first-party sources. CI runs it
+    against the Clang 18 fuzz build, whose compile database is the only one
+    containing every first-party file.
+  - Locally, clang-tidy 18 cannot parse GCC 16's libstdc++. It was run with
+    Ubuntu 24.04's libstdc++ 14 headers (`-nostdinc++ -isystem ...`), which
+    matches what CI sees. It was clean with clang-tidy 18.1.1 and 18.1.8. A
+    mutation (unbraced `if`) makes the script fail with exit 123.
+  - CI does not check formatting yet.
+
+## M0 gate
+
+M0 is complete only when CI is green on all of:
+- GCC 13: debug, release, asan, tsan
+- Clang 18: debug, release, asan, tsan
+- i386 (GCC 13, `-m32`)
+- fuzz (Clang 18, libFuzzer)
+- clang-tidy 18
+
 ## Not done in M0
 
-- `.clang-format` / `.clang-tidy` are listed in feature 1 §8, but M0 does not
-  require them and their contents are style choices for the owner.
 - No `netns` CI job yet. The first such test arrives in M5.

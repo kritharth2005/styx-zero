@@ -15,19 +15,24 @@ extern "C" {
 
 namespace {
 
+// Taking a function's address forces the linker to resolve the symbol. The
+// volatile copy stops the compiler from folding the comparison (and GCC's
+// -Waddress from rejecting it as always true).
+template <typename F>
+bool linked(F* fn)
+{
+    F* volatile copy = fn;
+    return copy != nullptr;
+}
+
 TEST(HaclVendoredTest, EntryPointsForFeature1PrimitivesLink)
 {
-    // Taking each address forces the linker to resolve the symbol.
-    void const* const entry_points[] = {
-        reinterpret_cast<void const*>(&EverCrypt_Chacha20Poly1305_aead_encrypt),
-        reinterpret_cast<void const*>(&EverCrypt_Chacha20Poly1305_aead_decrypt),
-        reinterpret_cast<void const*>(&EverCrypt_Curve25519_scalarmult),
-        reinterpret_cast<void const*>(&EverCrypt_Curve25519_secret_to_public),
-        reinterpret_cast<void const*>(&Hacl_Hash_Blake2s_hash_with_key),
-        reinterpret_cast<void const*>(&Lib_Memzero0_memzero0),
-    };
-    for (void const* p : entry_points)
-        EXPECT_NE(p, nullptr);
+    EXPECT_TRUE(linked(&EverCrypt_Chacha20Poly1305_aead_encrypt));
+    EXPECT_TRUE(linked(&EverCrypt_Chacha20Poly1305_aead_decrypt));
+    EXPECT_TRUE(linked(&EverCrypt_Curve25519_scalarmult));
+    EXPECT_TRUE(linked(&EverCrypt_Curve25519_secret_to_public));
+    EXPECT_TRUE(linked(&Hacl_Hash_Blake2s_hash_with_key));
+    EXPECT_TRUE(linked(&Lib_Memzero0_memzero0));
 }
 
 TEST(HaclVendoredTest, CpuDetectionIsConsistent)

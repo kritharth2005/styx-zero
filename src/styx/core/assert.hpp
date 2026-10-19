@@ -16,12 +16,15 @@
 namespace styx::core::detail {
 
 [[noreturn, gnu::cold, gnu::noinline]] void assert_fail(char const* expr, char const* file,
-                                                         int line, char const* func) noexcept;
+                                                        int line, char const* func) noexcept;
 
 } // namespace styx::core::detail
 
-#define STYX_ASSERT(cond)                                                                    \
-    do {                                                                                     \
-        if (!(cond)) [[unlikely]]                                                            \
-            ::styx::core::detail::assert_fail(#cond, __FILE__, __LINE__, __func__);          \
+// A macro, not a function: it must stringize `cond` and capture the call
+// site's __FILE__ and __LINE__.
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
+#define STYX_ASSERT(cond)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) [[unlikely]]                                                                  \
+            ::styx::core::detail::assert_fail(#cond, __FILE__, __LINE__, __func__);                \
     } while (false)

@@ -5,12 +5,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size)
 {
+    std::span<std::uint8_t const> const input{data, size};
     styx::u64 sum = 0;
-    for (std::size_t i = 0; i < size; ++i)
-        sum += data[i];
-    STYX_ASSERT(sum <= static_cast<styx::u64>(size) * 255u);
+    for (std::uint8_t const byte : input) {
+        sum += byte;
+    }
+    STYX_ASSERT(sum <= static_cast<styx::u64>(input.size()) * 255U);
     return 0;
 }

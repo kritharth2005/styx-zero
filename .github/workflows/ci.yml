@@ -1,6 +1,6 @@
 # Feature 1, M0 gate: every preset on GCC and Clang at the minimum supported
 # versions (CLAUDE.md: GCC 13+, Clang 18+; decision 0004), the 32-bit
-# integer-width build (feature 1, A3) and the libFuzzer build.
+# integer-width build (feature 1, A3), the libFuzzer build and clang-tidy.
 # Tests needing root (label "netns") get a privileged job when the first one
 # lands (M5).
 name: ci
@@ -79,3 +79,20 @@ jobs:
       - run: cmake --build --preset fuzz
       - run: ctest --preset fuzz
 
+  clang-tidy:
+    name: clang-tidy-18
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build clang-18 clang-tidy-18 libclang-rt-18-dev libfuzzer-18-dev
+      # The fuzz preset's compile database is the only one that contains every
+      # first-party source (tests, the UBSan canary and the fuzz targets). It
+      # is built so liburcu's installed headers and HACL*'s config.h exist.
+      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+      - run: cmake --build --preset fuzz
+      - run: tools/lint/run-clang-tidy.sh build/fuzz
+        env:
+          CLANG_TIDY: clang-tidy-18

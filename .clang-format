@@ -1,0 +1,40 @@
+# clang-format 17. Vendored (third_party/) and generated (*/generated/) code
+# is excluded by DisableFormat files in those directories.
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++20 # clang-format 17 has no c++23 value; Latest would track future syntax
+ColumnLimit: 100
+IndentWidth: 4
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+IndentCaseLabels: false
+NamespaceIndentation: None
+FixNamespaceComments: true
+PointerAlignment: Left
+ReferenceAlignment: Left
+QualifierAlignment: Right   # east const: `int const x`, `char const* p`
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: false
+  AfterStruct: false
+  AfterEnum: false
+  AfterNamespace: false
+  AfterControlStatement: Never
+  BeforeElse: false
+  BeforeCatch: false
+  SplitEmptyFunction: true
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortLambdasOnASingleLine: Inline
+AlwaysBreakTemplateDeclarations: Yes
+BreakConstructorInitializers: BeforeComma
+PackConstructorInitializers: Never
+SpaceAfterTemplateKeyword: true
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive
+---
+Language: Json
+DisableFormat: true

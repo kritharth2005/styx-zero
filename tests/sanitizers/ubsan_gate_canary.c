@@ -19,7 +19,9 @@ static int __attribute__((noinline)) read_wide(struct wide const* w)
 int main(void)
 {
     static unsigned char buf[256] __attribute__((aligned(64)));
-    volatile uintptr_t offset = 8; /* volatile: keep the misalignment opaque */
+    uintptr_t volatile offset = 8; /* volatile: keep the misalignment opaque */
+    /* The misaligned cast is the point of this test. */
+    /* NOLINTNEXTLINE(bugprone-casting-through-void) */
     struct wide const* w = (struct wide const*)(void const*)(buf + offset);
     int const v = read_wide(w);
     printf("CANARY-CONTINUED %d\n", v);
