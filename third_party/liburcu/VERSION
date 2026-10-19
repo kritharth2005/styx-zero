@@ -1,0 +1,12 @@
+name:     Userspace RCU (liburcu)
+version:  0.15.7
+upstream: https://github.com/urcu/userspace-rcu (https://liburcu.org)
+commit:   bbc6bc94901aebe6380e4e798858b995a8d3fd5d (tag v0.15.7, tagged 2026-09-11)
+archive:  https://lttng.org/files/urcu/userspace-rcu-0.15.7.tar.bz2
+sha256:   2556b83adc0f9b3ac8024e613e17d014d04c4c49110604ce55fcb14eae32edd3
+signature: userspace-rcu-0.15.7.tar.bz2.asc verified with GnuPG: good signature from
+          Mathieu Desnoyers, key 2A0B 4ED9 15F2 D3FA 45F5 B162 1728 0A97 8118 6ACF
+license:  LGPL-2.1-or-later for the library sources (REUSE/SPDX tags per file, LICENSES/)
+use:      urcu-memb flavour only (feature 1 §4.3); built by cmake/StyxLiburcu.cmake
+contents: the release archive, unpacked (includes the generated configure script)
+local patches: none
