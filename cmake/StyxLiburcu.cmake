@@ -14,18 +14,24 @@ include(CheckCXXSourceCompiles)
 # own sources) and in the project's C++ mode (Styx code that includes urcu),
 # so a broken toolchain fails at configure time rather than inside a header.
 # Decision 0004.
-set(_urcu_builtins_probe [=[
-#if defined(__has_builtin)
-#  if !__has_builtin(__atomic_store_n) || !__has_builtin(__atomic_load_n) \
-      || !__has_builtin(__atomic_exchange_n) || !__has_builtin(__atomic_compare_exchange_n) \
-      || !__has_builtin(__atomic_add_fetch) || !__has_builtin(__atomic_sub_fetch) \
-      || !__has_builtin(__atomic_or_fetch) || !__has_builtin(__atomic_thread_fence) \
-      || !__has_builtin(__atomic_signal_fence)
-#    error "__has_builtin does not report the __atomic builtins liburcu requires"
-#  endif
-#endif
-int main(void) { return 0; }
-]=])
+#
+# The probe must contain no backslashes: check_*_source_compiles are macros,
+# which re-evaluate escapes in their arguments (policy CMP0219, warned about
+# by CMake 4.x). A bracket argument does not help, since the escapes are
+# re-read when the macro expands ${SOURCE}. So each builtin gets its own #if
+# instead of one #if joined with line continuations.
+set(_urcu_required_builtins
+    __atomic_store_n __atomic_load_n __atomic_exchange_n
+    __atomic_compare_exchange_n __atomic_add_fetch __atomic_sub_fetch
+    __atomic_or_fetch __atomic_thread_fence __atomic_signal_fence)
+set(_urcu_builtins_probe "#if defined(__has_builtin)\n")
+foreach(_b IN LISTS _urcu_required_builtins)
+    string(APPEND _urcu_builtins_probe
+        "#  if !__has_builtin(${_b})\n"
+        "#    error \"__has_builtin does not report ${_b}, which liburcu requires\"\n"
+        "#  endif\n")
+endforeach()
+string(APPEND _urcu_builtins_probe "#endif\nint main(void) { return 0; }\n")
 check_c_source_compiles("${_urcu_builtins_probe}" STYX_C_HAS_BUILTIN_ATOMICS)
 check_cxx_source_compiles("${_urcu_builtins_probe}" STYX_CXX_HAS_BUILTIN_ATOMICS)
 if(NOT STYX_C_HAS_BUILTIN_ATOMICS OR NOT STYX_CXX_HAS_BUILTIN_ATOMICS)

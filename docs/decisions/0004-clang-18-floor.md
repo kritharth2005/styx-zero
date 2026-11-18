@@ -38,6 +38,18 @@ Note: a `#warning` in each branch of `#if` is **not** a valid probe on
 Clang 17 in C++23 mode, because it also emits `#warning`s from skipped branches.
 The probes above use `#error`/`static_assert` instead.
 
+Update 2026-11-18:
+- **Probe rewritten.** The configure probe now has one `#if !__has_builtin(x)`
+  block per builtin, with no line continuations, to avoid CMake's CMP0219
+  warning. It tests the same nine builtins in the same C and C++23 modes.
+  Verified: GCC 13 and Clang 18 pass, and a fake required builtin fails
+  configure with both.
+- **Clang 17.0.6 does not show the bug.** Ubuntu 24.04's `clang-17`
+  (17.0.6) reports all nine builtins correctly in C++17/20/23, with both the
+  old and the new probe, so the bug seen on 17.0.1 is gone there. The floor
+  stays at 18, enforced by `cmake/StyxToolchainCheck.cmake`, until the owner
+  decides otherwise.
+
 ## Outcome
 
 - CLAUDE.md: "Clang 18+" (was 17+).
