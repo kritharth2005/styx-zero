@@ -24,22 +24,63 @@ set(_urcu_required_builtins
     __atomic_store_n __atomic_load_n __atomic_exchange_n
     __atomic_compare_exchange_n __atomic_add_fetch __atomic_sub_fetch
     __atomic_or_fetch __atomic_thread_fence __atomic_signal_fence)
-set(_urcu_builtins_probe "#if defined(__has_builtin)\n")
-foreach(_b IN LISTS _urcu_required_builtins)
-    string(APPEND _urcu_builtins_probe
-        "#  if !__has_builtin(${_b})\n"
-        "#    error \"__has_builtin does not report ${_b}, which liburcu requires\"\n"
-        "#  endif\n")
-endforeach()
-string(APPEND _urcu_builtins_probe "#endif\nint main(void) { return 0; }\n")
+function(_styx_builtins_probe out)  # ARGN: the builtins to require
+    set(_src "#if defined(__has_builtin)\n")
+    foreach(_b IN LISTS ARGN)
+        string(APPEND _src
+            "#  if !__has_builtin(${_b})\n"
+            "#    error \"__has_builtin does not report ${_b}, which liburcu requires\"\n"
+            "#  endif\n")
+    endforeach()
+    string(APPEND _src "#endif\nint main(void) { return 0; }\n")
+    set(${out} "${_src}" PARENT_SCOPE)
+endfunction()
+
+_styx_builtins_probe(_urcu_builtins_probe ${_urcu_required_builtins})
 check_c_source_compiles("${_urcu_builtins_probe}" STYX_C_HAS_BUILTIN_ATOMICS)
 check_cxx_source_compiles("${_urcu_builtins_probe}" STYX_CXX_HAS_BUILTIN_ATOMICS)
 if(NOT STYX_C_HAS_BUILTIN_ATOMICS OR NOT STYX_CXX_HAS_BUILTIN_ATOMICS)
+    # Name what is missing: re-check each builtin alone, only for the failing
+    # language(s). This runs only on failure, so a good toolchain still costs
+    # two try_compiles.
+    set(_urcu_missing "")
+    set(CMAKE_REQUIRED_QUIET ON)
+    foreach(_lang C CXX)
+        if(STYX_${_lang}_HAS_BUILTIN_ATOMICS)
+            continue()
+        endif()
+        set(_lang_missing "")
+        foreach(_b IN LISTS _urcu_required_builtins)
+            _styx_builtins_probe(_one ${_b})
+            if(_lang STREQUAL "C")
+                check_c_source_compiles("${_one}" STYX_C_HAS_BUILTIN${_b})
+            else()
+                check_cxx_source_compiles("${_one}" STYX_CXX_HAS_BUILTIN${_b})
+            endif()
+            if(NOT STYX_${_lang}_HAS_BUILTIN${_b})
+                list(APPEND _lang_missing ${_b})
+            endif()
+        endforeach()
+        if(_lang STREQUAL "C")
+            set(_label "C")
+        else()
+            set(_label "C++${CMAKE_CXX_STANDARD}")
+        endif()
+        if(_lang_missing)
+            list(JOIN _lang_missing ", " _lang_missing)
+        else()
+            # Every builtin passes alone, so the probe failed for another
+            # reason (a broken compiler or flags).
+            set(_lang_missing "none alone, so the probe failed for another reason (see CMakeFiles/CMakeConfigureLog.yaml)")
+        endif()
+        string(APPEND _urcu_missing "\n  ${_label}: ${_lang_missing}")
+    endforeach()
+    unset(CMAKE_REQUIRED_QUIET)
     message(FATAL_ERROR
-        "This compiler's __has_builtin does not report the __atomic builtins "
-        "(C: ${STYX_C_HAS_BUILTIN_ATOMICS}, C++23: ${STYX_CXX_HAS_BUILTIN_ATOMICS}); "
-        "liburcu's compiler-atomic-builtins mode cannot be used. Clang 17 has this "
-        "bug; use Clang 18+ (docs/decisions/0004-clang-18-floor.md).")
+        "This compiler's __has_builtin does not report __atomic builtins that "
+        "liburcu's compiler-atomic-builtins mode requires. Missing:${_urcu_missing}\n"
+        "Clang 17.0.1 has this bug in C++20/23 mode; use Clang 18+ "
+        "(docs/decisions/0004-clang-18-floor.md).")
 endif()
 
 set(_urcu_src "${PROJECT_SOURCE_DIR}/third_party/liburcu")
