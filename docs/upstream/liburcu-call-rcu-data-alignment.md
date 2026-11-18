@@ -2,17 +2,20 @@
 DRAFT, not filed. Owner review required before filing (decision 0002).
 Destination: https://bugs.lttng.org/projects/urcu (the GitHub mirror has
 issues disabled); the patch can also go to review.lttng.org or a PR on the
-GitHub mirror. After filing, record the ticket URL in
+GitHub mirror. lttng-dev, Gerrit and GitHub showed no existing report
+(2026-11-18); bugs.lttng.org blocks automated search, so check it by hand
+first. After filing, record the ticket URL in
 docs/decisions/0002-liburcu-vendoring.md.
 -->
 
 Subject: call_rcu_data_init() allocates over-aligned struct call_rcu_data with malloc()
 
 **Affected versions:** 0.15.7 (tag v0.15.7, commit bbc6bc94901aebe6380e4e798858b995a8d3fd5d).
-Still present on master at commit 645fdc9b720606440a3b1ed74ad394e8eaad796b
-(2026-07-28, "Use the official 'Autoconf-exception-macro' SPDX License ID"),
-checked 2026-10-19: the `malloc()` is at `src/urcu-call-rcu-impl.h:446` and the
-`__aligned__(CAA_CACHE_LINE_SIZE)` at line 58.
+Still present on master at commit a6df537ffa987b8c68601be24ef17cf937d389c1
+(2026-11-17, "rculfhash: set resize_initiated before queuing the resize work")
+and on stable-0.15 at 34291578, checked 2026-11-18: the `malloc()` is at
+`src/urcu-call-rcu-impl.h:446` and the `__aligned__(CAA_CACHE_LINE_SIZE)` at
+line 58.
 
 **Arch:** x86-64 (any arch where CAA_CACHE_LINE_SIZE > alignof(max_align_t))
 
@@ -90,4 +93,13 @@ address 0x55abb8940040 for type 'struct call_rcu_data', which requires 128 byte 
 
 The existing `free(crdp)` in `call_rcu_data_free()` remains valid for
 `posix_memalign()` memory. With this change, the reproducer no longer reports
-line 450.
+line 450, nor any of the later member accesses through `crdp`. In
+`-fsanitize-recover=alignment` mode, those accesses account for most of the
+45 distinct report sites seen without the fix.
+
+Separately, UBSan also flags a few idioms that form a member address on a
+non-object without dereferencing it. Examples are `cds_list_for_each_entry`
+ending on the static `call_rcu_data_list` head (line 927), `urcu.c:254` and
+`CDS_WFS_END` in `wfstack.h:145`. Whether line 927 fires depends on where the
+list head lands in `.bss`, so with `-fno-sanitize-recover` the fixed
+reproducer may halt there instead. Those are not part of this report.

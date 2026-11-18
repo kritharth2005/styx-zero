@@ -56,7 +56,7 @@ accesses on it.
 
 - Found by the asan preset (`urcu-call-rcu-impl.h:450`, misaligned
   `struct call_rcu_data`).
-- Still present on upstream `master` at commit `645fdc9b720606440a3b1ed74ad394e8eaad796b` (2026-07-28; checked 2026-10-19 through the GitHub API).
+- Still present upstream as of 2026-11-18 (see "Upstream status" below).
 - Whether it reports depends on heap layout. With the patch reverted, the
   same binary halts or passes depending on the gtest flags passed. That is
   because flag parsing shifts where the struct lands in ASan's size-class
@@ -79,10 +79,55 @@ accesses on it.
 - **Upstream report:** draft in
   [`docs/upstream/liburcu-call-rcu-data-alignment.md`](../upstream/liburcu-call-rcu-data-alignment.md),
   with a standalone reproducer (pristine 0.15.7, glibc `malloc`,
-  `-fsanitize=alignment`: 5 of 5 runs report line 450; with the patch, none
-  do). It cites upstream master at `645fdc9b` (checked 2026-10-19). Not
-  filed yet: it goes to https://bugs.lttng.org/projects/urcu after owner
-  review. Record the ticket URL here once filed.
+  `-fsanitize=alignment`: 5 of 5 runs report line 450; with the patch, line
+  450 and every access through `crdp` no longer report). Still needed: no
+  existing report was found (below). Not filed yet: it goes to
+  https://bugs.lttng.org/projects/urcu after owner review. Record the ticket
+  URL here once filed.
+
+### Upstream status (checked 2026-11-18)
+
+Path taken: **stay on 0.15.7 with patch 0001**. No release fixes the bug, and
+master does not either, so there is no upstream change to align the patch with.
+
+- **Latest release:** still `v0.15.7` (`bbc6bc94`). No newer tag on
+  git.lttng.org or the GitHub mirror.
+- **master:** `a6df537ffa987b8c68601be24ef17cf937d389c1` (2026-11-17,
+  "rculfhash: set resize_initiated before queuing the resize work").
+  **stable-0.15:** `34291578` (same change, unreleased).
+- **Code:** `call_rcu_data_init()` still does `crdp = malloc(sizeof(*crdp))`
+  at `src/urcu-call-rcu-impl.h:446` in all three. The file is byte-identical
+  between v0.15.7 and master, and patch 0001 applies cleanly to master.
+  `src/urcu.c` and `include/urcu/static/wfstack.h` are also unchanged, so the
+  exemption table below still holds. The other `malloc` in that file (line 839,
+  `free_all_cpu_call_rcu_data`) allocates a pointer array and is not affected.
+  No upstream commit adds `posix_memalign` or another aligned allocator here
+  (`git log -S posix_memalign --all`).
+- **Reproduced** against the pristine 0.15.7 tarball (sha256 matches
+  `VERSION`), GCC 16.2.1, the draft's exact build: 5 of 5 runs halt at line
+  450. In recover mode, unpatched shows 45 distinct report sites, most of
+  them accesses through `crdp`. Patched shows only the exempted idioms. Under
+  `-fno-sanitize-recover`, the patched reproducer can then halt at line 927
+  (exempt site 1, `container_of` on a static list head). Whether it does
+  depends on where `.bss` lands: it did in the no-recover build and not in the
+  recover build.
+- **Existing reports searched:**
+  - lttng-dev archive, every month from 2019-01 to 2026-11
+    (https://lists.lttng.org/pipermail/lttng-dev/): no report. The only
+    `call_rcu_data_init` hits are unrelated: a 2020-08 race report, the 2022-09
+    signal-masking RFC and a 2023-03 TSan report. A related but different bug,
+    `struct urcu_bp_reader` alignment
+    (https://lists.lttng.org/pipermail/lttng-dev/2020-June/029655.html), was
+    fixed in 0.14.1 / 0.13.4.
+  - Gerrit (https://review.lttng.org, project `userspace-rcu`): no change
+    mentions `posix_memalign`, and no open change touches the file.
+  - GitHub mirror: issues are disabled, and no PR matches.
+  - **bugs.lttng.org was not checked.** It blocks automated clients. Search
+    it by hand for "call_rcu_data" and "alignment" before filing.
+- **Revisit** when any of these happens: a liburcu release after 0.15.7 (run
+  the re-verification below), a commit touching `call_rcu_data_init` on
+  master, or a reply to our report once filed. Otherwise recheck at the next
+  liburcu-related change.
 
 ## UBSan alignment exemption (exact sites)
 

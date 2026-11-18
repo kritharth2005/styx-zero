@@ -13,5 +13,6 @@ local patches (applied in this tree; each file in patches/ applies with `patch -
           0001-call-rcu-allocate-call_rcu_data-with-its-alignment.patch
               call_rcu_data_init() used malloc() for a struct aligned on
               CAA_CACHE_LINE_SIZE (128 on x86), which is undefined behaviour that
-              UBSan reports. Still present on upstream master as of 2026-10-19.
+              UBSan reports. Still present upstream as of 2026-11-18 (master
+              a6df537f, stable-0.15 34291578; no newer release than 0.15.7).
               See docs/decisions/0002-liburcu-vendoring.md.
