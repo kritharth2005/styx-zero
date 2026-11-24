@@ -2,6 +2,7 @@
 // change the generator and regenerate (CLAUDE.md, Testing).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 
@@ -10,11 +11,7 @@ namespace styx::vectors::handshake_cookie {
 
 inline constexpr std::string_view description = "Responder under load: initiation without a cookie, cookie reply, retried initiation with mac2, response and transport keys.";
 inline constexpr std::string_view generator = "tools/refimpl/gen_vectors.py (from docs/features/01-wire-protocol-and-sessions.md only)";
-inline constexpr std::uint64_t notes__count = 4U;
-inline constexpr std::string_view notes__0 = "Byte strings are lowercase hex. Integers are decimal.";
-inline constexpr std::string_view notes__1 = "Private keys are raw 32-byte X25519 scalars before clamping.";
-inline constexpr std::string_view notes__2 = "TAI64N uses base 2^62 + 10 and 2^24 ns rounding (decision 0006).";
-inline constexpr std::string_view notes__3 = "Data packets: any length >= 32, padding min(ALIGN(len,16), MTU) (decision 0005).";
+inline constexpr std::array<std::string_view, 4> notes = {"Byte strings are lowercase hex. Integers are decimal.", "Private keys are raw 32-byte X25519 scalars before clamping.", "TAI64N uses base 2^62 + 10 and 2^24 ns rounding (decision 0006).", "Data packets: any length >= 32, padding min(ALIGN(len,16), MTU) (decision 0005)."};
 inline constexpr std::string_view construction = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 inline constexpr std::string_view identifier = "WireGuard v1 zx2c4 Jason@zx2c4.com";
 inline constexpr std::uint64_t wall_clock__unix_seconds = 1767225600U;

@@ -27,6 +27,7 @@ include(StyxLiburcu)
 
 add_subdirectory(src/styx/core)
 add_subdirectory(src/styx/crypto/generated/hacl)
+add_subdirectory(src/styx/crypto)
 
 if(STYX_BUILD_TESTS)
     enable_testing()

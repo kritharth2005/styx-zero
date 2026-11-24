@@ -24,8 +24,19 @@ set_source_files_properties(core/assert_ndebug_test.cpp
     PROPERTIES COMPILE_DEFINITIONS NDEBUG)
 
 styx_add_test_executable(styx_crypto_test
-    crypto/hacl_vendored_test.cpp)
-target_link_libraries(styx_crypto_test PRIVATE styx::hacl)
+    crypto/hacl_vendored_test.cpp
+    crypto/aead_test.cpp
+    crypto/blake2s_test.cpp
+    crypto/dispatch_test.cpp
+    crypto/kdf_test.cpp
+    crypto/secret_test.cpp
+    crypto/x25519_test.cpp
+    crypto/xaead_test.cpp)
+target_link_libraries(styx_crypto_test PRIVATE styx::crypto styx::hacl)
+# Golden vectors rendered as C++ by tools/refimpl/gen_vectors.py. SYSTEM:
+# generated, so its long lines are not first-party code to lint.
+target_include_directories(styx_crypto_test SYSTEM PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/vectors/generated")
 
 styx_add_test_executable(styx_session_test
     session/urcu_vendored_test.cpp)

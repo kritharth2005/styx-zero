@@ -28,8 +28,9 @@ else()
 endif()
 
 # Sources for the primitives in feature 1 §2.1 and their CPU dispatch.
-# HMAC-BLAKE2s is not listed: Hacl_HMAC.c also pulls in SHA-1/2/3 and MD5,
-# and §2.1 allows building HMAC on HASH instead; M2 decides.
+# HMAC-BLAKE2s is HACL*'s verified Hacl_HMAC_compute_blake2s_32 (decision
+# 0010). Hacl_HMAC.c also defines HMAC over SHA-1/2/3, MD5 and BLAKE2b, so
+# those hashes are compiled to resolve its references; Styx never calls them.
 set(_hacl_sources
     EverCrypt_AutoConfig2.c
     # ChaCha20-Poly1305 (AEAD)
@@ -42,6 +43,13 @@ set(_hacl_sources
     Hacl_Curve25519_51.c
     # BLAKE2s (HASH and keyed MAC)
     Hacl_Hash_Blake2s.c
+    # HMAC-BLAKE2s, and what Hacl_HMAC.c references
+    Hacl_HMAC.c
+    Hacl_Hash_Blake2b.c
+    Hacl_Hash_MD5.c
+    Hacl_Hash_SHA1.c
+    Hacl_Hash_SHA2.c
+    Hacl_Hash_SHA3.c
     # Non-elidable zeroize (explicit_bzero on Linux)
     Lib_Memzero0.c)
 
