@@ -1,0 +1,74 @@
+{
+  "description": "Responder under load: initiation without a cookie, cookie reply, retried initiation with mac2, response and transport keys.",
+  "generator": "tools/refimpl/gen_vectors.py (from docs/features/01-wire-protocol-and-sessions.md only)",
+  "notes": [
+    "Byte strings are lowercase hex. Integers are decimal.",
+    "Private keys are raw 32-byte X25519 scalars before clamping.",
+    "TAI64N uses base 2^62 + 10 and 2^24 ns rounding (decision 0006).",
+    "Data packets: any length >= 32, padding min(ALIGN(len,16), MTU) (decision 0005)."
+  ],
+  "construction": "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
+  "identifier": "WireGuard v1 zx2c4 Jason@zx2c4.com",
+  "wall_clock": {
+    "unix_seconds": 1767225600,
+    "nanoseconds": 123456789
+  },
+  "mtu": 1420,
+  "identities": {
+    "initiator_static_private": "023309fa5799e4b2c5dcff8d7f75bdc42280f53d6062be0942f3e5640ba6494e",
+    "initiator_static_public": "2791dbbabe78d9f3ba38e76b81a5bae560fb3d0d61b9994145797cf332f11337",
+    "responder_static_private": "bc7b6eda709217831f43a4b2db51a2ba7efcaa8c42cf37f19edbb3e0169dc8bd",
+    "responder_static_public": "428a7df49074b868bd3afff0b727951bbdf366dc9412c49f9984da0e0dc9ee5e"
+  },
+  "psk": "0000000000000000000000000000000000000000000000000000000000000000",
+  "initiation_without_cookie": {
+    "initiator_ephemeral_private": "a4077596ccdc5585e739ee34f7380fbd8708026e008e492815448198ed1bd68c",
+    "initiator_ephemeral_public": "66f594d5a2a4afec8cbbbee7a7c7b612e005ca29020aa65db0d17d34417a4419",
+    "sender_index": 439041101,
+    "timestamp_tai64n": "400000006955b90a07000000",
+    "mac1_key": "05b78bc9650ed7931c89f5e4e4030c9cec09b03396ea79e65fcae079f62a5da0",
+    "chaining_key_after": "5cc769bb0ae5ad9e1cd24fd0b092037d3034ac2c27dfb42c5aa6ad919b098e30",
+    "hash_after": "6a72228a776dd597575aee30d19b85a72df1b522567523f71c125401b4b3ceb0",
+    "mac1": "5c59f17a8f47fcd53797a35ac367103a",
+    "mac2": "00000000000000000000000000000000",
+    "message": "010000004d3c2b1a66f594d5a2a4afec8cbbbee7a7c7b612e005ca29020aa65db0d17d34417a4419303b17a53742968710ab3dedb30d10c6270881df01381b8e1c660ff861e41804ce6d563e6c2c0dad4bf327a944b79a415016d15d2d021739867d49fa7790d6b609b42a921dfe98845ebfbc075c59f17a8f47fcd53797a35ac367103a00000000000000000000000000000000"
+  },
+  "cookie_reply": {
+    "cookie_secret": "986f4f3d813cedcbc4067727e06d4027b985054217f56a61276310151063c121",
+    "source_ip": "192.0.2.1",
+    "source_port": 51820,
+    "cookie": "79b4f0022273b7483ebc1eac54e17e43",
+    "key": "4464f764a3b8ca700142440965208216840cd7bfd70910ec953c3532cfe24230",
+    "nonce": "db15cb5dc6af8f3a8c9b41d0ae2a43c47567b341dc964f24",
+    "aad_mac1_of_answered_message": "5c59f17a8f47fcd53797a35ac367103a",
+    "message": "030000004d3c2b1adb15cb5dc6af8f3a8c9b41d0ae2a43c47567b341dc964f24ff5004c399ccc7d242c1c1606e89e6afa3c7e948a4f21ba00a28a241749d3aa8"
+  },
+  "initiation_with_cookie": {
+    "initiator_ephemeral_private": "455facae964b3b8a1c2b651a4d30ef5ad81cf2544a7285af98ecc80bbe17acf2",
+    "initiator_ephemeral_public": "a7edc82e06b03fe1762890a1daa9eec421a869b3dd6a419c88d8fd09b3f1ec78",
+    "sender_index": 439041101,
+    "timestamp_tai64n": "400000006955b90a08000000",
+    "mac1_key": "05b78bc9650ed7931c89f5e4e4030c9cec09b03396ea79e65fcae079f62a5da0",
+    "chaining_key_after": "ac7d45de026492ec831b37242f2300e8ad9478f1985bf47c91dd0d485f12638c",
+    "hash_after": "b10420fca1660c1392836a3ffc2806072954549bd531be72fa8fe24c88927290",
+    "mac1": "303bbeddae18fa2fdea0999a96e6b7a3",
+    "mac2": "6174194cf7b63f6d5ce88a8756b63b2f",
+    "message": "010000004d3c2b1aa7edc82e06b03fe1762890a1daa9eec421a869b3dd6a419c88d8fd09b3f1ec78b7497fdc9fd887ac817eabc5314d8c06c9fd08f2370d3b9704cf5b4397c1621076be60e909c2e2d569ce1ea846802840c2f3c677f773ef9562451f3fce0920030d85880013daa2968d093106303bbeddae18fa2fdea0999a96e6b7a36174194cf7b63f6d5ce88a8756b63b2f"
+  },
+  "response": {
+    "responder_ephemeral_private": "e28344900fe1f9319d064eb5c02fa8eb2334411315070fe0c8461885cbeb69b7",
+    "responder_ephemeral_public": "897f161855466f0e8717b6a4b5c17f358b85fd302e69f3646845130bf6b0845f",
+    "sender_index": 1584361601,
+    "receiver_index": 439041101,
+    "mac1_key": "23ffb1076653ac69c754857b71774508c7f2f18c52257c2ef7dba67e5493965d",
+    "chaining_key_after": "10039de10ca95b29fed4a4c91f37606f18b04328cfda86f7193ca3c31917c032",
+    "hash_after": "4f3b7cbb5c8bd3fa1f0c05254e94d9ae1520989443c20490cd9226d2e48a74ff",
+    "mac1": "3c5d91602d486227652ddd27a107df2a",
+    "mac2": "00000000000000000000000000000000",
+    "message": "0200000081706f5e4d3c2b1a897f161855466f0e8717b6a4b5c17f358b85fd302e69f3646845130bf6b0845f5ea0181fddce18805f7d39feb370bc413c5d91602d486227652ddd27a107df2a00000000000000000000000000000000"
+  },
+  "transport_keys": {
+    "T1_initiator_send": "d5ed9f53c205054e4bd3f47e21e0744e94fe17da1c6364a095f1a46fa0b45c18",
+    "T2_initiator_receive": "354790ec4b92fa157ec15dfb668dbe6dd0f34b6bb43c1fb91ee5be652c617512"
+  }
+}
