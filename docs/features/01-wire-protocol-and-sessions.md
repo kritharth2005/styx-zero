@@ -224,7 +224,7 @@ struct PeerSessions {          // per peer
 | 540 s with no new handshake | all slots retired | same |
 
 - The responder never **sends** data under a keypair still in `next`. The initiator, if it has no data to send right after the handshake, sends a keepalive at once so the responder can confirm. (The decision to send is the caller's; the library exposes "needs confirmation keepalive" as a flag on the handshake result.)
-- Simultaneous initiation needs no tie-break: each side completes the other's handshake as responder and its own as initiator, and the slots absorb both keypairs. Test it (§7.3).
+- Simultaneous initiation needs no tie-break: each side completes the other's handshake as responder and its own as initiator, and the slots absorb both keypairs. Test it (§10.4).
 
 ### 4.3 Publication, reclamation and zeroization
 
