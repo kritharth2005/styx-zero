@@ -39,7 +39,7 @@ TEST(UrcuVendoredTest, PublishReadAndDeferredReclaim)
     urcu_memb_register_thread();
 
     Node* slot = nullptr;
-    Node* const fresh = new Node{7, {}}; // NOLINT(cppcoreguidelines-owning-memory)
+    Node* const fresh = new Node{.value = 7, .head = {}}; // NOLINT(cppcoreguidelines-owning-memory)
     rcu_assign_pointer(slot, fresh);
 
     urcu_memb_read_lock();

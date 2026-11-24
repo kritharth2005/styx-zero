@@ -1,13 +1,11 @@
 // Tests for STYX_ASSERT (CLAUDE.md invariant 8): it must abort on failure in
 // every build type, including Release where CMake defines NDEBUG.
+#include "assert_ndebug.hpp"
 #include "styx/core/assert.hpp"
 
 #include <gtest/gtest.h>
 
 #include <csignal>
-
-// Defined in assert_ndebug_test.cpp, which is compiled with NDEBUG.
-void assert_false_with_ndebug();
 
 namespace {
 
@@ -58,7 +56,7 @@ TEST_F(AssertTest, UsableAsSingleStatementInUnbracedIfElse)
 
 TEST_F(AssertTest, StillAbortsWhenNdebugIsDefined)
 {
-    EXPECT_EXIT(assert_false_with_ndebug(), ::testing::KilledBySignal(SIGABRT),
+    EXPECT_EXIT(styx::test::assert_false_with_ndebug(), ::testing::KilledBySignal(SIGABRT),
                 "STYX_ASSERT failed");
 }
 

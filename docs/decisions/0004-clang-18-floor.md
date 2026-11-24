@@ -1,6 +1,6 @@
 # 0004: Minimum Clang raised from 17 to 18
 
-**Status:** decided by the owner, 2026-10-19. CLAUDE.md updated.
+**Status:** decided by the owner, 2026-10-19. CLAUDE.md updated. The floor is now Clang 19 (decision 0011, 2026-11-24); the findings below still stand.
 **Date:** 2026-10-19
 
 ## Context

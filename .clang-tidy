@@ -1,4 +1,4 @@
-# clang-tidy 18 (the CI version, decision 0004). Every warning is an error.
+# clang-tidy 19 (the CI version, decision 0011). Every warning is an error.
 # Run with tools/lint/run-clang-tidy.sh. Vendored and generated code is not
 # analysed: its sources are skipped and its headers are -isystem.
 #

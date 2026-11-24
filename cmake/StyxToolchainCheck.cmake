@@ -1,11 +1,11 @@
-# Reject compilers older than CLAUDE.md allows (GCC 13+, Clang 18+) at
-# configure time, instead of failing later inside a header. Clang 17 is
-# excluded because its preprocessor reports __has_builtin(__atomic_*) as
-# false in C++20/23 mode, which trips #error in liburcu's
-# uatomic/builtins.h (decision 0004).
+# Reject compilers older than CLAUDE.md allows (GCC 13+, Clang 19+) at
+# configure time, instead of failing later inside a header. Clang 18
+# reports __cpp_concepts as 201907L, so libstdc++'s <expected> declares no
+# std::expected (decision 0011). Clang 17 also misreports
+# __has_builtin(__atomic_*), which liburcu needs (decision 0004).
 
 set(_styx_min_gcc 13)
-set(_styx_min_clang 18)
+set(_styx_min_clang 19)
 
 foreach(_lang C CXX)
     set(_id "${CMAKE_${_lang}_COMPILER_ID}")
@@ -17,7 +17,7 @@ foreach(_lang C CXX)
     elseif(_id STREQUAL "Clang")
         if(_ver VERSION_LESS _styx_min_clang)
             message(FATAL_ERROR "Clang ${_styx_min_clang}+ required; ${_lang} compiler is Clang ${_ver} "
-                                "(docs/decisions/0004-clang-18-floor.md).")
+                                "(docs/decisions/0011-clang-19-floor.md).")
         endif()
     else()
         message(FATAL_ERROR "Styx supports GCC and Clang only; ${_lang} compiler is ${_id}.")

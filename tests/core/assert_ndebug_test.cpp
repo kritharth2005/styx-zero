@@ -4,6 +4,7 @@
 #error "this translation unit must be compiled with NDEBUG"
 #endif
 
+#include "assert_ndebug.hpp"
 #include "styx/core/assert.hpp"
 
 namespace {
@@ -12,9 +13,7 @@ namespace {
 bool volatile always_false = false;
 } // namespace
 
-void assert_false_with_ndebug();
-
-void assert_false_with_ndebug()
+void styx::test::assert_false_with_ndebug()
 {
     STYX_ASSERT(always_false);
 }

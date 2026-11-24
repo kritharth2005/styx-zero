@@ -4,7 +4,7 @@
 # code is skipped; their headers are -isystem and not analysed either.
 #
 # Usage: tools/lint/run-clang-tidy.sh <build-dir> [extra clang-tidy args...]
-#   CLANG_TIDY   clang-tidy binary (default: clang-tidy-18, else clang-tidy)
+#   CLANG_TIDY   clang-tidy binary (default: clang-tidy-19, else clang-tidy)
 #   JOBS         parallel jobs (default: nproc)
 #
 # The build directory must already be built: liburcu's headers and HACL*'s
@@ -15,7 +15,7 @@ build_dir=${1:?usage: $0 <build-dir> [extra clang-tidy args...]}
 shift
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-tidy=${CLANG_TIDY:-$(command -v clang-tidy-18 || command -v clang-tidy)}
+tidy=${CLANG_TIDY:-$(command -v clang-tidy-19 || command -v clang-tidy)}
 jobs=${JOBS:-$(nproc)}
 
 [[ -f "$build_dir/compile_commands.json" ]] ||

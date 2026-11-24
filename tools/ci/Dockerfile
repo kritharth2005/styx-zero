@@ -8,7 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git make file python3 python3-cryptography cmake ninja-build \
         gcc-13 g++-13 gcc-13-multilib g++-13-multilib gcc-multilib g++-multilib g++-14 \
-        clang-18 llvm-18 libclang-rt-18-dev libfuzzer-18-dev clang-tidy-18 clang-format-18 \
+        clang-19 llvm-19 libclang-rt-19-dev libfuzzer-19-dev clang-tidy-19 clang-format-19 \
     && rm -rf /var/lib/apt/lists/*
 COPY install-go.sh /tmp/install-go.sh
 RUN /tmp/install-go.sh /usr/local && rm /tmp/install-go.sh

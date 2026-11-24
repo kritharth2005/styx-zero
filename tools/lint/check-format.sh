@@ -3,11 +3,11 @@
 # Vendored (third_party/) and generated (*/generated/) code is skipped.
 #
 # Usage: tools/lint/check-format.sh
-#   CLANG_FORMAT  clang-format binary (default: clang-format-18, else clang-format)
+#   CLANG_FORMAT  clang-format binary (default: clang-format-19, else clang-format)
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-fmt=${CLANG_FORMAT:-$(command -v clang-format-18 || command -v clang-format)}
+fmt=${CLANG_FORMAT:-$(command -v clang-format-19 || command -v clang-format)}
 
 "$fmt" --version
 cd "$root"

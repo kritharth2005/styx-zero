@@ -79,8 +79,8 @@ if(NOT STYX_C_HAS_BUILTIN_ATOMICS OR NOT STYX_CXX_HAS_BUILTIN_ATOMICS)
     message(FATAL_ERROR
         "This compiler's __has_builtin does not report __atomic builtins that "
         "liburcu's compiler-atomic-builtins mode requires. Missing:${_urcu_missing}\n"
-        "Clang 17.0.1 has this bug in C++20/23 mode; use Clang 18+ "
-        "(docs/decisions/0004-clang-18-floor.md).")
+        "Clang 17.0.1 has this bug in C++20/23 mode; Styx needs Clang 19+ "
+        "(docs/decisions/0004-clang-18-floor.md, 0011-clang-19-floor.md).")
 endif()
 
 set(_urcu_src "${PROJECT_SOURCE_DIR}/third_party/liburcu")

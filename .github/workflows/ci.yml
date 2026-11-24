@@ -1,5 +1,5 @@
 # Feature 1, M0 gate: every preset on GCC and Clang at the minimum supported
-# versions (CLAUDE.md: GCC 13+, Clang 18+; decision 0004), the 32-bit
+# versions (CLAUDE.md: GCC 13+, Clang 19+; decisions 0004, 0011), the 32-bit
 # integer-width build (feature 1, A3), the libFuzzer build, clang-tidy and
 # clang-format.
 # Tests needing root (label "netns") get a privileged job when the first one
@@ -27,7 +27,7 @@ jobs:
         preset: [debug, release, asan, tsan]
         compiler:
           - { name: gcc-13, cc: gcc-13, cxx: g++-13, packages: "gcc-13 g++-13" }
-          - { name: clang-18, cc: clang-18, cxx: clang++-18, packages: "clang-18 llvm-18 libclang-rt-18-dev" }
+          - { name: clang-19, cc: clang-19, cxx: clang++-19, packages: "clang-19 llvm-19 libclang-rt-19-dev" }
     env:
       CC: ${{ matrix.compiler.cc }}
       CXX: ${{ matrix.compiler.cxx }}
@@ -69,36 +69,36 @@ jobs:
       - run: ctest --preset i386
 
   fuzz:
-    name: clang-18 / fuzz
+    name: clang-19 / fuzz
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-18 llvm-18 libclang-rt-18-dev libfuzzer-18-dev
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-19 llvm-19 libclang-rt-19-dev libfuzzer-19-dev
       # The preset names plain clang/clang++; select the versioned binaries.
-      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
       - run: cmake --build --preset fuzz
       - run: ctest --preset fuzz
 
   clang-tidy:
-    name: clang-tidy-18
+    name: clang-tidy-19
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-18 llvm-18 clang-tidy-18 libclang-rt-18-dev libfuzzer-18-dev
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-19 llvm-19 clang-tidy-19 libclang-rt-19-dev libfuzzer-19-dev
       # The fuzz preset's compile database is the only one that contains every
       # first-party source (tests, the UBSan canary and the fuzz targets). It
       # is built so liburcu's installed headers and HACL*'s config.h exist.
-      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
       - run: cmake --build --preset fuzz
       - run: tools/lint/run-clang-tidy.sh build/fuzz
         env:
-          CLANG_TIDY: clang-tidy-18
+          CLANG_TIDY: clang-tidy-19
 
   xcheck:
     # The golden handshake vectors against wireguard-go (tools/xcheck,
@@ -114,15 +114,15 @@ jobs:
       - run: tools/xcheck/run.sh
 
   format:
-    name: clang-format-18
+    name: clang-format-19
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install clang-format
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format-18
+          sudo apt-get install -y --no-install-recommends clang-format-19
       # --dry-run --Werror on every first-party C/C++ file.
       - run: tools/lint/check-format.sh
         env:
-          CLANG_FORMAT: clang-format-18
+          CLANG_FORMAT: clang-format-19

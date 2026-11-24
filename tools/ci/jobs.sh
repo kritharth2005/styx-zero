@@ -3,7 +3,7 @@
 # the tools/ci container (tools/ci/run-local.sh). Keep in step with ci.yml.
 #
 # Usage: tools/ci/jobs.sh [job...]
-#   jobs: gcc-13/<preset> clang-18/<preset> (preset: debug release asan tsan),
+#   jobs: gcc-13/<preset> clang-19/<preset> (preset: debug release asan tsan),
 #         i386 fuzz clang-tidy format xcheck. Default: all of them.
 set -uo pipefail
 
@@ -25,7 +25,7 @@ preset_job() { # <cc> <cxx> <preset>
 run_job() {
     case $1 in
     gcc-13/*) preset_job gcc-13 g++-13 "${1#*/}" ;;
-    clang-18/*) preset_job clang-18 clang++-18 "${1#*/}" ;;
+    clang-19/*) preset_job clang-19 clang++-19 "${1#*/}" ;;
     i386)
         rm -rf build/i386
         CC=gcc-13 CXX=g++-13 cmake --preset i386 &&
@@ -35,22 +35,22 @@ run_job() {
         ;;
     fuzz | clang-tidy)
         rm -rf build/fuzz
-        cmake --preset fuzz -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 &&
+        cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 &&
             cmake --build --preset fuzz &&
             if [[ $1 == fuzz ]]; then
                 ctest --preset fuzz
             else
-                CLANG_TIDY=clang-tidy-18 tools/lint/run-clang-tidy.sh build/fuzz
+                CLANG_TIDY=clang-tidy-19 tools/lint/run-clang-tidy.sh build/fuzz
             fi
         ;;
-    format) CLANG_FORMAT=clang-format-18 tools/lint/check-format.sh ;;
+    format) CLANG_FORMAT=clang-format-19 tools/lint/check-format.sh ;;
     xcheck) tools/xcheck/run.sh ;;
     *) echo "unknown job: $1" >&2; return 2 ;;
     esac
 }
 
 all=()
-for c in gcc-13 clang-18; do
+for c in gcc-13 clang-19; do
     for p in debug release asan tsan; do all+=("$c/$p"); done
 done
 all+=(i386 fuzz clang-tidy format xcheck)
