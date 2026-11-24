@@ -4,7 +4,7 @@
 #
 # Usage: tools/ci/jobs.sh [job...]
 #   jobs: gcc-13/<preset> clang-18/<preset> (preset: debug release asan tsan),
-#         i386 fuzz clang-tidy format. Default: all of them.
+#         i386 fuzz clang-tidy format xcheck. Default: all of them.
 set -uo pipefail
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -44,6 +44,7 @@ run_job() {
             fi
         ;;
     format) CLANG_FORMAT=clang-format-18 tools/lint/check-format.sh ;;
+    xcheck) tools/xcheck/run.sh ;;
     *) echo "unknown job: $1" >&2; return 2 ;;
     esac
 }
@@ -52,14 +53,14 @@ all=()
 for c in gcc-13 clang-18; do
     for p in debug release asan tsan; do all+=("$c/$p"); done
 done
-all+=(i386 fuzz clang-tidy format)
+all+=(i386 fuzz clang-tidy format xcheck)
 (($#)) && all=("$@")
 
 failed=0
 for job in "${all[@]}"; do
     log="$logs/${job//\//_}.log"
     if run_job "$job" >"$log" 2>&1; then
-        printf 'PASS  %-16s %s\n' "$job" "$(grep -ahE 'tests passed' "$log" | tail -1)"
+        printf 'PASS  %-16s %s\n' "$job" "$(grep -ahE 'tests passed|^ok ' "$log" | tail -1)"
     else
         printf 'FAIL  %-16s see %s\n' "$job" "$log"
         failed=1

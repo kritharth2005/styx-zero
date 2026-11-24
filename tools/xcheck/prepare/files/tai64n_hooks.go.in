@@ -1,0 +1,16 @@
+// Added to package tai64n by tools/xcheck (prepare). Not part of
+// wireguard-go. When StyxXcheckNow is set, Now() stamps its time instead of
+// time.Now(); the rounding and TAI64N base are still wireguard-go's.
+
+package tai64n
+
+import "time"
+
+var StyxXcheckNow func() time.Time
+
+func styxXcheckNow() time.Time {
+	if StyxXcheckNow != nil {
+		return StyxXcheckNow()
+	}
+	return time.Now()
+}

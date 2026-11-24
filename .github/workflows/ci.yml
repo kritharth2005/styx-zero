@@ -100,6 +100,19 @@ jobs:
         env:
           CLANG_TIDY: clang-tidy-18
 
+  xcheck:
+    # The golden handshake vectors against wireguard-go (tools/xcheck,
+    # decision 0007): an implementation independent of tools/refimpl.
+    name: wireguard-go cross-check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Go
+        run: |
+          tools/ci/install-go.sh "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - run: tools/xcheck/run.sh
+
   format:
     name: clang-format-18
     runs-on: ubuntu-24.04

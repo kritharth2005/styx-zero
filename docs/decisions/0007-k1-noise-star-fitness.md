@@ -56,7 +56,60 @@ pursued.
   record is updated with the commit that passes.
 - **Oracle independence:** the vectors come from `tools/refimpl/`, written
   from the feature document alone in Python with the `cryptography`
-  package and `hashlib`. It shares no code with the C++. §10.1's
-  cross-check against a real WireGuard capture (M5) is the second oracle.
+  package and `hashlib`. It shares no code with the C++. The vectors are also
+  cross-checked against wireguard-go (below). §10.1's cross-check against a
+  real WireGuard capture (M5) remains the third oracle.
 - Noise\* is no longer a dependency candidate for feature 1. Nothing from it
   is vendored.
+
+## Cross-check against wireguard-go (added 2026-11-24, at the owner's request)
+
+Both the Python oracle and the C++ are written by the same author from the
+same document, so the handshake vectors are also checked against an
+independent implementation before M2 builds on them.
+
+`tools/xcheck/` runs a Go test inside wireguard-go at
+`b3bc704ef0ee21a36298601a9e1e5ff90377ac52` (pseudo-version
+`v0.0.0-20261024220952-b3bc704ef0ee`, verified by `go.sum`). The vectors'
+static keys, PSK, ephemerals, sender indices and wall clock are injected
+through three one-line edits, made where randomness and the clock enter the
+handshake: the bytes `newPrivateKey` and `randUint32` read, and
+`tai64n.Now()`. Each edit must match exactly once in the pinned source. The
+protocol code is wireguard-go's own: KDFs, AEAD, MACs, TAI64N base and
+rounding, message layout, mac1/mac2 and the cookie-reply XChaCha20-Poly1305.
+
+For each of `handshake_psk_zero`, `handshake_psk_nonzero` and
+`handshake_cookie`, wireguard-go:
+
+- produces message 1 and message 2 equal to the vectors byte for byte;
+- accepts the vector's messages (mac1, decryption, timestamp);
+- has the vector's chaining key and hash after each message, on both sides;
+- derives the vector's T1 and T2 with its own `KDF2`, and
+  `BeginSymmetricSession` succeeds on both sides;
+- for the cookie case, accepts the vector's cookie reply, decrypts the
+  vector's cookie, and produces the retried initiation, mac2 included, byte for
+  byte. The retry's clock is the first wall clock plus one 2^24 ns step (the
+  Styx rule, §2.3).
+
+**Result:** all three files pass (2026-11-24, Go 1.27.3 locally and the
+pinned Go 1.27.4 in the `ubuntu:24.04` CI image).
+
+**Negative controls** (each regenerates the vectors from a mutated
+`styxref.py` into a temporary directory, and each was caught):
+
+| Mutation | Detected at |
+|---|---|
+| TAI64N base 2^62 instead of 2^62 + 10 | message 1 differs (all files) |
+| KDF built on keyed BLAKE2s instead of HMAC (§2.1's warning) | message 1 differs (all files) |
+| PSK ignored in KDF3 | message 2 differs (non-zero PSK file only) |
+| one flipped byte in a checked-in response | message 2 differs |
+
+**Not covered:** the cookie value derived from the responder's secret. Spec
+§2.4 and Linux feed the source port big-endian (`cookie.c:113`, `udp_hdr(skb)->source`, a
+`__be16`). wireguard-go feeds `netip.AddrPort.MarshalBinary()`
+(`conn/bind_std.go:114`), whose port is little-endian. Both interoperate,
+since only the responder that made a cookie ever checks it. Styx follows the
+spec, which matches the kernel.
+
+CI runs this as the `xcheck` job, with Go pinned by `tools/ci/install-go.sh`
+(go1.27.4, sha256 from go.dev). The local CI harness runs it too.
