@@ -1,7 +1,8 @@
 # 0007: K1, Noise\* fitness: hand-written handshake on vendored HACL\*
 
-**Status:** path decided by the owner (2026-11-24). K1 closes when the C++
-handshake (M3) reproduces every handshake golden vector byte for byte.
+**Status:** closed (2026-11-24). The hand-written C++ handshake reproduces
+every handshake golden vector byte for byte (decision 0014,
+`tests/session/handshake_vectors_test.cpp`).
 **Date:** 2026-11-24
 
 ## Context
@@ -52,8 +53,11 @@ pursued.
   in `src/styx/session/` on the C++ wrappers over the vendored HACL\*
   primitives (M2), following §2.2.
 - **Closing K1:** the hand-written handshake must reproduce every handshake
-  golden vector in `tests/vectors/` byte for byte (M3's done-when). This
-  record is updated with the commit that passes.
+  golden vector in `tests/vectors/` byte for byte (M3's done-when). Closed
+  on 2026-11-24 by commit `3f30c82`: through the real `HandshakeEngine`,
+  both messages of the zero-PSK, non-zero-PSK and cookie vectors, the cookie
+  reply, the retried initiation with mac2, the transport keys, and C and H
+  after message 1 all match.
 - **Oracle independence:** the vectors come from `tools/refimpl/`, written
   from the feature document alone in Python with the `cryptography`
   package and `hashlib`. It shares no code with the C++. The vectors are also
