@@ -1,0 +1,269 @@
+#include "styx/session/handshake.hpp"
+
+#include "styx/core/time.hpp"
+#include "styx/core/types.hpp"
+#include "styx/crypto/secret.hpp"
+#include "styx/crypto/x25519.hpp"
+#include "styx/proto/constants.hpp"
+#include "styx/proto/messages.hpp"
+#include "styx/session/cookie.hpp"
+#include "styx/session/noise.hpp"
+#include "styx/session/random.hpp"
+#include "styx/session/tai64n.hpp"
+
+#include <array>
+#include <expected>
+#include <span>
+#include <utility>
+
+namespace styx::session {
+namespace {
+
+constexpr i64 flood_interval_ns = proto::initiation_flood_interval_ms * ns_per_ms;
+
+DropReason reason_of(HandshakeError e) noexcept
+{
+    return e == HandshakeError::all_zero_dh ? DropReason::all_zero_dh
+                                            : DropReason::decryption_failed;
+}
+
+Outcome drop(DropReason reason) noexcept
+{
+    Outcome o;
+    o.kind = Outcome::Kind::drop;
+    o.reason = reason;
+    return o;
+}
+
+// Wipes the engine's scratch on every return from a pipeline call. The
+// Noise functions already wipe it; this also covers the responder's
+// ephemeral, which the engine draws into the scratch itself.
+class ScratchGuard {
+public:
+    explicit ScratchGuard(Scratch& s) noexcept
+        : s_(s)
+    {
+    }
+    ~ScratchGuard() { s_.wipe(); }
+    ScratchGuard(ScratchGuard const&) = delete;
+    ScratchGuard& operator=(ScratchGuard const&) = delete;
+    ScratchGuard(ScratchGuard&&) = delete;
+    ScratchGuard& operator=(ScratchGuard&&) = delete;
+
+private:
+    Scratch& s_;
+};
+
+} // namespace
+
+usize HandshakeEngine::KeyHash::operator()(crypto::X25519PublicKey const& k) const noexcept
+{
+    // Public keys from configuration; the map is never filled from the
+    // network, so a plain hash is enough.
+    u64 v = 0;
+    for (usize i = 0; i < 8; ++i) {
+        v |= static_cast<u64>(k.at(i)) << (8U * i);
+    }
+    return static_cast<usize>(v);
+}
+
+HandshakeEngine::HandshakeEngine(StaticIdentity identity, HandshakeConfig config, RandomSource& rng,
+                                 IndexAllocator& indices)
+    : identity_(std::move(identity))
+    , rng_(&rng)
+    , indices_(&indices)
+    , checker_(identity_.public_key)
+    , limiter_(config.rate_limit, rng)
+{
+}
+
+crypto::X25519PublicKey const& HandshakeEngine::public_key() const noexcept
+{
+    return identity_.public_key;
+}
+
+std::expected<PeerId, HandshakeError>
+HandshakeEngine::add_peer(crypto::X25519PublicKey const& remote_static, std::span<u8 const, 32> psk)
+{
+    if (auto const it = by_static_.find(remote_static); it != by_static_.end()) {
+        return it->second;
+    }
+    Peer peer(remote_static);
+    if (auto r = make_peer_keys(peer.keys, identity_, remote_static, psk); !r) {
+        return std::unexpected(r.error());
+    }
+    auto const id = static_cast<PeerId>(peers_.size());
+    peers_.push_back(std::move(peer));
+    by_static_.emplace(remote_static, id);
+    return id;
+}
+
+TimestampSource& HandshakeEngine::timestamps(PeerId peer) noexcept
+{
+    return peers_.at(static_cast<usize>(peer)).timestamps;
+}
+
+HandshakeEngine::Peer* HandshakeEngine::find_pending(u32 local_index) noexcept
+{
+    // A linear scan over the configured peers; M4's index table replaces it.
+    for (auto& p : peers_) {
+        if (p.pending.active && p.pending.sender_index == local_index) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+std::expected<std::array<u8, proto::initiation_size>, HandshakeError>
+HandshakeEngine::create_initiation(PeerId peer_id, MonoTime now, WallTime wall) noexcept
+{
+    auto& peer = peers_.at(static_cast<usize>(peer_id));
+    if (peer.pending.active) {
+        indices_->release(peer.pending.sender_index);
+        peer.pending.wipe();
+    }
+    crypto::SecretKey32 ephemeral; // zeroized when this returns; a copy lives in `pending`
+    rng_->fill(ephemeral.mutable_bytes());
+    u32 const index = indices_->allocate();
+    auto const timestamp = peer.timestamps.next(wall);
+
+    std::array<u8, proto::initiation_size> msg{};
+    if (auto r = session::create_initiation(msg, peer.pending, identity_, peer.keys, ephemeral,
+                                            index, timestamp, scratch_);
+        !r) {
+        indices_->release(index);
+        return std::unexpected(r.error());
+    }
+    peer.cookies.add_macs(msg, now);
+    return msg;
+}
+
+Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddress const& src,
+                                       bool under_load, MonoTime now) noexcept
+{
+    ScratchGuard const guard(scratch_);
+
+    // Step 1: exact length and header (the generated validator).
+    auto const msg = proto::InitiationView::parse(datagram);
+    if (!msg) {
+        return drop(DropReason::malformed);
+    }
+    // Step 2: mac1, constant-time.
+    if (!checker_.check_mac1(datagram)) {
+        return drop(DropReason::bad_mac1);
+    }
+    // Step 3: under load, a valid mac2 for this source, else a cookie reply.
+    if (under_load && !checker_.check_mac2(datagram, src, now, *rng_)) {
+        Outcome o;
+        o.kind = Outcome::Kind::send_cookie_reply;
+        checker_.create_reply(o.cookie_reply, datagram, src, now, *rng_);
+        return o;
+    }
+    // Step 4: the per-source token bucket.
+    if (!limiter_.allow(src, now)) {
+        return drop(DropReason::rate_limited);
+    }
+    // Step 5: e, es, s; decrypt the static key (the first DH).
+    ResponderState state; // zeroizes when this returns
+    if (auto r = consume_initiation_static(state, *msg, identity_, scratch_); !r) {
+        return drop(reason_of(r.error()));
+    }
+    // Step 6: a configured peer.
+    auto const found = by_static_.find(state.remote_static);
+    if (found == by_static_.end()) {
+        return drop(DropReason::unknown_peer);
+    }
+    auto& peer = peers_.at(static_cast<usize>(found->second));
+    // Step 7: ss (precomputed); decrypt the timestamp.
+    if (auto r = consume_initiation_timestamp(state, *msg, peer.keys, scratch_); !r) {
+        return drop(reason_of(r.error()));
+    }
+    // Step 8: strictly newer than the greatest timestamp accepted from this peer.
+    if (peer.has_timestamp && !tai64n_newer(state.timestamp, peer.greatest_timestamp)) {
+        return drop(DropReason::stale_timestamp);
+    }
+    // Step 9: at most one accepted initiation per peer per 20 ms.
+    if (peer.has_last_initiation && now - peer.last_initiation < flood_interval_ns) {
+        return drop(DropReason::flood);
+    }
+    // Step 10: message 2 (two more DHs) and the new keypair.
+    Outcome o;
+    rng_->fill(scratch_.ephemeral.mutable_bytes());
+    u32 const index = indices_->allocate();
+    auto const timestamp = state.timestamp;
+    if (auto r = create_response(o.response, o.session, state, peer.keys, index, scratch_); !r) {
+        indices_->release(index);
+        return drop(reason_of(r.error()));
+    }
+    peer.cookies.add_macs(o.response, now);
+    peer.greatest_timestamp = timestamp;
+    peer.has_timestamp = true;
+    peer.last_initiation = now;
+    peer.has_last_initiation = true;
+    peer.last_response_index = index;
+    peer.has_last_response = true;
+    o.kind = Outcome::Kind::send_response;
+    o.peer = found->second;
+    return o;
+}
+
+Outcome HandshakeEngine::on_response(std::span<u8 const> datagram, SourceAddress const& src,
+                                     bool under_load, MonoTime now) noexcept
+{
+    ScratchGuard const guard(scratch_);
+
+    auto const msg = proto::ResponseView::parse(datagram);
+    if (!msg) {
+        return drop(DropReason::malformed);
+    }
+    if (!checker_.check_mac1(datagram)) {
+        return drop(DropReason::bad_mac1);
+    }
+    if (under_load && !checker_.check_mac2(datagram, src, now, *rng_)) {
+        Outcome o;
+        o.kind = Outcome::Kind::send_cookie_reply;
+        checker_.create_reply(o.cookie_reply, datagram, src, now, *rng_);
+        return o;
+    }
+    auto* const peer = find_pending(msg->receiver_index());
+    if (peer == nullptr) {
+        return drop(DropReason::unknown_index);
+    }
+    Outcome o;
+    if (auto r = consume_response(o.session, peer->pending, *msg, identity_, peer->keys, scratch_);
+        !r) {
+        return drop(reason_of(r.error())); // the pending handshake is untouched
+    }
+    o.kind = Outcome::Kind::session_established;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): position in peers_
+    o.peer = static_cast<PeerId>(peer - peers_.data());
+    return o;
+}
+
+Outcome HandshakeEngine::on_cookie_reply(std::span<u8 const> datagram, MonoTime now) noexcept
+{
+    auto const msg = proto::CookieReplyView::parse(datagram);
+    if (!msg) {
+        return drop(DropReason::malformed);
+    }
+    // The reply answers our initiation (its sender index) or our response.
+    u32 const index = msg->receiver_index();
+    for (usize i = 0; i < peers_.size(); ++i) {
+        auto& p = peers_[i];
+        bool const ours = (p.pending.active && p.pending.sender_index == index) ||
+                          (p.has_last_response && p.last_response_index == index);
+        if (!ours) {
+            continue;
+        }
+        if (!p.cookies.consume_reply(*msg, now)) {
+            return drop(DropReason::decryption_failed);
+        }
+        Outcome o;
+        o.kind = Outcome::Kind::cookie_stored;
+        o.peer = static_cast<PeerId>(i);
+        return o;
+    }
+    return drop(DropReason::unknown_index);
+}
+
+} // namespace styx::session

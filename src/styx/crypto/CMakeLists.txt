@@ -2,6 +2,7 @@
 add_library(styx_crypto STATIC
     aead.cpp
     blake2s.cpp
+    ct.cpp
     kdf.cpp
     secret.cpp
     x25519.cpp

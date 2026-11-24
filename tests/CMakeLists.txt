@@ -27,6 +27,7 @@ styx_add_test_executable(styx_crypto_test
     crypto/hacl_vendored_test.cpp
     crypto/aead_test.cpp
     crypto/blake2s_test.cpp
+    crypto/ct_test.cpp
     crypto/dispatch_test.cpp
     crypto/kdf_test.cpp
     crypto/secret_test.cpp
@@ -39,8 +40,16 @@ target_include_directories(styx_crypto_test SYSTEM PRIVATE
     "${PROJECT_SOURCE_DIR}/tests/vectors/generated")
 
 styx_add_test_executable(styx_session_test
-    session/urcu_vendored_test.cpp)
-target_link_libraries(styx_session_test PRIVATE styx::urcu_memb)
+    session/cookie_test.cpp
+    session/handshake_vectors_test.cpp
+    session/pipeline_test.cpp
+    session/rate_limiter_test.cpp
+    session/tai64n_test.cpp
+    session/urcu_vendored_test.cpp
+    session/zeroize_test.cpp)
+target_link_libraries(styx_session_test PRIVATE styx::session styx::urcu_memb)
+target_include_directories(styx_session_test SYSTEM PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/vectors/generated")
 
 if(STYX_SANITIZE MATCHES "undefined")
     # Proves the liburcu UBSan exemption stays narrow (decision 0002): an

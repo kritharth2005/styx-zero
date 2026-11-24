@@ -22,6 +22,10 @@
 #   *-avoid-do-while and cognitive complexity ignore macros:
 #       do { } while (false) is the required shape of a statement macro
 #       (STYX_ASSERT), and GoogleTest macros inflate complexity.
+#   misc-non-private-member-variables-in-classes ignores structs whose
+#       members are all public: they are aggregates by design (Session,
+#       Scratch, state records), and a helper method such as wipe() does not
+#       make them classes with invariants. Mixed classes are still checked.
 #   misc-include-cleaner ignores liburcu's headers: its public macros
 #       live in internal sub-headers that users are not meant to include.
 Checks: >
@@ -44,6 +48,7 @@ WarningsAsErrors: '*'
 HeaderFilterRegex: '.*/(src/styx|tests|fuzz)/.*'
 FormatStyle: file
 CheckOptions:
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
   readability-magic-numbers.IgnorePowersOf2IntegerValues: true
   cppcoreguidelines-avoid-do-while.IgnoreMacros: true
   readability-function-cognitive-complexity.IgnoreMacros: true

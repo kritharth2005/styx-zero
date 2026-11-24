@@ -27,3 +27,22 @@ foreach(_name IN LISTS _styx_wire_targets)
     set_tests_properties(${_target} PROPERTIES
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endforeach()
+
+# The handshake (M3, §10.5): the responder pipeline, message 2 at the
+# initiator, and cookie replies. Same short ctest runs; the CPU-hour
+# campaigns for M3's done-when are run by hand (decision 0014).
+set(_styx_hs_targets responder initiator_response cookie_reply)
+foreach(_name IN LISTS _styx_hs_targets)
+    list(FIND _styx_hs_targets ${_name} _index)
+    set(_target fuzz_handshake_${_name})
+    styx_add_fuzz_target(${_target} handshake_fuzz.cpp)
+    target_compile_definitions(${_target} PRIVATE STYX_FUZZ_HS=${_index})
+    target_link_libraries(${_target} PRIVATE styx::session)
+    target_include_directories(${_target} SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/tests/vectors/generated")
+    set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/${_target}")
+    file(MAKE_DIRECTORY "${_corpus}")
+    add_test(NAME ${_target} COMMAND ${_target} -runs=20000 -max_len=256
+             "${_corpus}" "${PROJECT_SOURCE_DIR}/tests/vectors/generated/fuzz_seeds")
+    set_tests_properties(${_target} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+endforeach()

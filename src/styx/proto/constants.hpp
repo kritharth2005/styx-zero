@@ -58,6 +58,10 @@ inline constexpr i64 cookie_lifetime_at_initiator_s = 115;
 inline constexpr i64 wipe_keys_after_s = 540;
 inline constexpr i64 initiation_flood_interval_ms = 20;
 
+// §3 step 4: default per-source token bucket.
+inline constexpr u32 default_initiations_per_second = 20;
+inline constexpr u32 default_initiation_burst = 5;
+
 // §2.3, decision 0006.
 inline constexpr u64 tai64n_base = (u64{1} << 62U) + 10;
 inline constexpr u32 timestamp_step_ns = u32{1} << 24U;
