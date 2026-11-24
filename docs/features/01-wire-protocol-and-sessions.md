@@ -65,17 +65,17 @@ Every message starts with a 32-bit little-endian word. The low byte is the messa
 | 8 | 24 | nonce, random |
 | 32 | 32 | encrypted_cookie = XAEAD(key = HASH("cookie--" ‖ S_cookie_sender_pub), nonce, plaintext = cookie (16 bytes), AD = mac1 of the message being answered) |
 
-### 1.5 Type 4: transport data, 32 + 16k bytes (k ≥ 0)
+### 1.5 Type 4: transport data, at least 32 bytes
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | header = 4 |
 | 4 | 4 | receiver_index: the receiving side's local index for this keypair |
 | 8 | 8 | counter |
-| 16 | 16k + 16 | AEAD(send_key, nonce = 4 zero bytes ‖ counter as u64 LE, plaintext = pad16(inner packet), AD = empty) |
+| 16 | n + 16 (n ≥ 0) | AEAD(send_key, nonce = 4 zero bytes ‖ counter as u64 LE, plaintext = pad16(inner packet), AD = empty) |
 
 - A zero-length plaintext is a **keepalive** (32 bytes on the wire).
-- `pad16` appends zero bytes up to the next multiple of 16, but never past the tunnel MTU (the caller passes the MTU). The receiver recovers the real length from the inner IPv4 or IPv6 header and discards the padding. A plaintext whose IP header length is inconsistent with the decrypted length is dropped.
+- `pad16` appends zero bytes so the plaintext length is `min(ALIGN(len, 16), MTU)`: up to the next multiple of 16, but never past the tunnel MTU (the caller passes the MTU). The plaintext length is therefore not always a multiple of 16 (a full-MTU packet with an MTU of 1420 is not padded at all), so receivers must not require it. See `docs/decisions/0005-data-packet-length.md`. The receiver recovers the real length from the inner IPv4 or IPv6 header and discards the padding. A plaintext whose IP header length is inconsistent with the decrypted length is dropped.
 - Overhead: 32 bytes plus 0 to 15 bytes of padding, plus outer UDP and IP headers.
 
 ### 1.6 Versioning
@@ -254,7 +254,7 @@ struct PeerSessions {          // per peer
 1. Read the header word. Types 1–3: return "handshake message" to the caller.
    (The caller routes these to a separate queue and thread; they never go
    through the data path.)
-2. Type 4: length ≥ 32 and (length − 16) % 16 == 0, else drop.
+2. Type 4: length ≥ 32, else drop.
 3. Look up receiver_index → keypair (RCU read side). Miss: drop.
 4. Keypair younger than 180 s. Else drop.
 5. Replay pre-check, read-only: counter not below the window and its bit not
@@ -331,7 +331,7 @@ The real file is written in milestone M2; this shows the intent.
 
 ```
 typedef struct _DataHeader (UINT32 len)
-    where (len >= 32 && (len - 16) % 16 == 0)
+    where (len >= 32)
 {
     UINT32 header { header == 4 };
     UINT32 receiver_index;
