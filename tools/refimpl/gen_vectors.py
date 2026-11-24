@@ -345,10 +345,23 @@ def render_all() -> dict[str, str]:
         "handshake_cookie": cookie_case(),
         "primitives": primitives_case(),
     }
-    out = {}
+    out: dict[str, str | bytes] = {}
     for stem, doc in docs.items():
         out[f"{stem}.json"] = json.dumps(doc, indent=2) + "\n"
         out[f"generated/{stem}.hpp"] = render_cpp(stem, doc)
+    # Seed inputs for the message-validator fuzz targets (fuzz/wire_fuzz.cpp):
+    # one valid message of each type, so the fuzzers start from accepted
+    # inputs instead of having to find the exact lengths and header words.
+    z, c = docs["handshake_psk_zero"], docs["handshake_cookie"]
+    seeds = {
+        "initiation": z["initiation"]["message"],
+        "response": z["response"]["message"],
+        "cookie_reply": c["cookie_reply"]["message"],
+    }
+    for p in z["data"]:
+        seeds[f"data_{p['direction']}_{p['counter']}"] = p["message"]
+    for name, msg in seeds.items():
+        out[f"generated/fuzz_seeds/{name}.bin"] = bytes.fromhex(msg)
     return out
 
 
@@ -357,12 +370,13 @@ def main() -> int:
     stale = []
     for name, content in render_all().items():
         path = OUT / name
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
         if check:
-            if not path.exists() or path.read_text(encoding="utf-8") != content:
+            if not path.exists() or path.read_bytes() != data:
                 stale.append(name)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            path.write_bytes(data)
     if stale:
         print("stale vectors: " + ", ".join(stale), file=sys.stderr)
         return 1

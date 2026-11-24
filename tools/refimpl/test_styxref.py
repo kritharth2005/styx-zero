@@ -293,7 +293,8 @@ class GoldenVectorsAreUpToDate(unittest.TestCase):
         for name, content in gen_vectors.render_all().items():
             path = REPO / "tests" / "vectors" / name
             self.assertTrue(path.exists(), f"{path} missing; run tools/refimpl/gen_vectors.py")
-            self.assertEqual(path.read_text(encoding="utf-8"), content, f"{name} is stale")
+            data = content if isinstance(content, bytes) else content.encode("utf-8")
+            self.assertEqual(path.read_bytes(), data, f"{name} is stale")
             if name.endswith(".json"):
                 json.loads(content)
 

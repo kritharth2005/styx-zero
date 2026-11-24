@@ -1,0 +1,212 @@
+#include "WireWrapper.h"
+#include "EverParse.h"
+#include "Wire.h"
+
+void WireEverParseError(const char *StructName, const char *FieldName, const char *Reason);
+
+static
+void DefaultErrorHandler(
+	const char *typename_s,
+	const char *fieldname,
+	const char *reason,
+	uint64_t error_code,
+	uint8_t *context,
+	EVERPARSE_INPUT_BUFFER input,
+	uint64_t start_pos)
+{
+	EVERPARSE_ERROR_FRAME *frame = (EVERPARSE_ERROR_FRAME*)context;
+	EverParseDefaultErrorHandler(
+		typename_s,
+		fieldname,
+		reason,
+		error_code,
+		frame,
+		input,
+		start_pos
+	);
+}
+
+BOOLEAN WireCheckHeader(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateHeader( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteHeader(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateHeader( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_Header", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckInitiation(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInitiation( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteInitiation(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInitiation( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_Initiation", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckResponse(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateResponse( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteResponse(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateResponse( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_Response", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCookieReply(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateCookieReply( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteCookieReply(uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateCookieReply( (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_CookieReply", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckData(uint32_t datagram_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateData(datagram_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteData(uint32_t datagram_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateData(datagram_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_Data", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}

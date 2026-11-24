@@ -1,0 +1,93 @@
+#include "styx/proto/messages.hpp"
+
+#include "styx/core/types.hpp"
+#include "styx/proto/constants.hpp"
+
+#include <WireWrapper.h>
+
+#include <expected>
+#include <limits>
+#include <span>
+
+namespace styx::proto {
+namespace {
+
+// The generated validators take a non-const pointer and a uint32_t length.
+// They only read the buffer (that is part of what EverParse proves), so
+// casting away const is sound. A datagram longer than 4 GiB cannot exist;
+// treat one as invalid rather than truncating its length.
+struct Input {
+    u8* base;
+    u32 len;
+};
+
+std::expected<Input, ParseError> input(std::span<u8 const> d) noexcept
+{
+    if (d.size() > std::numeric_limits<u32>::max() || d.empty()) {
+        return std::unexpected(ParseError::invalid);
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): see above.
+    return Input{.base = const_cast<u8*>(d.data()), .len = static_cast<u32>(d.size())};
+}
+
+} // namespace
+
+std::expected<MessageType, ParseError> classify(std::span<u8 const> datagram) noexcept
+{
+    auto in = input(datagram);
+    // Not the Complete wrapper: only the header word is checked here; the
+    // type's own validator checks the rest.
+    if (!in || WireCheckHeader(in->base, in->len) == 0) {
+        return std::unexpected(ParseError::invalid);
+    }
+    // The validator accepted the word, so it is 1..4.
+    return static_cast<MessageType>(detail::load_u32_le(datagram, layout::header));
+}
+
+std::expected<InitiationView, ParseError> InitiationView::parse(std::span<u8 const> d) noexcept
+{
+    auto in = input(d);
+    if (!in || WireCheckCompleteInitiation(in->base, in->len) == 0) {
+        return std::unexpected(ParseError::invalid);
+    }
+    return InitiationView{d.first<initiation_size>()};
+}
+
+std::expected<ResponseView, ParseError> ResponseView::parse(std::span<u8 const> d) noexcept
+{
+    auto in = input(d);
+    if (!in || WireCheckCompleteResponse(in->base, in->len) == 0) {
+        return std::unexpected(ParseError::invalid);
+    }
+    return ResponseView{d.first<response_size>()};
+}
+
+std::expected<CookieReplyView, ParseError> CookieReplyView::parse(std::span<u8 const> d) noexcept
+{
+    auto in = input(d);
+    if (!in || WireCheckCompleteCookieReply(in->base, in->len) == 0) {
+        return std::unexpected(ParseError::invalid);
+    }
+    return CookieReplyView{d.first<cookie_reply_size>()};
+}
+
+std::expected<DataView, ParseError> DataView::parse(std::span<u8 const> d) noexcept
+{
+    auto in = input(d);
+    if (!in || WireCheckCompleteData(in->len, in->base, in->len) == 0) {
+        return std::unexpected(ParseError::invalid);
+    }
+    return DataView{d};
+}
+
+} // namespace styx::proto
+
+// Called by the generated wrappers (WireWrapper.c) with a static type name,
+// field name and reason when validation fails. Deliberately empty: a bad
+// datagram is a normal drop, not an error to log (CLAUDE.md), and nothing
+// about packet contents may be logged. Counting drops belongs to
+// observability (feature 10).
+extern "C" void WireEverParseError(char const* /*struct_name*/, char const* /*field_name*/,
+                                   char const* /*reason*/)
+{
+}

@@ -1,5 +1,5 @@
 # libFuzzer targets (fuzz preset only). Feature 1 adds one target per parser
-# and protocol entry point, starting in M2.
+# and protocol entry point (§10.5).
 
 function(styx_add_fuzz_target name)
     add_executable(${name} ${ARGN})
@@ -7,10 +7,23 @@ function(styx_add_fuzz_target name)
     target_link_options(${name} PRIVATE -fsanitize=fuzzer)
 endfunction()
 
-# Proves the libFuzzer toolchain links and runs before any real target
-# exists. Remove it once the first validator target lands in M2.
-styx_add_fuzz_target(fuzz_toolchain_smoke toolchain_smoke.cpp)
-target_link_libraries(fuzz_toolchain_smoke PRIVATE styx::core)
-add_test(NAME fuzz_toolchain_smoke COMMAND fuzz_toolchain_smoke -runs=10000)
-set_tests_properties(fuzz_toolchain_smoke PROPERTIES
-    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+# The message validators (M2), one binary each. Each ctest run is a short
+# smoke run (a few seconds); longer campaigns are run by hand, e.g.
+#   build/fuzz/fuzz/fuzz_wire_data -max_total_time=3600
+set(_styx_wire_targets classify initiation response cookie_reply data)
+foreach(_name IN LISTS _styx_wire_targets)
+    list(FIND _styx_wire_targets ${_name} _index)
+    set(_target fuzz_wire_${_name})
+    styx_add_fuzz_target(${_target} wire_fuzz.cpp)
+    target_compile_definitions(${_target} PRIVATE STYX_FUZZ_WIRE=${_index})
+    target_link_libraries(${_target} PRIVATE styx::proto)
+    # libFuzzer writes new inputs into its first corpus directory, so that is
+    # a build-tree directory; the checked-in seeds (golden messages from
+    # tools/refimpl/gen_vectors.py) are only read.
+    set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/${_target}")
+    file(MAKE_DIRECTORY "${_corpus}")
+    add_test(NAME ${_target} COMMAND ${_target} -runs=200000 -max_len=2048
+             "${_corpus}" "${PROJECT_SOURCE_DIR}/tests/vectors/generated/fuzz_seeds")
+    set_tests_properties(${_target} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+endforeach()

@@ -71,3 +71,14 @@ if(NOT styx_have_py_cryptography EQUAL 0)
 endif()
 add_test(NAME Refimpl.TestsAndVectorFreshness
     COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${PROJECT_SOURCE_DIR}/tools/refimpl)
+
+styx_add_test_executable(styx_proto_test
+    proto/messages_test.cpp)
+target_link_libraries(styx_proto_test PRIVATE styx::proto)
+target_include_directories(styx_proto_test SYSTEM PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/vectors/generated")
+
+# The checked-in validators were generated from the checked-in Wire.3d.
+add_test(NAME Proto.GeneratedValidatorsMatchWire3d
+    COMMAND ${CMAKE_COMMAND} -D SRC=${PROJECT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/proto/check_manifest.cmake)
