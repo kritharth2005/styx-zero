@@ -23,6 +23,7 @@ include(StyxToolchainCheck)
 include(StyxOptions)
 include(StyxSanitizers)
 include(StyxTargets)
+include(StyxRelease)
 include(StyxLiburcu)
 
 add_subdirectory(src/styx/core)

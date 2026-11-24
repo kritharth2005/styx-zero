@@ -27,8 +27,8 @@ BLAKE2b, so those hash sources are now compiled to satisfy its references.
 Styx never calls them. They are 73 KB of `.text` in a release build (GCC
 16, `-O3`), against 1.2 KB for HMAC-BLAKE2s, or 236 KB against 1.8 KB in
 debug. That is binary size only: the code is never
-executed, so it costs no i-cache or hot-path time. If size ever matters,
-`-ffunction-sections -Wl,--gc-sections` would drop them.
+executed, so it costs no i-cache or hot-path time. Release builds now drop
+them (`--gc-sections`, decision 0013).
 
 **CPU dispatch is initialised before `main`.** EverCrypt chooses
 AVX2/AVX/portable ChaCha20-Poly1305 and BMI2+ADX/portable X25519 from flags
