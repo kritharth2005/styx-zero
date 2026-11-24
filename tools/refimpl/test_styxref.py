@@ -294,7 +294,8 @@ class GoldenVectorsAreUpToDate(unittest.TestCase):
             path = REPO / "tests" / "vectors" / name
             self.assertTrue(path.exists(), f"{path} missing; run tools/refimpl/gen_vectors.py")
             self.assertEqual(path.read_text(encoding="utf-8"), content, f"{name} is stale")
-            json.loads(content)
+            if name.endswith(".json"):
+                json.loads(content)
 
 
 if __name__ == "__main__":
