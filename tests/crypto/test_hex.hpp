@@ -29,7 +29,7 @@ inline std::vector<u8> hex(std::string_view s)
         throw std::invalid_argument("bad hex digit");
     };
     std::vector<u8> out;
-    std::string_view digits = s;
+    std::string_view const digits = s;
     if (digits.size() % 2 != 0) {
         throw std::invalid_argument("odd hex length");
     }

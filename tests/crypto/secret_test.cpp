@@ -1,12 +1,15 @@
 // Secret material (CLAUDE.md, Ownership; invariant 6).
 #include "styx/crypto/secret.hpp"
 
+#include "styx/core/types.hpp"
+
 #include "test_hex.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -47,12 +50,14 @@ TEST(SecretTest, MoveLeavesTheSourceZeroed)
     SecretKey32 b{std::move(a)};
     EXPECT_TRUE(std::ranges::equal(b.bytes(), expected));
     // Reading a moved-from Secret is defined: it is a zeroed key.
-    EXPECT_TRUE(all_zero(a.bytes())); // NOLINT(bugprone-use-after-move)
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move): defined, see above
+    EXPECT_TRUE(all_zero(a.bytes()));
 
     SecretKey32 c;
     c = std::move(b);
     EXPECT_TRUE(std::ranges::equal(c.bytes(), expected));
-    EXPECT_TRUE(all_zero(b.bytes())); // NOLINT(bugprone-use-after-move)
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move): defined, see above
+    EXPECT_TRUE(all_zero(b.bytes()));
 }
 
 TEST(SecretTest, ZeroizeClearsAnyBuffer)

@@ -1,11 +1,12 @@
 #include "styx/crypto/secret.hpp"
 
-#include "styx/crypto/detail/hacl.hpp"
-
 // Upstream's lib_memzero0.h has no extern "C" guard (decision 0001).
 extern "C" {
 #include <lib_memzero0.h>
 }
+
+#include <cstddef>
+#include <span>
 
 namespace styx::crypto {
 

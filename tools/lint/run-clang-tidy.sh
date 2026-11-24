@@ -24,5 +24,5 @@ jobs=${JOBS:-$(nproc)}
 "$tidy" --version | head -2
 
 cd "$root"
-git ls-files -z -- '*.c' '*.cpp' ':!:third_party/' ':!:**/generated/**' |
+git ls-files -z --cached --others --exclude-standard -- '*.c' '*.cpp' ':!:third_party/' ':!:**/generated/**' |
     xargs -0 -r -n 1 -P "$jobs" "$tidy" -p "$build_dir" --quiet "$@"

@@ -1,0 +1,8 @@
+# Test code: the repository's checks, minus one.
+#   readability-magic-numbers
+#       Known-answer tests are literal data by nature (RFC vectors, lengths,
+#       byte values, iteration counts); naming each literal would only
+#       restate it. Library code keeps the check.
+InheritParentConfig: true
+Checks: >
+  -readability-magic-numbers

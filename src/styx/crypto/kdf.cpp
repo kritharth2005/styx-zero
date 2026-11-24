@@ -1,12 +1,20 @@
 #include "styx/crypto/kdf.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/crypto/secret.hpp"
+
 #include "styx/crypto/blake2s.hpp"
 
 #include <algorithm>
 #include <array>
+#include <span>
+#include <utility>
 
 namespace styx::crypto {
 namespace {
+
+// τ(i−1) ‖ i: a 32-byte value and one counter byte.
+constexpr usize kdf_block_size = hmac_size + 1;
 
 // Writes τ1..τn into out[0..n). τ0 is computed first, so the outputs may
 // alias `key`.
@@ -17,7 +25,7 @@ void kdf_n(std::span<SecretKey32* const> out, std::span<u8 const, 32> key,
     hmac(t0.mutable_bytes(), key, input);
 
     // τi = HMAC(τ0, τ(i−1) ‖ i); τ1 has no previous value.
-    Secret<33> block;
+    Secret<kdf_block_size> block;
     auto b = block.mutable_bytes();
     usize len = 0;
     for (usize i = 0; i < out.size(); ++i) {
@@ -25,7 +33,7 @@ void kdf_n(std::span<SecretKey32* const> out, std::span<u8 const, 32> key,
         SecretKey32 t;
         hmac(t.mutable_bytes(), t0.bytes(), std::span<u8 const>{b.data(), len + 1});
         std::ranges::copy(t.bytes(), b.begin()); // becomes τ(i−1) for the next round
-        len = 32;
+        len = hmac_size;
         *out[i] = std::move(t);
     }
 }

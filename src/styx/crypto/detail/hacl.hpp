@@ -20,19 +20,11 @@ namespace styx::crypto::detail {
 // that is never read.
 inline constexpr u8 empty_input = 0;
 
-template <typename T>
-[[nodiscard]] u8* in(std::span<T const> s) noexcept
+[[nodiscard]] inline u8* in(std::span<u8 const> s) noexcept
 {
-    static_assert(sizeof(T) == 1);
-    auto const* p = s.empty() ? &empty_input : reinterpret_cast<u8 const*>(s.data());
+    u8 const* p = s.empty() ? &empty_input : s.data();
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): see above.
     return const_cast<u8*>(p);
-}
-
-template <typename T, usize N>
-[[nodiscard]] u8* in(std::span<T const, N> s) noexcept
-{
-    return in(std::span<T const>{s});
 }
 
 // HACL* lengths are uint32_t. Every caller in this feature passes at most

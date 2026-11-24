@@ -1,10 +1,13 @@
 #include "styx/crypto/blake2s.hpp"
 
+#include "styx/core/types.hpp"
+
 #include "styx/core/assert.hpp"
 #include "styx/crypto/detail/hacl.hpp"
 
 #include <Hacl_HMAC.h>
 #include <Hacl_Hash_Blake2s.h>
+#include <span>
 
 namespace styx::crypto {
 
@@ -22,7 +25,8 @@ void hash(std::span<u8, hash_size> out, std::span<u8 const> input) noexcept
 
 void mac(std::span<u8, mac_size> out, std::span<u8 const> key, std::span<u8 const> input) noexcept
 {
-    STYX_ASSERT(!key.empty() && key.size() <= mac_max_key_size);
+    STYX_ASSERT(!key.empty());
+    STYX_ASSERT(key.size() <= mac_max_key_size);
     Hacl_Hash_Blake2s_hash_with_key(out.data(), mac_size, in(input), len32(input.size()), in(key),
                                     len32(key.size()));
 }

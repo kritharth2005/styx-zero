@@ -1,11 +1,17 @@
 #include "styx/crypto/aead.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/crypto/error.hpp"
+#include "styx/crypto/secret.hpp"
+
 #include "styx/crypto/detail/hacl.hpp"
 
 #include <EverCrypt_AutoConfig2.h>
 #include <EverCrypt_Chacha20Poly1305.h>
 
 #include <array>
+#include <expected>
+#include <span>
 
 namespace styx::crypto {
 namespace {
@@ -53,10 +59,10 @@ void aead_encrypt_nonce(SecretKey32 const& key, std::span<u8 const, aead_nonce_s
                                             len32(data.size()), d, d, tag.data());
 }
 
-std::expected<void, CryptoError>
-aead_decrypt_nonce(SecretKey32 const& key, std::span<u8 const, aead_nonce_size> nonce,
-                   std::span<u8 const> ad, std::span<u8> data,
-                   std::span<u8 const, aead_tag_size> tag) noexcept
+std::expected<void, CryptoError> aead_decrypt_nonce(SecretKey32 const& key,
+                                                    std::span<u8 const, aead_nonce_size> nonce,
+                                                    std::span<u8 const> ad, std::span<u8> data,
+                                                    std::span<u8 const, aead_tag_size> tag) noexcept
 {
     // Returns 0 on success; on failure HACL* leaves `m` (here also the
     // ciphertext) unchanged.
@@ -72,8 +78,8 @@ aead_decrypt_nonce(SecretKey32 const& key, std::span<u8 const, aead_nonce_size> 
 
 } // namespace detail
 
-void aead_encrypt(SecretKey32 const& key, u64 counter, std::span<u8 const> ad,
-                  std::span<u8> data, std::span<u8, aead_tag_size> tag) noexcept
+void aead_encrypt(SecretKey32 const& key, u64 counter, std::span<u8 const> ad, std::span<u8> data,
+                  std::span<u8, aead_tag_size> tag) noexcept
 {
     auto const nonce = counter_nonce(counter);
     detail::aead_encrypt_nonce(key, nonce, ad, data, tag);

@@ -2,11 +2,15 @@
 // in-place contract the send and receive paths rely on (§5, §6).
 #include "styx/crypto/aead.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/crypto/error.hpp"
+
 #include "test_hex.hpp"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <string>
 #include <vector>
 
 namespace styx::crypto {
@@ -59,7 +63,8 @@ TEST(AeadTest, Rfc8439AppendixA5ThroughTheCounterNonce)
     ASSERT_TRUE(aead_decrypt(key, counter, aad, data, tag).has_value());
     // The RFC's plaintext begins "Internet-Drafts are draft documents valid for a maximum of six".
     std::string const text(data.begin(), data.end());
-    EXPECT_EQ(text.substr(0, 63), "Internet-Drafts are draft documents valid for a maximum of six ");
+    EXPECT_EQ(text.substr(0, 63),
+              "Internet-Drafts are draft documents valid for a maximum of six ");
     EXPECT_EQ(data.size(), 265U);
 
     // Encrypting the plaintext again restores the RFC's ciphertext and tag.
@@ -88,7 +93,7 @@ TEST(AeadTest, CounterNonceIsFourZeroBytesThenLittleEndianCounter)
 TEST(AeadTest, FailedDecryptionLeavesTheBufferUnchanged)
 {
     auto const key = hex_key("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-    for (usize len : {usize{0}, usize{1}, usize{16}, usize{1420}}) {
+    for (usize const len : {usize{0}, usize{1}, usize{16}, usize{1420}}) {
         std::vector<u8> data(len, 0x33);
         std::array<u8, aead_tag_size> tag{};
         aead_encrypt(key, 7, {}, data, tag);

@@ -24,8 +24,8 @@ inline constexpr usize aead_key_size = 32;
 inline constexpr usize aead_tag_size = 16;
 inline constexpr usize aead_nonce_size = 12;
 
-void aead_encrypt(SecretKey32 const& key, u64 counter, std::span<u8 const> ad,
-                  std::span<u8> data, std::span<u8, aead_tag_size> tag) noexcept;
+void aead_encrypt(SecretKey32 const& key, u64 counter, std::span<u8 const> ad, std::span<u8> data,
+                  std::span<u8, aead_tag_size> tag) noexcept;
 
 [[nodiscard]] std::expected<void, CryptoError>
 aead_decrypt(SecretKey32 const& key, u64 counter, std::span<u8 const> ad, std::span<u8> data,

@@ -22,8 +22,7 @@ namespace styx::crypto {
 
 inline constexpr usize xaead_nonce_size = 24;
 
-void hchacha20(SecretKey32& subkey, SecretKey32 const& key,
-               std::span<u8 const, 16> nonce) noexcept;
+void hchacha20(SecretKey32& subkey, SecretKey32 const& key, std::span<u8 const, 16> nonce) noexcept;
 
 void xaead_encrypt(SecretKey32 const& key, std::span<u8 const, xaead_nonce_size> nonce,
                    std::span<u8 const> ad, std::span<u8> data,

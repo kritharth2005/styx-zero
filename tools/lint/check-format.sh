@@ -11,5 +11,5 @@ fmt=${CLANG_FORMAT:-$(command -v clang-format-19 || command -v clang-format)}
 
 "$fmt" --version
 cd "$root"
-git ls-files -z -- '*.c' '*.cpp' '*.h' '*.hpp' ':!:third_party/' ':!:**/generated/**' |
+git ls-files -z --cached --others --exclude-standard -- '*.c' '*.cpp' '*.h' '*.hpp' ':!:third_party/' ':!:**/generated/**' |
     xargs -0 -r "$fmt" --dry-run --Werror

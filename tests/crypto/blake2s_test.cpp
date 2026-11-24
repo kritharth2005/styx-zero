@@ -2,6 +2,8 @@
 // RFC 7693 and tests/vectors/primitives.json.
 #include "styx/crypto/blake2s.hpp"
 
+#include "styx/core/types.hpp"
+
 #include "primitives.hpp"
 #include "test_hex.hpp"
 

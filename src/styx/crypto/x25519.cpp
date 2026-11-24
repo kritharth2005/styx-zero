@@ -1,9 +1,15 @@
 #include "styx/crypto/x25519.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/crypto/error.hpp"
+#include "styx/crypto/secret.hpp"
+
 #include "styx/crypto/detail/hacl.hpp"
 
 #include <EverCrypt_AutoConfig2.h>
 #include <EverCrypt_Curve25519.h>
+#include <expected>
+#include <span>
 
 namespace styx::crypto {
 namespace {

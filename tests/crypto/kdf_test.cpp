@@ -1,6 +1,9 @@
 // KDF1..3 (feature 1 §2.1) against tests/vectors/primitives.json.
 #include "styx/crypto/kdf.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/crypto/secret.hpp"
+
 #include "primitives.hpp"
 #include "test_hex.hpp"
 

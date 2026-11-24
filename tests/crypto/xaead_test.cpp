@@ -2,6 +2,11 @@
 // draft-irtf-cfrg-xchacha-03 and the cookie-reply golden vector.
 #include "styx/crypto/xaead.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/crypto/aead.hpp"
+#include "styx/crypto/error.hpp"
+#include "styx/crypto/secret.hpp"
+
 #include "handshake_cookie.hpp"
 #include "test_hex.hpp"
 
@@ -34,11 +39,10 @@ TEST(XaeadTest, DraftAppendixA3_1)
     auto const key = hex_key("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
     auto const nonce = hex_array<24>("404142434445464748494a4b4c4d4e4f5051525354555657");
     auto const aad = hex("50515253c0c1c2c3c4c5c6c7");
-    auto const plaintext =
-        hex("4c616469657320616e642047656e746c656d656e206f662074686520636c6173"
-            "73206f66202739393a204966204920636f756c64206f6666657220796f75206f"
-            "6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73"
-            "637265656e20776f756c642062652069742e");
+    auto const plaintext = hex("4c616469657320616e642047656e746c656d656e206f662074686520636c6173"
+                               "73206f66202739393a204966204920636f756c64206f6666657220796f75206f"
+                               "6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73"
+                               "637265656e20776f756c642062652069742e");
     auto data = plaintext;
     std::array<u8, aead_tag_size> tag{};
     xaead_encrypt(key, nonce, aad, data, tag);

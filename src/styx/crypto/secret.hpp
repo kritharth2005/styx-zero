@@ -47,7 +47,11 @@ public:
     Secret(Secret const&) = delete;
     Secret& operator=(Secret const&) = delete;
 
-    Secret(Secret&& other) noexcept : bytes_(other.bytes_) { other.wipe(); }
+    Secret(Secret&& other) noexcept
+        : bytes_(other.bytes_)
+    {
+        other.wipe();
+    }
 
     Secret& operator=(Secret&& other) noexcept
     {
