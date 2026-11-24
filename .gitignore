@@ -4,3 +4,6 @@
 
 # IDE state
 /.idea/
+
+# Python bytecode (tools/refimpl)
+__pycache__/

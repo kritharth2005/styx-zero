@@ -36,7 +36,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build ${{ matrix.compiler.packages }}
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography ${{ matrix.compiler.packages }}
       - name: Allow TSan's fixed shadow mapping
         if: matrix.preset == 'tsan'
         # Ubuntu 24.04 runner kernels use 32 bits of mmap ASLR entropy, which
@@ -61,7 +61,7 @@ jobs:
           sudo apt-get update
           # gcc-multilib (noble's default, 13) provides the /usr/include/asm link
           # that -m32 builds need; the versioned packages do not.
-          sudo apt-get install -y --no-install-recommends ninja-build gcc-13-multilib g++-13-multilib gcc-multilib g++-multilib
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography gcc-13-multilib g++-13-multilib gcc-multilib g++-multilib
       - run: cmake --preset i386
       - run: cmake --build --preset i386
       - name: Confirm binaries are 32-bit
@@ -76,7 +76,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build clang-18 llvm-18 libclang-rt-18-dev libfuzzer-18-dev
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-18 llvm-18 libclang-rt-18-dev libfuzzer-18-dev
       # The preset names plain clang/clang++; select the versioned binaries.
       - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
       - run: cmake --build --preset fuzz
@@ -90,7 +90,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build clang-18 llvm-18 clang-tidy-18 libclang-rt-18-dev libfuzzer-18-dev
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-18 llvm-18 clang-tidy-18 libclang-rt-18-dev libfuzzer-18-dev
       # The fuzz preset's compile database is the only one that contains every
       # first-party source (tests, the UBSan canary and the fuzz targets). It
       # is built so liburcu's installed headers and HACL*'s config.h exist.

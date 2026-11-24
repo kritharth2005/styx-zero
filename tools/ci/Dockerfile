@@ -6,7 +6,7 @@
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates git make file python3 cmake ninja-build \
+        ca-certificates git make file python3 python3-cryptography cmake ninja-build \
         gcc-13 g++-13 gcc-13-multilib g++-13-multilib gcc-multilib g++-multilib g++-14 \
         clang-18 llvm-18 libclang-rt-18-dev libfuzzer-18-dev clang-tidy-18 clang-format-18 \
     && rm -rf /var/lib/apt/lists/*

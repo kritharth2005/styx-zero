@@ -45,3 +45,18 @@ if(STYX_SANITIZE MATCHES "undefined")
     set_tests_properties(UbsanGate.UnlistedAlignmentReportHalts PROPERTIES
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endif()
+
+# Feature 1 M1: the Python reference implementation's tests (including the
+# XChaCha draft vectors, K2) and a check that tests/vectors/ matches what
+# tools/refimpl/gen_vectors.py produces. Python 3 with the `cryptography`
+# package is required (CLAUDE.md, Dependencies); configure fails without it
+# rather than leaving the golden-vector gate untested.
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+execute_process(COMMAND ${Python3_EXECUTABLE} -c "import cryptography"
+    RESULT_VARIABLE styx_have_py_cryptography OUTPUT_QUIET ERROR_QUIET)
+if(NOT styx_have_py_cryptography EQUAL 0)
+    message(FATAL_ERROR "The golden-vector tests need the Python 3 package 'cryptography' "
+        "for ${Python3_EXECUTABLE} (Ubuntu: apt install python3-cryptography).")
+endif()
+add_test(NAME Refimpl.TestsAndVectorFreshness
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${PROJECT_SOURCE_DIR}/tools/refimpl)
