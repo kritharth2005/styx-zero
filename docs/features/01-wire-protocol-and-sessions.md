@@ -147,9 +147,9 @@ Transport keys, both sides, after message 2: `(T1, T2) = KDF2(C, empty)`. The in
 
 ### 2.3 TAI64N timestamp
 
-12 bytes, big-endian: 8 bytes of `2^62 + seconds since the Unix epoch`, then 4 bytes of nanoseconds, with nanoseconds rounded down per K3.
+12 bytes, big-endian: 8 bytes of `2^62 + 10 + seconds since the Unix epoch` (`0x400000000000000a + seconds`, as both stock implementations write it), then 4 bytes of nanoseconds, rounded down to a multiple of 2^24 ns. See `docs/decisions/0006-k3-timestamp-and-counter-limits.md`.
 
-**Styx rule (no wire change):** the initiator sends `max(rounded_wall_clock, last_sent_for_this_peer + one rounding step)`, so its timestamps strictly increase even if the wall clock steps backwards. A stock responder rejects any timestamp not newer than the last it accepted, so without this rule a client whose clock steps back cannot connect until the clock catches up. `last_sent` is kept in memory, and exposed through an accessor so a later feature can persist it. Count each time the wall clock is behind `last_sent`, so it can be reported.
+**Styx rule (no wire change):** the initiator sends `max(rounded_wall_clock, last_sent_for_this_peer + one rounding step)`, where one step adds 2^24 ns and, if that would reach one second, instead moves to the next whole second with zero nanoseconds (so the nanoseconds stay a multiple of 2^24 and below 10^9), so its timestamps strictly increase even if the wall clock steps backwards. A stock responder rejects any timestamp not newer than the last it accepted, so without this rule a client whose clock steps back cannot connect until the clock catches up. `last_sent` is kept in memory, and exposed through an accessor so a later feature can persist it. Count each time the wall clock is behind `last_sent`, so it can be reported.
 
 ### 2.4 Cookie
 
