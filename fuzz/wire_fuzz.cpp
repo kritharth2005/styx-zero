@@ -5,7 +5,8 @@
 // oracle written from §1 (and decision 0005). Handshake messages parse iff
 // the length is exact and the header word is the type; data parses iff the
 // length is at least 32 and the header word is 4; and the accessors return
-// the bytes at the documented offsets. Any disagreement traps.
+// the bytes at the documented offsets. The inner-packet target checks the
+// version and IP length rules of §1.5 the same way. Any disagreement traps.
 
 #include "styx/proto/messages.hpp"
 
@@ -47,7 +48,7 @@ u32 word_at(std::span<u8 const> b, usize off)
 extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size)
 {
     std::span<u8 const> const in{data, size};
-    u32 const header = word_at(in, layout::header);
+    [[maybe_unused]] u32 const header = word_at(in, layout::header); // not used by `inner`
 
 #if STYX_FUZZ_WIRE == 0 // classify
     auto const r = classify(in);
@@ -89,6 +90,27 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
         check(v->counter() == (lo | (hi << 32U)));
         check(at(in, data_header_size, v->ciphertext()));
         check(v->ciphertext().size() == size - data_header_size);
+    }
+#elif STYX_FUZZ_WIRE == 5 // inner IP packet (§1.5, §6.1 step 12)
+    auto const v = InnerPacketView::parse(in);
+    auto be16 = [&](usize off) {
+        return (usize{in[off]} << 8U) | in[off + 1];
+    };
+    constexpr usize v4_hdr = layout::ipv4_header_size;
+    constexpr usize v6_hdr = layout::ipv6_header_size;
+    unsigned const version = size > 0 ? (in[0] >> 4U) : 0;
+    bool const v4 = version == 4 && size >= v4_hdr && be16(layout::ipv4_total_length) >= v4_hdr &&
+                    be16(layout::ipv4_total_length) <= size;
+    bool const v6 =
+        version == 6 && size >= v6_hdr && v6_hdr + be16(layout::ipv6_payload_length) <= size;
+    check(v.has_value() == (v4 || v6));
+    if (v) {
+        check(v->family() == (v4 ? IpFamily::v4 : IpFamily::v6));
+        check(v->packet().data() == in.data());
+        check(v->packet().size() ==
+              (v4 ? be16(layout::ipv4_total_length) : v6_hdr + be16(layout::ipv6_payload_length)));
+        check(at(in, v4 ? layout::ipv4_source : layout::ipv6_source, v->source()));
+        check(v->source().size() == (v4 ? 4U : 16U));
     }
 #else
 #error "STYX_FUZZ_WIRE must select a validator"

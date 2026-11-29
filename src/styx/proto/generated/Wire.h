@@ -18,6 +18,8 @@ uint64_t WireValidateInitiation(uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, 
 uint64_t WireValidateResponse(uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 uint64_t WireValidateCookieReply(uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 uint64_t WireValidateData(uint32_t datagram_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateInnerIpv4(uint32_t plaintext_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateInnerIpv6(uint32_t plaintext_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 
 
 #ifdef __cplusplus

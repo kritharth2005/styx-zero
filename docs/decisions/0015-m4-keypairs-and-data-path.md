@@ -167,3 +167,18 @@ PSKs, the precomputed static-static DH, pending ephemerals, the cookie
 secret) live in `HandshakeEngine`'s ordinary memory, as in M3. §4.3 asks for
 "keypairs and other secrets" in the slab. Moving the peer table into a
 `LockedRegion` is planned within M4, after the data path.
+
+## Inner packets (§1.5, §6.1 step 12)
+
+Invariant 7 covers the decrypted plaintext: it is authenticated, but it is
+still bytes from the network. `Wire.3d` gains `InnerIpv4` and `InnerIpv6`,
+and `proto::InnerPacketView` runs `InnerIpv4` and then `InnerIpv6`. They
+check only what the receive path relies on: the version nibble (as the
+byte ranges 0x40–0x4F and 0x60–0x6F, which do not overlap, so at most one
+validator accepts), and that the IP header's own length fits in the
+plaintext. For IPv4, 20 ≤ total length ≤ plaintext length; for IPv6,
+40 + payload length ≤ plaintext length. These are the rules of the
+reference implementation's `strip_padding`. The IPv4 IHL and checksum are
+not checked, as in the Linux receive path; the kernel's IP stack checks
+them after the TUN device. A fuzz target (`fuzz_wire_inner`) checks the
+view against an oracle written from §1.5.

@@ -235,4 +235,46 @@ private:
     std::span<u8 const> b_;
 };
 
+// §1.5 and §6.1 step 12: the inner IP packet in a non-empty decrypted
+// plaintext, followed by zero padding. Validated by InnerIpv4 or InnerIpv6
+// (Wire.3d): the version, and that the IP header's own length fits in the
+// plaintext. Fields are big-endian (network order).
+enum class IpFamily : u8 { v4 = 4, v6 = 6 };
+
+namespace layout {
+inline constexpr usize ipv4_header_size = 20;
+inline constexpr usize ipv4_total_length = 2;
+inline constexpr usize ipv4_source = 12;
+inline constexpr usize ipv6_header_size = 40;
+inline constexpr usize ipv6_payload_length = 4;
+inline constexpr usize ipv6_source = 8;
+} // namespace layout
+
+class InnerPacketView {
+public:
+    [[nodiscard]] static std::expected<InnerPacketView, ParseError>
+    parse(std::span<u8 const> plaintext) noexcept;
+
+    [[nodiscard]] IpFamily family() const noexcept { return family_; }
+    // The packet without its padding: the length its IP header declares.
+    [[nodiscard]] std::span<u8 const> packet() const noexcept { return b_.first(length_); }
+    // 4 bytes for IPv4, 16 for IPv6.
+    [[nodiscard]] std::span<u8 const> source() const noexcept
+    {
+        return family_ == IpFamily::v4 ? b_.subspan(layout::ipv4_source, 4)
+                                       : b_.subspan(layout::ipv6_source, 16);
+    }
+
+private:
+    InnerPacketView(std::span<u8 const> b, IpFamily f, usize length) noexcept
+        : b_(b)
+        , family_(f)
+        , length_(length)
+    {
+    }
+    std::span<u8 const> b_;
+    IpFamily family_;
+    usize length_;
+};
+
 } // namespace styx::proto

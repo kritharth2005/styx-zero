@@ -7,10 +7,11 @@ function(styx_add_fuzz_target name)
     target_link_options(${name} PRIVATE -fsanitize=fuzzer)
 endfunction()
 
-# The message validators (M2), one binary each. Each ctest run is a short
+# The message validators (M2) and the inner-packet validators (M4), one
+# binary each. Each ctest run is a short
 # smoke run (a few seconds); longer campaigns are run by hand, e.g.
 #   build/fuzz/fuzz/fuzz_wire_data -max_total_time=3600
-set(_styx_wire_targets classify initiation response cookie_reply data)
+set(_styx_wire_targets classify initiation response cookie_reply data inner)
 foreach(_name IN LISTS _styx_wire_targets)
     list(FIND _styx_wire_targets ${_name} _index)
     set(_target fuzz_wire_${_name})

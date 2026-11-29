@@ -35,6 +35,14 @@ BOOLEAN WireCheckCompleteCookieReply(uint8_t *base, uint32_t len);
 BOOLEAN WireCheckData(uint32_t datagram_len, uint8_t *base, uint32_t len);
 
 BOOLEAN WireCheckCompleteData(uint32_t datagram_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerIpv4(uint32_t plaintext_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerIpv4(uint32_t plaintext_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerIpv6(uint32_t plaintext_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerIpv6(uint32_t plaintext_len, uint8_t *base, uint32_t len);
 #ifdef __cplusplus
 }
 #endif

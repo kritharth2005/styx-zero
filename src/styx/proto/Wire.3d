@@ -68,3 +68,36 @@ typedef struct _Data (UINT32 datagram_len)
     UINT64 counter;
     UINT8  ciphertext[datagram_len - 16];
 } Data;
+
+/* §1.5 and §6.1 step 12: the decrypted plaintext of a non-empty data packet
+   is an IPv4 or IPv6 packet followed by zero padding. `plaintext_len` is the
+   decrypted length. Only what the receive path relies on is checked: the
+   version, and that the IP header's own length fits in the plaintext (a
+   plaintext whose IP length is inconsistent with it is dropped, §1.5). The
+   two version ranges do not overlap, so at most one validator accepts. */
+entrypoint
+typedef struct _InnerIpv4 (UINT32 plaintext_len)
+    where (plaintext_len >= 20)
+{
+    UINT8    version_ihl { version_ihl >= 0x40 && version_ihl <= 0x4F };
+    UINT8    tos;
+    UINT16BE total_length { total_length >= 20 && total_length <= plaintext_len };
+    UINT8    id_frag_ttl_proto_checksum[8];
+    UINT8    source[4];
+    UINT8    destination[4];
+    UINT8    rest[plaintext_len - 20];
+} InnerIpv4;
+
+entrypoint
+typedef struct _InnerIpv6 (UINT32 plaintext_len)
+    where (plaintext_len >= 40)
+{
+    UINT8    version_class { version_class >= 0x60 && version_class <= 0x6F };
+    UINT8    class_flow[3];
+    UINT16BE payload_length { payload_length <= plaintext_len - 40 };
+    UINT8    next_header;
+    UINT8    hop_limit;
+    UINT8    source[16];
+    UINT8    destination[16];
+    UINT8    rest[plaintext_len - 40];
+} InnerIpv6;

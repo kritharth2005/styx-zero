@@ -80,6 +80,26 @@ std::expected<DataView, ParseError> DataView::parse(std::span<u8 const> d) noexc
     return DataView{d};
 }
 
+std::expected<InnerPacketView, ParseError>
+InnerPacketView::parse(std::span<u8 const> plaintext) noexcept
+{
+    auto in = input(plaintext);
+    if (!in) {
+        return std::unexpected(ParseError::invalid);
+    }
+    auto be16 = [&](usize off) {
+        return static_cast<usize>((usize{plaintext[off]} << 8U) | plaintext[off + 1]);
+    };
+    if (WireCheckCompleteInnerIpv4(in->len, in->base, in->len) != 0) {
+        return InnerPacketView{plaintext, IpFamily::v4, be16(layout::ipv4_total_length)};
+    }
+    if (WireCheckCompleteInnerIpv6(in->len, in->base, in->len) != 0) {
+        return InnerPacketView{plaintext, IpFamily::v6,
+                               layout::ipv6_header_size + be16(layout::ipv6_payload_length)};
+    }
+    return std::unexpected(ParseError::invalid);
+}
+
 } // namespace styx::proto
 
 // Called by the generated wrappers (WireWrapper.c) with a static type name,

@@ -210,3 +210,77 @@ BOOLEAN WireCheckCompleteData(uint32_t datagram_len, uint8_t *base, uint32_t len
 	}
 	return TRUE;
 }
+
+BOOLEAN WireCheckInnerIpv4(uint32_t plaintext_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInnerIpv4(plaintext_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteInnerIpv4(uint32_t plaintext_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInnerIpv4(plaintext_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_InnerIpv4", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckInnerIpv6(uint32_t plaintext_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInnerIpv6(plaintext_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteInnerIpv6(uint32_t plaintext_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInnerIpv6(plaintext_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_InnerIpv6", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}

@@ -207,5 +207,86 @@ TEST(MessagesTest, ClassifyRoutesOnTheWholeHeaderWord)
     }
 }
 
+// §1.5: the golden inner packets parse, padded or not, with the length
+// from their IP header and the source at its offset.
+TEST(InnerPacketTest, GoldenInnerPacketsParseThroughThePadding)
+{
+    int checked = 0;
+    for (auto const& d : hz::data) {
+        auto const inner = hex(d.inner_packet);
+        if (inner.empty()) {
+            continue; // keepalive: handled before the inner parse
+        }
+        std::vector<u8> plaintext = inner;
+        plaintext.resize(static_cast<usize>(d.padded_plaintext_length), 0);
+        auto const v = InnerPacketView::parse(plaintext);
+        ASSERT_TRUE(v.has_value()) << d.note;
+        EXPECT_EQ(v->packet().size(), inner.size()) << d.note;
+        EXPECT_EQ(v->packet().data(), plaintext.data());
+        bool const is_v4 = (inner[0] >> 4U) == 4;
+        EXPECT_EQ(v->family(), is_v4 ? IpFamily::v4 : IpFamily::v6);
+        EXPECT_EQ(v->source().data(), std::span{plaintext}.subspan(is_v4 ? 12 : 8).data());
+        EXPECT_EQ(v->source().size(), is_v4 ? 4U : 16U);
+        ++checked;
+    }
+    EXPECT_EQ(checked, 4);
+}
+
+// An IPv4 or IPv6 header shape in a zero-filled plaintext, truncated to
+// `plaintext_len` (at least 1).
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): (IP length field, buffer size) everywhere
+std::vector<u8> ipv4(usize total_length, usize plaintext_len)
+{
+    std::vector<u8> p(std::max<usize>(plaintext_len, 20), 0);
+    p[0] = 0x45;
+    p[2] = static_cast<u8>(total_length >> 8U);
+    p[3] = static_cast<u8>(total_length);
+    p.resize(plaintext_len);
+    return p;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): as for ipv4
+std::vector<u8> ipv6(usize payload_length, usize plaintext_len)
+{
+    std::vector<u8> p(std::max<usize>(plaintext_len, 40), 0);
+    p[0] = 0x60;
+    p[4] = static_cast<u8>(payload_length >> 8U);
+    p[5] = static_cast<u8>(payload_length);
+    p.resize(plaintext_len);
+    return p;
+}
+
+// §1.5: an IP length inconsistent with the decrypted length is dropped.
+TEST(InnerPacketTest, IpLengthMustFitThePlaintext)
+{
+    for (usize total = 0; total <= 100; ++total) {
+        bool const ok = total >= 20 && total <= 80;
+        EXPECT_EQ(InnerPacketView::parse(ipv4(total, 80)).has_value(), ok) << "v4 total " << total;
+    }
+    for (usize payload = 0; payload <= 60; ++payload) {
+        bool const ok = payload <= 40;
+        EXPECT_EQ(InnerPacketView::parse(ipv6(payload, 80)).has_value(), ok)
+            << "v6 payload " << payload;
+    }
+}
+
+TEST(InnerPacketTest, TooShortOrWrongVersionIsRejected)
+{
+    EXPECT_FALSE(InnerPacketView::parse({}).has_value());
+    for (usize len = 1; len < 20; ++len) {
+        EXPECT_FALSE(InnerPacketView::parse(ipv4(len, len)).has_value()) << len;
+    }
+    for (usize len = 20; len < 40; ++len) {
+        EXPECT_FALSE(InnerPacketView::parse(ipv6(0, len)).has_value()) << len;
+    }
+    for (unsigned version = 0; version < 16; ++version) {
+        auto p = ipv4(40, 40); // also a valid IPv6 shape with payload 0 at version 6
+        p[4] = p[5] = 0;
+        p[0] = static_cast<u8>((version << 4U) | 5U);
+        bool const ok = version == 4 || version == 6;
+        EXPECT_EQ(InnerPacketView::parse(p).has_value(), ok) << "version " << version;
+    }
+}
+
 } // namespace
 } // namespace styx::proto
