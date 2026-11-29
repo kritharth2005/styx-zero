@@ -318,3 +318,85 @@ benchmark's teardown did, three reports per run. With the fix, three runs
 are clean and the TSan preset passes 133 of 133. Reporting the barrier's
 ordering upstream to liburcu is a candidate for the owner, like the
 alignment report in decision 0002.
+
+## Benchmark harness (§11)
+
+`bench/bench_main.cpp`, target `styx_bench`, built in every preset. ctest
+runs `bench.smoke` (`--quick`) in every preset, so the harness also runs
+under ASan, UBSan and TSan, and the smoke run fails if a single-thread hot
+path allocates. Real numbers come only from the release preset, run by
+hand: `build/release/bench/styx_bench --cpu 2 [--csv]`.
+
+Method (Hoefler and Belli, SC 2015): one warm-up, then 31 repetitions per
+case. The report gives the median and IQR per operation, in ns and in user
+cycles (`perf_event_open`). The header prints the CPU model, pinned CPU,
+worker CPUs, governor, frequency limits, turbo state, compiler and flags. A
+replaced global `operator new` counts heap allocations in each measured
+region. Multi-thread workers go one per physical core (package and
+`core_id` from sysfs). The first version let workers inherit the main
+thread's single-CPU pin, and then hyperthread siblings; both looked like a
+counter-contention problem that was not there.
+
+Under TSan the allocation counter is off: TSan's runtime defines the
+replaceable `operator new`/`delete` itself, so the bench cannot replace them
+there, and its allocation column reads n/a. The other sanitizer presets
+still check it. On this hybrid CPU the generic cycles event does not count
+on E-cores; a row pinned to one shows n/a for cycles, not 0.
+
+`bench/.clang-tidy` inherits the repository config and turns off three
+checks for the harness only, with the reason for each written there:
+magic numbers (the sizes and counts are the experiment's parameters),
+non-const globals (the allocation counter must be global for the replaced
+`operator new`), and cognitive complexity (each case keeps its setup and
+timed loop together). Every other check applies. Owner to confirm.
+
+Cases: `aead/<n>` (HACL\*'s AEAD alone, the floor); `rx/<n>`
+(`decrypt` + `commit`, n = 64, 512, 1420); `tx/batch<N>` (`encrypt` of N =
+1, 8, 64 packets of 1420 bytes); `tx-mt/<T>x<N>` (T threads on one keypair);
+`handshake/full` (`create_initiation` + `on_initiation` + `on_response` on
+one core, not under load, with the responder's share timed separately).
+
+**Baseline, 2026-11-30.** Intel Core i7-12700H, CPU 2 (P-core),
+`powersave` governor with turbo enabled (not pinned: ns values vary run to
+run, cycle counts agree within 0.3% across three runs), GCC 16.2.1,
+`-O3 -DNDEBUG`, release preset. Cycles per operation, median:
+
+| Case | Cycles | Cycles/byte | Styx overhead over the AEAD |
+|---|---|---|---|
+| aead/64 | 1,662 | 26.0 | — |
+| aead/512 | 1,851 | 3.62 | — |
+| aead/1420 | 3,736 | 2.63 | — |
+| rx/64 | 1,837 | 28.7 | 175 |
+| rx/512 | 2,049 | 4.00 | 198 |
+| rx/1420 | 3,939 | 2.77 | 203 |
+| tx/batch1 | 3,748 | 2.64 | 12 |
+| tx/batch8 | 3,739 | 2.63 | 3 |
+| tx/batch64 | 3,740 | 2.63 | 4 |
+| handshake/full | 847,251 | — | — |
+
+- The fixed cost at small sizes (about 1,660 cycles at 64 bytes) is
+  inside the AEAD, not Styx. Styx's whole receive path (validator parse,
+  index lookup, both replay checks, inner-packet validator, allowed-IP
+  match) costs about 200 cycles, roughly 45 ns at 4.6 GHz. That matches
+  §11's "tens of nanoseconds". Sending adds 3 to 12 cycles. No allocation
+  on either path.
+- Batching saves about 9 cycles per packet (batch 1 versus 8). The
+  per-batch work (slot load, `fetch_add`, RCU assert) is small against the
+  AEAD, so larger batches will pay off mainly through the I/O of feature 4,
+  not here.
+- **Multi-sender, one keypair:** 0.97, 1.84, 2.97 and 2.76 Mpps at 1, 2, 4
+  and 8 threads. Batch 1 and batch 64 agree within 3% at every thread
+  count. If sharing `send_counter` cost anything measurable, batch 1 (one
+  `fetch_add` per packet) would be far worse than batch 64 (one per 64), so
+  the shared counter is not the limit. The fall from 4 to 8 threads is
+  hardware: workers 7 and 8 are E-cores (3.5 GHz maximum), and all-core
+  turbo is lower than single-core. This harness has no cycle counters per
+  thread, so the frequency effect is inferred, not measured.
+- **Handshakes:** 847k cycles per full handshake with both sides on one
+  core, about 4,400 per second at the frequency of that run. The responder
+  alone (`on_initiation`: 3 variable-base and 1 fixed-base X25519, plus the
+  BLAKE2s and AEAD work) took 110–114 µs, about 9,000 per second per core.
+- **For later features:** ChaCha20-Poly1305 at 2.63 cycles/byte is the
+  data path's cost at full MTU, and HACL\* at this commit has no AVX-512
+  path (decision 0001, revisit in feature 5). No other AEAD implementation
+  was measured on this machine, so there is no comparison figure here.

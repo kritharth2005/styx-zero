@@ -37,6 +37,7 @@ if(STYX_BUILD_TESTS)
     # SYSTEM: our -Werror warning set must not apply to GoogleTest's headers.
     add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL SYSTEM)
     add_subdirectory(tests)
+    add_subdirectory(bench)
 endif()
 
 if(STYX_FUZZ)

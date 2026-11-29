@@ -1,0 +1,862 @@
+// Micro-benchmarks for the feature 1 hot paths (section 11), and the handshake rate.
+//
+// Cases:
+//   aead/<payload>    the AEAD alone, in place: the floor under rx/ and tx/
+//   rx/<payload>      decrypt() + commit() per packet, 64, 512 and 1420-byte
+//                     payloads, single core
+//   tx/batch<N>       encrypt() of a batch of N = 1, 8, 64 packets of 1420
+//                     bytes, reported per packet
+//   tx-mt/<T>x<N>     T threads encrypting batches of N on one keypair at
+//                     once: the cost of sharing send_counter (§5)
+//   handshake/full    create_initiation + on_initiation + on_response on one
+//                     core, not under load; also reports the responder's share
+//
+// Method (Hoefler and Belli, SC 2015): each case runs `reps` repetitions of a
+// fixed number of operations after a warm-up; the report gives the median
+// and the interquartile range over repetitions, per operation, in
+// nanoseconds and (when perf_event_open allows it) in core cycles counted in
+// user mode. The header records the CPU, compiler, flags, pinning and
+// frequency-scaling state. Every measured region also counts heap
+// allocations, which must be zero (invariant 9).
+//
+// Usage: styx_bench [--quick] [--cpu N] [--csv]
+//   --quick  few repetitions (the ctest smoke run, all presets)
+//   --cpu N  pin the measuring thread to CPU N (default: the current CPU)
+//   --csv    machine-readable rows after the table
+
+#include "styx/core/time.hpp"
+#include "styx/core/types.hpp"
+#include "styx/crypto/aead.hpp"
+#include "styx/crypto/secret.hpp"
+#include "styx/proto/constants.hpp"
+#include "styx/session/allowed_ips.hpp"
+#include "styx/session/cookie.hpp"
+#include "styx/session/handshake.hpp"
+#include "styx/session/index_table.hpp"
+#include "styx/session/noise.hpp"
+#include "styx/session/peer_id.hpp"
+#include "styx/session/random.hpp"
+#include "styx/session/rcu.hpp"
+#include "styx/session/sessions.hpp"
+
+#include <linux/perf_event.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <barrier>
+#include <charconv>
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <format>
+#include <fstream>
+#include <memory>
+#include <new>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#ifndef STYX_BENCH_FLAGS
+#define STYX_BENCH_FLAGS "unknown"
+#endif
+#ifndef STYX_BENCH_BUILD_TYPE
+#define STYX_BENCH_BUILD_TYPE "unknown"
+#endif
+
+// --- allocation counting (invariant 9) -------------------------------------
+//
+// A replaced global operator new counts heap allocations. Not under TSan:
+// its runtime defines the replaceable operators itself, so a second
+// definition does not link. There the allocation column reads n/a.
+
+// A macro because it selects whole definitions (#if), not only values.
+#if defined(__SANITIZE_THREAD__)
+#define STYX_BENCH_COUNT_ALLOCATIONS 0 // NOLINT(cppcoreguidelines-macro-usage)
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define STYX_BENCH_COUNT_ALLOCATIONS 0 // NOLINT(cppcoreguidelines-macro-usage)
+#endif
+#endif
+#ifndef STYX_BENCH_COUNT_ALLOCATIONS
+#define STYX_BENCH_COUNT_ALLOCATIONS 1 // NOLINT(cppcoreguidelines-macro-usage)
+#endif
+
+namespace {
+std::atomic<unsigned long> g_allocations{0};
+} // namespace
+
+#if STYX_BENCH_COUNT_ALLOCATIONS
+namespace {
+// Out of line, so GCC does not inline malloc/free into the replaced
+// operators' call sites and then report new/free as mismatched
+// (-Wmismatched-new-delete): the pairing is correct by construction.
+[[gnu::noinline]] void* take_memory(std::size_t n)
+{
+    // This is operator new's own storage, so a raw owner is the point.
+    // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+    return std::malloc(n);
+}
+[[gnu::noinline]] void release_memory(void* p) noexcept
+{
+    std::free(p); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+}
+} // namespace
+
+void* operator new(std::size_t n)
+{
+    g_allocations.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = take_memory(n == 0 ? 1 : n)) {
+        return p;
+    }
+    std::abort();
+}
+void* operator new[](std::size_t n)
+{
+    return ::operator new(n);
+}
+void* operator new(std::size_t n, std::align_val_t a)
+{
+    g_allocations.fetch_add(1, std::memory_order_relaxed);
+    auto const align = static_cast<std::size_t>(a);
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): operator new's own storage
+    if (void* p = std::aligned_alloc(align, ((n + align - 1) / align) * align)) {
+        return p;
+    }
+    std::abort();
+}
+void* operator new[](std::size_t n, std::align_val_t a)
+{
+    return ::operator new(n, a);
+}
+void operator delete(void* p) noexcept
+{
+    release_memory(p);
+}
+void operator delete[](void* p) noexcept
+{
+    release_memory(p);
+}
+void operator delete(void* p, std::size_t /*size*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete[](void* p, std::size_t /*size*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete(void* p, std::align_val_t /*align*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete[](void* p, std::align_val_t /*align*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete(void* p, std::size_t /*size*/, std::align_val_t /*align*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete[](void* p, std::size_t /*size*/, std::align_val_t /*align*/) noexcept
+{
+    release_memory(p);
+}
+#endif
+
+namespace {
+
+using namespace styx;
+using namespace styx::session;
+
+// --- environment -----------------------------------------------------------
+
+std::string read_first_line(char const* path)
+{
+    std::ifstream f(path);
+    std::string line;
+    std::getline(f, line);
+    return line.empty() ? "n/a" : line;
+}
+
+std::string cpu_model()
+{
+    std::ifstream f("/proc/cpuinfo");
+    for (std::string line; std::getline(f, line);) {
+        if (line.starts_with("model name")) {
+            return line.substr(line.find(':') + 2);
+        }
+    }
+    return "n/a";
+}
+
+std::string cpufreq(int cpu, char const* file)
+{
+    auto const path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/" + file;
+    return read_first_line(path.c_str());
+}
+
+// --- cycle counter ---------------------------------------------------------
+
+class Cycles {
+public:
+    Cycles()
+    {
+        perf_event_attr attr{};
+        attr.type = PERF_TYPE_HARDWARE;
+        attr.size = sizeof(attr);
+        attr.config = PERF_COUNT_HW_CPU_CYCLES;
+        attr.exclude_kernel = 1;
+        attr.exclude_hv = 1;
+        // perf_event_open has no libc wrapper; syscall(2) is variadic.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+        fd_ = static_cast<int>(syscall(SYS_perf_event_open, &attr, 0, -1, -1, 0));
+    }
+    ~Cycles()
+    {
+        if (fd_ >= 0) {
+            close(fd_);
+        }
+    }
+    Cycles(Cycles const&) = delete;
+    Cycles& operator=(Cycles const&) = delete;
+    Cycles(Cycles&&) = delete;
+    Cycles& operator=(Cycles&&) = delete;
+
+    [[nodiscard]] bool available() const { return fd_ >= 0; }
+    [[nodiscard]] unsigned long long read_now() const
+    {
+        unsigned long long v = 0;
+        if (fd_ < 0 || ::read(fd_, &v, sizeof v) != static_cast<ssize_t>(sizeof v)) {
+            return 0;
+        }
+        return v;
+    }
+
+private:
+    int fd_ = -1;
+};
+
+// --- statistics ------------------------------------------------------------
+
+struct Stat {
+    double median = 0;
+    double q1 = 0;
+    double q3 = 0;
+};
+
+Stat stat_of(std::vector<double> v)
+{
+    std::ranges::sort(v);
+    auto at = [&](double q) {
+        double const pos = q * static_cast<double>(v.size() - 1);
+        auto const lo = static_cast<usize>(pos);
+        usize const hi = std::min(lo + 1, v.size() - 1);
+        double const frac = pos - static_cast<double>(lo);
+        return v[lo] + ((v[hi] - v[lo]) * frac);
+    };
+    return {.median = at(0.5), .q1 = at(0.25), .q3 = at(0.75)};
+}
+
+struct Row {
+    std::string name;
+    double bytes_per_op = 0; // payload bytes, for cycles per byte; 0 if n/a
+    Stat ns;
+    std::optional<Stat> cycles;
+    unsigned long allocations = 0;
+    std::string note;
+};
+
+std::vector<Row> g_rows;
+// The CPUs the process could run on before main() pinned itself, in order.
+// Multi-thread cases put each worker on its own CPU from this list.
+std::vector<int> g_cpus;
+int g_reps = 31;
+bool g_quick = false;
+
+// Runs `body` (which performs `ops` operations) `g_reps` times after one
+// warm-up, recording ns and cycles per operation. `ops` and `bytes` are
+// named at each call site.
+template <typename Body>
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+Row measure(std::string name, usize ops, double bytes, Body const& body, Cycles const& cyc)
+{
+    body(); // warm-up: caches, branch predictors, lazily initialised state
+    std::vector<double> ns;
+    std::vector<double> cy;
+    unsigned long allocs = 0;
+    for (int r = 0; r < g_reps; ++r) {
+        unsigned long const a0 = g_allocations.load(std::memory_order_relaxed);
+        unsigned long long const c0 = cyc.read_now();
+        auto const t0 = std::chrono::steady_clock::now();
+        body();
+        auto const t1 = std::chrono::steady_clock::now();
+        unsigned long long const c1 = cyc.read_now();
+        allocs += g_allocations.load(std::memory_order_relaxed) - a0;
+        ns.push_back(static_cast<double>(
+                         std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
+                     static_cast<double>(ops));
+        cy.push_back(static_cast<double>(c1 - c0) / static_cast<double>(ops));
+    }
+    Row row;
+    row.name = std::move(name);
+    row.bytes_per_op = bytes;
+    row.ns = stat_of(ns);
+    row.allocations = allocs;
+    if (cyc.available() && std::ranges::any_of(cy, [](double c) { return c > 0; })) {
+        row.cycles = stat_of(cy);
+    }
+    return row;
+}
+
+// --- fixtures --------------------------------------------------------------
+
+crypto::SecretKey32 key(u8 tag)
+{
+    std::array<u8, 32> k{};
+    k.fill(tag);
+    return crypto::SecretKey32{k};
+}
+
+constexpr PeerId peer0{0};
+constexpr u32 mtu = 1420;
+MonoTime const now{1000 * ns_per_s};
+
+// The value, or abort: the bench cannot run without it.
+template <typename T>
+T must(std::optional<T> v)
+{
+    if (!v) {
+        std::abort();
+    }
+    return *v;
+}
+
+// A keypair installed by hand on two session tables: `tx` initiated (current),
+// `rx` responded and is confirmed before the measurement starts.
+struct Link {
+    SystemRandom rng;
+    IndexTable tx_idx{SessionTable::indices_needed(1), rng};
+    IndexTable rx_idx{SessionTable::indices_needed(1), rng};
+    std::unique_ptr<SessionTable> tx =
+        SessionTable::create({.max_peers = 1, .keypair_slots = 8}, tx_idx).value();
+    std::unique_ptr<SessionTable> rx =
+        SessionTable::create({.max_peers = 1, .keypair_slots = 8}, rx_idx).value();
+
+    Link()
+    {
+        auto const all = std::array{must(IpPrefix::parse("0.0.0.0/0"))};
+        (void)rx->set_allowed_ips(peer0, all);
+        u32 const it = must(tx_idx.allocate());
+        u32 const ir = must(rx_idx.allocate());
+        (void)tx->install(peer0,
+                          Session{.send_key = key(1),
+                                  .recv_key = key(2),
+                                  .local_index = it,
+                                  .remote_index = ir,
+                                  .we_initiated = true},
+                          now);
+        (void)rx->install(peer0,
+                          Session{.send_key = key(2),
+                                  .recv_key = key(1),
+                                  .local_index = ir,
+                                  .remote_index = it,
+                                  .we_initiated = false},
+                          now);
+    }
+};
+
+struct Packet {
+    std::vector<u8> buf;
+    TxPacket tx;
+};
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): (count, payload) at every call
+std::vector<Packet> make_packets(usize count, usize payload)
+{
+    // An IP packet length; also gives GCC 13 a bound for the buffer size
+    // (without one, -O3 -Wstringop-overflow reports a fill of up to SIZE_MAX).
+    if (payload > 0xFFFF) {
+        std::abort();
+    }
+    std::vector<Packet> out(count);
+    for (auto& p : out) {
+        p.buf.assign(SessionTable::tx_buffer_size(payload), 0x5A);
+        // An IPv4 header whose total length is the payload, from 10.0.0.1.
+        auto const ip = std::span{p.buf}.subspan(proto::data_header_size);
+        ip[0] = 0x45;
+        ip[1] = 0;
+        ip[2] = static_cast<u8>(payload >> 8U);
+        ip[3] = static_cast<u8>(payload);
+        ip[12] = 10;
+        ip[13] = 0;
+        ip[14] = 0;
+        ip[15] = 1;
+        p.tx = TxPacket{.buffer = p.buf, .inner_len = static_cast<u32>(payload)};
+    }
+    return out;
+}
+
+// --- cases -----------------------------------------------------------------
+
+void bench_rx(Cycles const& cyc)
+{
+    for (usize const payload : {usize{64}, usize{512}, usize{1420}}) {
+        Link l;
+        usize const n = g_quick ? 16 : 256;
+        auto pkts = make_packets(n, payload);
+        std::vector<TxPacket> batch;
+        batch.reserve(n);
+        RcuReadLock const lock;
+        // Confirm the receiver's keypair (next → current) outside the timing.
+        auto confirm = make_packets(1, 0);
+        (void)l.tx->encrypt(peer0, std::span{&confirm[0].tx, 1}, mtu, now);
+        if (auto r = l.rx->decrypt(std::span{confirm[0].buf}.first(confirm[0].tx.wire_len), now)) {
+            (void)l.rx->commit(*r, now);
+        }
+        unsigned long delivered = 0;
+        auto refill = [&] {
+            batch.clear();
+            for (auto& p : pkts) {
+                p.tx.inner_len = static_cast<u32>(payload);
+                batch.push_back(p.tx);
+            }
+            (void)l.tx->encrypt(peer0, batch, mtu, now);
+        };
+        // The packets must be fresh each repetition (decryption is in place,
+        // and the replay window rejects repeats), so encryption happens in an
+        // untimed refill; the timed body is decrypt + commit only.
+        std::vector<double> ns;
+        std::vector<double> cy;
+        unsigned long allocs = 0;
+        for (int r = -1; r < g_reps; ++r) {
+            refill();
+            unsigned long const a0 = g_allocations.load(std::memory_order_relaxed);
+            unsigned long long const c0 = cyc.read_now();
+            auto const t0 = std::chrono::steady_clock::now();
+            for (usize i = 0; i < n; ++i) {
+                auto rx = l.rx->decrypt(std::span{pkts[i].buf}.first(batch[i].wire_len), now);
+                if (rx) {
+                    delivered += l.rx->commit(*rx, now).kind == CommitKind::deliver ? 1 : 0;
+                }
+            }
+            auto const t1 = std::chrono::steady_clock::now();
+            unsigned long long const c1 = cyc.read_now();
+            if (r < 0) {
+                continue; // warm-up
+            }
+            allocs += g_allocations.load(std::memory_order_relaxed) - a0;
+            ns.push_back(
+                static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
+                static_cast<double>(n));
+            cy.push_back(static_cast<double>(c1 - c0) / static_cast<double>(n));
+        }
+        Row row;
+        row.name = "rx/" + std::to_string(payload);
+        row.bytes_per_op = static_cast<double>(payload);
+        row.ns = stat_of(ns);
+        row.allocations = allocs;
+        if (cyc.available() && std::ranges::any_of(cy, [](double c) { return c > 0; })) {
+            row.cycles = stat_of(cy);
+        }
+        if (delivered != static_cast<unsigned long>(n) * static_cast<unsigned long>(g_reps + 1)) {
+            row.note = "NOT ALL DELIVERED";
+        }
+        g_rows.push_back(std::move(row));
+    }
+}
+
+// The AEAD alone (HACL*'s EverCrypt dispatch, in place), at the rx payload
+// sizes: the floor under rx/ and tx/. The difference is Styx's per-packet
+// overhead (header, index lookup, replay checks, padding, inner parse).
+void bench_aead(Cycles const& cyc)
+{
+    auto const k = key(9);
+    for (usize const n : {usize{64}, usize{512}, usize{1420}}) {
+        std::vector<u8> data(n, 0x5A);
+        std::array<u8, crypto::aead_tag_size> tag{};
+        usize const rounds = g_quick ? 4 : 4096;
+        u64 counter = 0;
+        g_rows.push_back(measure(
+            "aead/" + std::to_string(n), rounds, static_cast<double>(n),
+            [&] {
+                for (usize r = 0; r < rounds; ++r) {
+                    crypto::aead_encrypt(k, counter++, {}, data, tag);
+                }
+            },
+            cyc));
+    }
+}
+
+void bench_tx(Cycles const& cyc)
+{
+    for (usize const n : {usize{1}, usize{8}, usize{64}}) {
+        Link l;
+        auto pkts = make_packets(n, 1420);
+        std::vector<TxPacket> batch;
+        batch.reserve(pkts.size());
+        for (auto& p : pkts) {
+            batch.push_back(p.tx);
+        }
+        usize const rounds = g_quick ? 4 : (4096 / n);
+        RcuReadLock const lock;
+        bool ok = true;
+        auto row = measure(
+            "tx/batch" + std::to_string(n), rounds * n, 1420.0,
+            [&] {
+                for (usize r = 0; r < rounds; ++r) {
+                    for (auto& b : batch) {
+                        b.inner_len = 1420;
+                    }
+                    ok = ok && l.tx->encrypt(peer0, batch, mtu, now).status == SendStatus::ok;
+                }
+            },
+            cyc);
+        if (!ok) {
+            row.note = "SEND FAILED";
+        }
+        g_rows.push_back(std::move(row));
+    }
+}
+
+// T threads share one keypair. Each thread encrypts `rounds` batches of N;
+// the row reports wall time per packet per thread (so a perfectly scaling
+// result equals the single-thread cost) and aggregate packets per second.
+void bench_tx_mt()
+{
+    for (unsigned const threads : {1U, 2U, 4U, 8U}) {
+        if (threads > g_cpus.size()) {
+            continue;
+        }
+        for (usize const n : {usize{1}, usize{64}}) {
+            Link l;
+            usize const rounds = g_quick ? 8 : (8192 / n);
+            std::vector<double> ns;
+            unsigned long allocs = 0;
+            for (int r = -1; r < g_reps; ++r) {
+                std::barrier sync(static_cast<std::ptrdiff_t>(threads) + 1);
+                std::vector<std::thread> ts;
+                ts.reserve(threads);
+                std::vector<std::vector<Packet>> bufs;
+                bufs.reserve(threads);
+                for (unsigned t = 0; t < threads; ++t) {
+                    bufs.push_back(make_packets(n, 1420));
+                }
+                unsigned long const a0 = g_allocations.load(std::memory_order_relaxed);
+                for (unsigned t = 0; t < threads; ++t) {
+                    ts.emplace_back([&, t] {
+                        cpu_set_t one;
+                        CPU_ZERO(&one);
+                        CPU_SET(g_cpus[t], &one);
+                        (void)sched_setaffinity(0, sizeof one, &one);
+                        RcuThread const rcu;
+                        std::array<TxPacket, 64> batch{};
+                        for (usize i = 0; i < n; ++i) {
+                            batch.at(i) = bufs[t][i].tx;
+                        }
+                        sync.arrive_and_wait();
+                        RcuReadLock const lock;
+                        for (usize k = 0; k < rounds; ++k) {
+                            (void)l.tx->encrypt(peer0, std::span{batch}.first(n), mtu, now);
+                        }
+                    });
+                }
+                auto const t0 = std::chrono::steady_clock::now();
+                sync.arrive_and_wait();
+                for (auto& t : ts) {
+                    t.join();
+                }
+                auto const t1 = std::chrono::steady_clock::now();
+                if (r < 0) {
+                    continue;
+                }
+                // Thread creation allocates; the encrypt loops must not.
+                // Counted here only across the timed region's joins, so this
+                // includes the std::thread bookkeeping: reported, not asserted.
+                allocs += g_allocations.load(std::memory_order_relaxed) - a0;
+                ns.push_back(
+                    static_cast<double>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
+                    static_cast<double>(rounds * n));
+            }
+            Row row;
+            row.name = "tx-mt/" + std::to_string(threads) + "x" + std::to_string(n);
+            row.bytes_per_op = 1420.0;
+            row.ns = stat_of(ns);
+            row.allocations = allocs;
+            // ns per packet per thread → aggregate packets per second.
+            double const mpps = 1e3 * threads / std::max(row.ns.median, 1e-9);
+            row.note = std::format(
+                "wall ns per packet per thread; {:.2f} Mpps total; allocs: thread start", mpps);
+            g_rows.push_back(std::move(row));
+        }
+    }
+}
+
+std::array<u8, 32> priv(u8 tag)
+{
+    std::array<u8, 32> k{};
+    k.fill(tag);
+    k[0] = 0x40;
+    return k;
+}
+
+void bench_handshake(Cycles const& cyc)
+{
+    SystemRandom rng;
+    usize const n = g_quick ? 4 : 200;
+    IndexTable ini_idx{1024, rng};
+    IndexTable rsp_idx{1024, rng};
+    // Every handshake retires the previous keypair; reclamation runs between
+    // repetitions, so the slab needs room for one repetition's worth.
+    auto ini_s = SessionTable::create({.max_peers = 1, .keypair_slots = n + 16}, ini_idx).value();
+    auto rsp_s = SessionTable::create({.max_peers = 1, .keypair_slots = n + 16}, rsp_idx).value();
+    HandshakeEngine ini{StaticIdentity::from_private(priv(1)), {}, rng, ini_idx, *ini_s};
+    HandshakeEngine rsp{StaticIdentity::from_private(priv(2)), {}, rng, rsp_idx, *rsp_s};
+    PeerId const to_rsp = ini.add_peer(rsp.public_key(), std::array<u8, 32>{}).value();
+    (void)rsp.add_peer(ini.public_key(), std::array<u8, 32>{}).value();
+    auto const src = SourceAddress::v4({192, 0, 2, 1}, 51820);
+    WallTime const wall{.unix_seconds = 1'800'000'000, .nanoseconds = 0};
+    MonoTime t = now;
+    bool ok = true;
+    double responder_ns = 0;
+    usize responder_count = 0;
+
+    std::vector<double> ns;
+    std::vector<double> cy;
+    unsigned long allocs = 0;
+    for (int r = -1; r < g_reps; ++r) {
+        unsigned long const a0 = g_allocations.load(std::memory_order_relaxed);
+        unsigned long long const c0 = cyc.read_now();
+        auto const t0 = std::chrono::steady_clock::now();
+        for (usize i = 0; i < n; ++i) {
+            t = t + (21 * ns_per_ms); // past the 20 ms flood rule
+            auto const m1 = ini.create_initiation(to_rsp, t, wall);
+            auto const r0 = std::chrono::steady_clock::now();
+            auto const out = rsp.on_initiation(*m1, src, false, t);
+            auto const r1 = std::chrono::steady_clock::now();
+            auto const done = ini.on_response(out.response, src, false, t);
+            ok = ok && out.kind == Outcome::Kind::send_response &&
+                 done.kind == Outcome::Kind::session_established;
+            if (r >= 0) {
+                responder_ns += static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(r1 - r0).count());
+                ++responder_count;
+            }
+        }
+        auto const t1 = std::chrono::steady_clock::now();
+        unsigned long long const c1 = cyc.read_now();
+        if (r >= 0) {
+            allocs += g_allocations.load(std::memory_order_relaxed) - a0;
+            ns.push_back(
+                static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
+                static_cast<double>(n));
+            cy.push_back(static_cast<double>(c1 - c0) / static_cast<double>(n));
+        }
+        ini_s->wait_until_reclaimed(); // untimed: free the retired keypairs
+        rsp_s->wait_until_reclaimed();
+    }
+    Row row;
+    row.name = "handshake/full";
+    row.ns = stat_of(ns);
+    row.allocations = allocs;
+    if (cyc.available() && std::ranges::any_of(cy, [](double c) { return c > 0; })) {
+        row.cycles = stat_of(cy);
+    }
+    double const mean_rsp = responder_ns / static_cast<double>(std::max<usize>(responder_count, 1));
+    row.note = std::to_string(static_cast<long long>(1e9 / row.ns.median)) +
+               " handshakes/s/core both sides; responder on_initiation mean " +
+               std::to_string(static_cast<long long>(mean_rsp)) + " ns (" +
+               std::to_string(static_cast<long long>(1e9 / mean_rsp)) + "/s)";
+    if (!ok) {
+        row.note += "; A HANDSHAKE FAILED";
+    }
+    g_rows.push_back(std::move(row));
+}
+
+// --- report ----------------------------------------------------------------
+
+// All output goes through std::format and fputs: no C varargs.
+void out(std::FILE* f, std::string const& text)
+{
+    (void)std::fputs(text.c_str(), f);
+}
+
+void print_header(int cpu, Cycles const& cyc)
+{
+    std::string workers;
+    for (int const c : g_cpus) {
+        workers += (workers.empty() ? "" : ",") + std::to_string(c);
+    }
+    out(stdout, "styx_bench (feature 1, section 11)\n");
+    out(stdout, std::format("  cpu model   : {}\n", cpu_model()));
+    out(stdout, std::format("  pinned cpu  : {}; multi-thread workers, one per physical core: {}\n",
+                            cpu, workers));
+    out(stdout, std::format("  governor    : {}\n", cpufreq(cpu, "scaling_governor")));
+    out(stdout, std::format("  cur/min/max : {} / {} / {} kHz\n", cpufreq(cpu, "scaling_cur_freq"),
+                            cpufreq(cpu, "scaling_min_freq"), cpufreq(cpu, "scaling_max_freq")));
+    out(stdout, std::format("  no_turbo    : {} (intel_pstate)  boost: {} (cpufreq)\n",
+                            read_first_line("/sys/devices/system/cpu/intel_pstate/no_turbo"),
+                            read_first_line("/sys/devices/system/cpu/cpufreq/boost")));
+    out(stdout, std::format("  compiler    : {}\n", __VERSION__));
+    out(stdout,
+        std::format("  build       : {}, flags: {}\n", STYX_BENCH_BUILD_TYPE, STYX_BENCH_FLAGS));
+    out(stdout, std::format("  cycles      : {}\n", cyc.available()
+                                                        ? "perf_event_open, user mode"
+                                                        : "unavailable (perf_event_paranoid?)"));
+    out(stdout, "                (n/a in a row on a P/E hybrid CPU: the pinned CPU is an E-core,\n"
+                "                 which the generic cycles event does not count; use --cpu)\n");
+    out(stdout,
+        std::format("  repetitions : {}, warm-up 1; median [Q1, Q3] per operation\n\n", g_reps));
+}
+
+void print_rows(bool csv)
+{
+    out(stdout, std::format("{:<18} {:>24} {:>24} {:>10} {:>6}  {}\n", "case", "ns/op", "cycles/op",
+                            "cyc/byte", "alloc", "note"));
+    for (auto const& r : g_rows) {
+        std::string const ns =
+            std::format("{:.1f} [{:.1f}, {:.1f}]", r.ns.median, r.ns.q1, r.ns.q3);
+        std::string cy = "n/a";
+        std::string cpb = "n/a";
+        if (r.cycles) {
+            cy = std::format("{:.0f} [{:.0f}, {:.0f}]", r.cycles->median, r.cycles->q1,
+                             r.cycles->q3);
+            if (r.bytes_per_op > 0) {
+                cpb = std::format("{:.2f}", r.cycles->median / r.bytes_per_op);
+            }
+        }
+        std::string const allocs =
+            STYX_BENCH_COUNT_ALLOCATIONS != 0 ? std::to_string(r.allocations) : "n/a";
+        out(stdout, std::format("{:<18} {:>24} {:>24} {:>10} {:>6}  {}\n", r.name, ns, cy, cpb,
+                                allocs, r.note));
+    }
+    if (csv) {
+        out(stdout,
+            "\ncase,ns_median,ns_q1,ns_q3,cycles_median,cycles_q1,cycles_q3,bytes,allocs\n");
+        for (auto const& r : g_rows) {
+            out(stdout,
+                std::format("{},{:.2f},{:.2f},{:.2f},{:.1f},{:.1f},{:.1f},{:.0f},{}\n", r.name,
+                            r.ns.median, r.ns.q1, r.ns.q3, r.cycles ? r.cycles->median : -1.0,
+                            r.cycles ? r.cycles->q1 : -1.0, r.cycles ? r.cycles->q3 : -1.0,
+                            r.bytes_per_op, r.allocations));
+        }
+    }
+}
+
+} // namespace
+
+namespace {
+
+int run(std::span<char* const> args)
+{
+    bool csv = false;
+    int cpu = sched_getcpu();
+    for (usize i = 1; i < args.size(); ++i) {
+        std::string_view const a = args[i];
+        if (a == "--quick") {
+            g_quick = true;
+            g_reps = 3;
+        } else if (a == "--csv") {
+            csv = true;
+        } else if (a == "--cpu" && i + 1 < args.size()) {
+            std::string_view const v = args[++i];
+            if (std::from_chars(std::to_address(v.begin()), std::to_address(v.end()), cpu).ec !=
+                std::errc{}) {
+                out(stderr, "--cpu needs a CPU number\n");
+                return 2;
+            }
+        } else {
+            out(stderr, std::format("usage: {} [--quick] [--cpu N] [--csv]\n", args[0]));
+            return 2;
+        }
+    }
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof set, &set) == 0) {
+        // One worker per physical core, the measuring CPU's core first, so
+        // a T-thread case uses T cores rather than hyperthread siblings
+        // (which share execution units and would look like poor scaling).
+        // Cores are told apart by package and core id; on hybrid CPUs the
+        // P-cores and E-cores also differ in maximum frequency, which the
+        // header prints for the measuring CPU only.
+        auto core_of = [](int c) {
+            auto const base = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/";
+            return read_first_line((base + "physical_package_id").c_str()) + "/" +
+                   read_first_line((base + "core_id").c_str());
+        };
+        std::vector<std::string> seen;
+        auto add = [&](int c) {
+            auto const id = core_of(c);
+            if (std::ranges::find(seen, id) == seen.end()) {
+                seen.push_back(id);
+                g_cpus.push_back(c);
+            }
+        };
+        add(cpu);
+        for (int c = 0; c < CPU_SETSIZE; ++c) {
+            if (CPU_ISSET(c, &set)) {
+                add(c);
+            }
+        }
+    }
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    if (sched_setaffinity(0, sizeof set, &set) != 0) {
+        out(stderr, std::format("sched_setaffinity to CPU {} failed\n", cpu));
+        return 2;
+    }
+
+    RcuThread const rcu;
+    Cycles const cyc;
+    print_header(cpu, cyc);
+    bench_aead(cyc);
+    bench_rx(cyc);
+    bench_tx(cyc);
+    bench_handshake(cyc);
+    bench_tx_mt(); // last: it starts other threads
+    print_rows(csv);
+
+    // The single-thread hot-path rows must not allocate (invariant 9).
+    int status = 0;
+    for (auto const& r : g_rows) {
+        bool const hot =
+            r.name.starts_with("rx/") || r.name.starts_with("tx/") || r.name.starts_with("aead/");
+        if ((hot && r.allocations != 0) || r.note.find("FAIL") != std::string::npos ||
+            r.note.find("NOT ALL") != std::string::npos) {
+            out(stderr,
+                std::format("FAIL: {} ({} allocations; {})\n", r.name, r.allocations, r.note));
+            status = 1;
+        }
+    }
+    return status;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    // The harness is not engine code: std::format and std::string may throw
+    // (bad_alloc). Report instead of terminating.
+    try {
+        return run(std::span<char* const>(argv, static_cast<usize>(argc)));
+    } catch (std::exception const& e) {
+        (void)std::fputs(e.what(), stderr);
+        (void)std::fputs("\n", stderr);
+    } catch (...) {
+        (void)std::fputs("unknown exception\n", stderr);
+    }
+    return 3;
+}

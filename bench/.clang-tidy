@@ -1,0 +1,19 @@
+# The benchmark harness (decision 0015) inherits the repository's config, with
+# three checks off. It is a measurement program, not engine code:
+#
+#   readability-magic-numbers
+#       The payload sizes, batch sizes, round counts and repetitions are the
+#       experiment's parameters (feature 1 §11 names them); a constant per
+#       literal would only rename them.
+#   cppcoreguidelines-avoid-non-const-global-variables
+#       The allocation counter must be global (the replaced operator new has
+#       no other way to reach it), and the command-line state (--quick, the
+#       CPU list, the result rows) is read by every case.
+#   readability-function-cognitive-complexity
+#       Each case keeps its untimed setup and its timed loop together, so the
+#       timed region is visible in one place.
+InheritParentConfig: true
+Checks: >
+  -readability-magic-numbers,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -readability-function-cognitive-complexity
