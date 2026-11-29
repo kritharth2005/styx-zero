@@ -22,6 +22,8 @@
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
+#include "styx/session/rcu.hpp"
+#include "styx/session/sessions.hpp"
 
 #include "handshake_cookie.hpp" // IWYU pragma: keep (used by the cookie-reply variant)
 #include "handshake_psk_zero.hpp"
@@ -31,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -113,6 +116,8 @@ struct FuzzIndices {
 
     FuzzRandom rng;
     IndexTable table{64, rng};
+    std::unique_ptr<SessionTable> sessions =
+        SessionTable::create({.max_peers = 1, .keypair_slots = 8}, table).value();
 };
 
 namespace z = styx::vectors::handshake_psk_zero;
@@ -132,7 +137,7 @@ struct Side {
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at every call site below
     Side(std::string_view own_private, std::string_view peer_public)
         : engine(StaticIdentity::from_private(hex_array<32>(own_private)), HandshakeConfig{}, rng,
-                 idx.table)
+                 idx.table, *idx.sessions)
         , peer(engine.add_peer(hex_array<32>(peer_public), no_psk).value())
     {
     }
@@ -159,7 +164,8 @@ struct Side {
         auto const r = proto::ResponseView::parse(o.response);
         check(r.has_value());
         check(r->receiver_index() == proto::InitiationView::parse(in)->sender_index());
-        check(!std::ranges::all_of(o.session.send_key.bytes(), [](u8 b) { return b == 0; }));
+        check(o.keypair != nullptr);
+        check(!std::ranges::all_of(o.keypair->send_key.bytes(), [](u8 b) { return b == 0; }));
     }
     if (o.kind == Outcome::Kind::send_cookie_reply) {
         check(proto::CookieReplyView::parse(o.cookie_reply).has_value());
@@ -171,6 +177,7 @@ struct Side {
 extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size)
 {
     std::span<u8 const> const in{data, size};
+    static RcuThread const rcu; // the fuzzing thread installs and retires keypairs
 
 #if STYX_FUZZ_HS == 0 // responder pipeline (§3), not under load, then under load
     Side rsp(z::identities__responder_static_private, z::identities__initiator_static_public);

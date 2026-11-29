@@ -42,12 +42,14 @@ target_include_directories(styx_crypto_test SYSTEM PRIVATE
     "${PROJECT_SOURCE_DIR}/tests/vectors/generated")
 
 styx_add_test_executable(styx_session_test
+    session/allowed_ips_test.cpp
     session/cookie_test.cpp
     session/handshake_vectors_test.cpp
     session/index_table_test.cpp
     session/pipeline_test.cpp
     session/rate_limiter_test.cpp
     session/replay_test.cpp
+    session/sessions_test.cpp
     session/tai64n_test.cpp
     session/urcu_vendored_test.cpp
     session/zeroize_test.cpp)

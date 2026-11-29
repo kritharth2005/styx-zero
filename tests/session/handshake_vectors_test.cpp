@@ -1,16 +1,20 @@
 // K1 closure (decision 0007): the hand-written C++ handshake reproduces every
-// handshake golden vector (tests/vectors/handshake_*.json) byte for byte,
-// driven through the real HandshakeEngine with the vectors' keys, PSK,
-// ephemerals, indices, clock, cookie secret, cookie-reply nonce and source.
+// handshake golden vector (tests/vectors/handshake_*.json) byte for byte, and
+// (M4) the data path reproduces every data-packet golden vector, driven through
+// the real HandshakeEngine with the vectors' keys, PSK, ephemerals, indices, clock, cookie secret,
+// cookie-reply nonce and source.
 #include "styx/session/handshake.hpp"
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/secret.hpp"
 #include "styx/proto/constants.hpp"
+#include "styx/session/allowed_ips.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
+#include "styx/session/rcu.hpp"
+#include "styx/session/sessions.hpp"
 #include "styx/session/tai64n.hpp"
 
 #include "../crypto/test_hex.hpp"
@@ -21,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <span>
@@ -65,11 +70,12 @@ struct Common {
     }
 
 struct Rig {
+    RcuThread rcu; // installing keypairs may retire others through call_rcu
     // Each engine draws its rate limiter's hash key when constructed.
     test::QueueRandom ini_rng{{std::vector<u8>(16, 1)}};
     test::QueueRandom rsp_rng{{std::vector<u8>(16, 2)}};
-    test::TestIndices ini_idx;
-    test::TestIndices rsp_idx;
+    test::TestTables ini_idx;
+    test::TestTables rsp_idx;
     HandshakeEngine ini;
     HandshakeEngine rsp;
     PeerId ini_peer{}; // the responder, at the initiator
@@ -77,9 +83,9 @@ struct Rig {
 
     explicit Rig(Common const& c)
         : ini(StaticIdentity::from_private(hex_array<32>(c.ini_priv)), HandshakeConfig{}, ini_rng,
-              ini_idx.table)
+              ini_idx.table, *ini_idx.sessions)
         , rsp(StaticIdentity::from_private(hex_array<32>(c.rsp_priv)), HandshakeConfig{}, rsp_rng,
-              rsp_idx.table)
+              rsp_idx.table, *rsp_idx.sessions)
     {
         EXPECT_EQ(v(ini.public_key()), hex(c.ini_pub));
         EXPECT_EQ(v(rsp.public_key()), hex(c.rsp_pub));
@@ -99,19 +105,25 @@ void finish(Rig& r, Common const& c, std::vector<u8> const& msg1, SourceAddress 
     ASSERT_EQ(out.kind, Outcome::Kind::send_response) << static_cast<int>(out.reason);
     EXPECT_EQ(v(out.response), hex(c.resp_msg));
     EXPECT_EQ(out.peer, r.rsp_peer);
-    EXPECT_EQ(v(out.session.send_key.bytes()), hex(c.t2));
-    EXPECT_EQ(v(out.session.recv_key.bytes()), hex(c.t1));
-    EXPECT_FALSE(out.session.we_initiated);
+    ASSERT_NE(out.keypair, nullptr);
+    EXPECT_EQ(v(out.keypair->send_key.bytes()), hex(c.t2));
+    EXPECT_EQ(v(out.keypair->recv_key.bytes()), hex(c.t1));
+    EXPECT_FALSE(out.keypair->we_initiated);
+    EXPECT_EQ(r.rsp_idx.sessions->slots(r.rsp_peer).next, out.keypair) << "§4.2: responder → next";
 
     // Initiator: consumes message 2.
     auto done = r.ini.on_response(out.response, src, false, now);
     ASSERT_EQ(done.kind, Outcome::Kind::session_established) << static_cast<int>(done.reason);
     EXPECT_EQ(done.peer, r.ini_peer);
-    EXPECT_EQ(v(done.session.send_key.bytes()), hex(c.t1));
-    EXPECT_EQ(v(done.session.recv_key.bytes()), hex(c.t2));
-    EXPECT_TRUE(done.session.we_initiated);
-    EXPECT_EQ(done.session.remote_index, c.resp_index);
-    EXPECT_EQ(out.session.local_index, c.resp_index);
+    ASSERT_NE(done.keypair, nullptr);
+    EXPECT_EQ(v(done.keypair->send_key.bytes()), hex(c.t1));
+    EXPECT_EQ(v(done.keypair->recv_key.bytes()), hex(c.t2));
+    EXPECT_TRUE(done.keypair->we_initiated);
+    EXPECT_TRUE(done.needs_confirmation);
+    EXPECT_EQ(done.keypair->remote_index, c.resp_index);
+    EXPECT_EQ(out.keypair->local_index, c.resp_index);
+    EXPECT_EQ(r.ini_idx.sessions->slots(r.ini_peer).current, done.keypair)
+        << "§4.2: initiator → current";
 
     EXPECT_EQ(r.ini_rng.pending(), 0U);
     EXPECT_EQ(r.rsp_rng.pending(), 0U);
@@ -119,7 +131,57 @@ void finish(Rig& r, Common const& c, std::vector<u8> const& msg1, SourceAddress 
     EXPECT_TRUE(r.rsp.scratch_wiped());
 }
 
-void run_psk_case(Common const& c, std::string_view eph, u64 index, std::string_view msg)
+// M4 done-when: the data-packet vectors. After the handshake, each side's
+// installed keypair encrypts the vector's inner packet into exactly the
+// vector's datagram (header, counter, padding, ciphertext and tag), and the
+// other side decrypts and commits it back to the inner packet. The
+// initiator's keepalive comes first and promotes the responder's keypair from
+// next to current, so the responder can then send (§4.2).
+template <typename DataList>
+void check_data(Rig& r, DataList const& data, u32 mtu, MonoTime now)
+{
+    auto const v4 = IpPrefix::parse("0.0.0.0/0");
+    auto const v6 = IpPrefix::parse("::/0");
+    ASSERT_TRUE(v4.has_value() && v6.has_value());
+    auto const everything = std::array{v4.value_or(IpPrefix{}), v6.value_or(IpPrefix{})};
+    ASSERT_TRUE(r.ini_idx.sessions->set_allowed_ips(r.ini_peer, everything));
+    ASSERT_TRUE(r.rsp_idx.sessions->set_allowed_ips(r.rsp_peer, everything));
+    int checked = 0;
+    for (auto const& d : data) {
+        bool const from_ini = d.direction == "initiator_to_responder";
+        auto& tx = from_ini ? *r.ini_idx.sessions : *r.rsp_idx.sessions;
+        auto& rx = from_ini ? *r.rsp_idx.sessions : *r.ini_idx.sessions;
+        PeerId const to = from_ini ? r.ini_peer : r.rsp_peer;
+
+        auto const inner = hex(d.inner_packet);
+        std::vector<u8> buf(SessionTable::tx_buffer_size(inner.size()), 0);
+        std::ranges::copy(inner, buf.begin() + proto::data_header_size);
+        TxPacket pkt{.buffer = buf, .inner_len = static_cast<u32>(inner.size())};
+
+        RcuReadLock const lock;
+        ASSERT_EQ(tx.encrypt(to, std::span{&pkt, 1}, mtu, now).status, SendStatus::ok) << d.note;
+        auto const wire = std::span{buf}.first(pkt.wire_len);
+        EXPECT_EQ(v(wire), hex(d.message)) << d.note;
+        EXPECT_EQ(pkt.wire_len, 32 + d.padded_plaintext_length) << d.note;
+
+        auto const got = rx.decrypt(wire, now);
+        ASSERT_TRUE(got.has_value()) << d.note;
+        EXPECT_EQ(got->counter, d.counter) << d.note;
+        auto const c = rx.commit(*got, now);
+        if (inner.empty()) {
+            EXPECT_EQ(c.kind, CommitKind::keepalive) << d.note;
+        } else {
+            ASSERT_EQ(c.kind, CommitKind::deliver)
+                << d.note << " reason " << static_cast<int>(c.reason);
+            EXPECT_EQ(v(c.packet), inner) << d.note;
+        }
+        ++checked;
+    }
+    EXPECT_EQ(checked, 6);
+}
+
+void run_psk_case(Common const& c, std::string_view eph, u64 index, std::string_view msg,
+                  void (*data)(Rig&, MonoTime))
 {
     Rig r(c);
     MonoTime const now{5 * ns_per_s};
@@ -130,20 +192,25 @@ void run_psk_case(Common const& c, std::string_view eph, u64 index, std::string_
     ASSERT_TRUE(msg1.has_value());
     EXPECT_EQ(v(*msg1), hex(msg));
     finish(r, c, v(*msg1), SourceAddress::v4({192, 0, 2, 1}, 51820), false, now);
+    data(r, now);
 }
 
 TEST(HandshakeVectorsTest, PskZero)
 {
     namespace z = vectors::handshake_psk_zero;
     run_psk_case(STYX_COMMON(z), z::initiation__initiator_ephemeral_private,
-                 z::initiation__sender_index, z::initiation__message);
+                 z::initiation__sender_index, z::initiation__message, [](Rig& r, MonoTime now) {
+                     check_data(r, z::data, static_cast<u32>(z::mtu), now);
+                 });
 }
 
 TEST(HandshakeVectorsTest, PskNonzero)
 {
     namespace n = vectors::handshake_psk_nonzero;
     run_psk_case(STYX_COMMON(n), n::initiation__initiator_ephemeral_private,
-                 n::initiation__sender_index, n::initiation__message);
+                 n::initiation__sender_index, n::initiation__message, [](Rig& r, MonoTime now) {
+                     check_data(r, n::data, static_cast<u32>(n::mtu), now);
+                 });
 }
 
 // Responder under load: message 1 without a cookie gets the vector's cookie

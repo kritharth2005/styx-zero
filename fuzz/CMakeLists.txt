@@ -47,3 +47,13 @@ foreach(_name IN LISTS _styx_hs_targets)
     set_tests_properties(${_target} PROPERTIES
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endforeach()
+
+# The data receive path through commit() (M4, §10.5), with an oracle for
+# §1.5 and §6.1 step 12.
+styx_add_fuzz_target(fuzz_data_receive data_fuzz.cpp)
+target_link_libraries(fuzz_data_receive PRIVATE styx::session)
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_data_receive")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_data_receive COMMAND fuzz_data_receive -runs=20000 -max_len=1500 "${_corpus}")
+set_tests_properties(fuzz_data_receive PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")

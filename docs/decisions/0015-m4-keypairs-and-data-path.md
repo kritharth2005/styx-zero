@@ -201,3 +201,120 @@ The single writer never needs a read-modify-write instruction, so the
 atomics cost nothing. A stale pre-check is harmless in both directions: it
 can let a duplicate reach the AEAD (step 7 then drops it), or drop a packet
 the window had just moved past.
+
+## Slots, publication and reclamation (§4.1–§4.3)
+
+`src/styx/session/sessions.{hpp,cpp}`, `keypair.hpp`, `rcu.hpp`.
+
+**One word per peer.** `previous`, `current` and `next` are three 21-bit
+slab slot numbers packed into one `std::atomic<u64>`. Every §4.2
+transition is one compare-and-swap of that word:
+
+| Transition | Who | CAS |
+|---|---|---|
+| initiator's handshake completes | handshake thread | (p, c, n) → (c, new, n); retire p |
+| responder's handshake completes | handshake thread | (p, c, n) → (p, c, new); retire n |
+| first authenticated packet under next | peer's ordered stage | (p, c, k) → (c, k, ∅); retire p |
+| 540 s with no handshake | control thread | exchange with (∅, ∅, ∅); retire all |
+
+The handshake thread and the ordered receive stage both change slots, and
+the spec keeps them on separate threads (§6.1, invariant 5). With one word
+and a CAS, neither ever waits for the other (invariant 10); a per-peer lock
+would make the data path wait whenever the handshake thread was descheduled
+while holding it. Readers (`encrypt`, `slots`) see either the old or the
+new triple, never a mix. Whoever's CAS removes a keypair retires it: it is
+released from the index table, so no new reader finds it, and its free is
+deferred with `call_rcu`. The RCU callback runs `~Keypair` (the `Secret`
+destructors zeroize the keys) and then the slab zeroizes the whole slot.
+Keys are therefore zeroed only after every reader that could hold the
+keypair has left its read-side section (§4.3, invariant 6).
+
+21 bits allow 2,097,151 keypair slots, about 500k peers at the default 4
+per peer; `create` asserts the limit.
+
+**Install order.** The keypair is fully written, then published in the
+slot word (CAS, release), then bound in the index table (release store).
+A packet can find a keypair by index only once it is in its slot. That
+matters for promotion, which checks `next`.
+
+**`RcuReadLock` per batch.** urcu-memb's read lock is an out-of-line call
+(Styx does not define `_LGPL_SOURCE` to inline liburcu's LGPL code into
+the engine). `encrypt`, `decrypt` and `commit` assert that a read-side
+section is active; the caller takes it once per batch.
+
+**`Outcome` carries a `Keypair*`, not keys.** In M3 the engine returned
+the session keys in its `Outcome`. Now it installs the keypair (§3 step 10)
+and returns a pointer into the slab, so the keys exist in one place, in
+locked memory. A cookie reply to a response we sent is matched through the
+keypair's peer once the index has been rebound to the keypair. This closes
+the seam noted under the index table above.
+
+**A full slab fails cleanly**, never by allocating. For the responder, the
+index is released and the initiation dropped (`DropReason::no_keypair`).
+For the initiator, the pending handshake was already consumed by
+`consume_response`, so it is lost, its index is released, and the caller
+retries as after any failed handshake. `SessionsTest.ReclamationStress`
+rekeys 200 times in a tight loop while three threads encrypt. That retires
+keypairs faster than grace periods end, so installs do find the slab full;
+the test retries after `wait_for_reclamation()` and records how often.
+Real rekeys come every 120 s per peer, so the default headroom of 16 slots
+covers about 16 rekeys inside one grace period (milliseconds).
+
+**Counter blocks (§5).** One `fetch_add(n)` per batch, as the spec says.
+The block must lie entirely below `REJECT_AFTER_MESSAGES`. Threads racing
+at the limit can push the counter past it by up to their batches, and a
+`fetch_add` that wrapped past 2^64 would reuse nonces. That cannot happen
+in practice: reaching 2^64 − 2^13 takes about 5,800 years at 100 Mpps, and
+a keypair is unusable after 180 s. Tests that exercise the limit set
+`send_counter` directly.
+
+**Not done here (later features):** the ordered per-peer receive stage
+itself (feature 5); `commit` assumes its caller provides one thread at a
+time per peer. Acting on `rekey_wanted`, `needs_confirmation` and
+`endpoint_candidate` belongs to feature 3.
+
+## Tests added for §10.2 and §10.3
+
+| Spec item | Test |
+|---|---|
+| nonce uniqueness across handshakes and rekeys, both sides | `SessionsTest.NoKeyNonceReuseAcrossDirectionsAndRekeys` |
+| replay window cases, forged counter leaves it unchanged | `ReplayTest.*`, `SessionsTest.ForgedPacketLeavesWindowAndBufferUnchanged` |
+| every §4.2 row; responder never sends under next | `SessionsTest.InitiatorInstallsIntoCurrentResponderIntoNext`, `ResponderNeverSendsUnderNext`, `FirstAuthenticatedPacketUnderNextPromotesIt`, `RekeyAtTheInitiatorShiftsCurrentToPrevious`, `KeypairOlderThanRejectAfterTimeIsUnusable`, `RetireAllWipesEverySlot` |
+| a replayed initiation never replaces current | `SessionsTest.UnconfirmedHandshakeNeverReplacesCurrent` (installs only reach next) and M3's `PipelineTest.ReplayedOrOlderTimestampIsRejected` (the replay never gets that far) |
+| padding, every inner length 0 to MTU | `SessionsTest.EveryInnerLengthRoundTripsWithPaddingStripped` |
+| allowed IPs check the inner source | `SessionsTest.InnerSourceOutsideAllowedIpsIsDropped`, `AllowedIpsTest.*` |
+| 64-bit counters on the 32-bit build | `SessionsTest.BatchUsesConsecutiveCountersAndRespectsTheLimit` (counter 2^32 + 5, on i386 in CI) |
+| non-elidable zeroize, inspected in freed slab memory | `SessionsTest.RetiredKeypairMemoryIsZeroAfterReclamation` (keys intact inside the read section, every byte zero after reclamation) |
+| reclamation stress under ASan and TSan | `SessionsTest.ReclamationStress` |
+| low-order and all-zero X25519 results rejected (M2/M3) | `X25519Test.AllZeroResultIsRejectedAndLeavesZeroOutput`, `MakePeerKeysTest.RejectsALowOrderPeerKey` |
+| cookie bound to source IP and port (M3) | `CookieTest.Mac2RoundTripBoundToIpAndPort` |
+| data-packet vectors | `HandshakeVectorsTest.PskZero`, `PskNonzero`: all 12 packets byte for byte. Negative control: without the MTU cap on padding, the four full-MTU packets fail |
+| fuzz: data receive path through commit() | `fuzz_data_receive` |
+
+## Teardown race found by TSan (2026-11-30)
+
+The benchmark's smoke run under TSan reported a race between
+`~SessionTable` freeing the slab and the RCU callback thread still inside
+`SecretSlab::release()`. There were two causes, both in teardown:
+
+1. The first destructor skipped `rcu_barrier` when `slab_.in_use()` read
+   0. That counter is a relaxed statistic, so reading 0 says nothing about
+   whether the callback thread has finished. The destructor now waits
+   whenever the table ever retired a keypair.
+2. Even after `rcu_barrier()` returns, the C++ memory model gives no
+   happens-before from the callbacks. liburcu 0.15.7 waits with
+   `cmm_smp_mb(); uatomic_load(&barrier_count)`, a full fence *followed by*
+   a relaxed load; an acquire edge needs the fence after the load. TSan
+   reports this, and on a weakly ordered CPU (AArch64) the loads `free()`
+   makes could in principle be satisfied before the count is observed.
+   `SessionTable::wait_until_reclaimed()` adds its own edge: each reclaim
+   callback's last access to the table is a release increment of
+   `reclaimed_`, and the waiter acquires it until it equals `retired_`. The
+   destructor, the tests that inspect freed slab memory, and the benchmark
+   use it.
+
+The session tests did not show the race under TSan (timing); the
+benchmark's teardown did, three reports per run. With the fix, three runs
+are clean and the TSan preset passes 133 of 133. Reporting the barrier's
+ordering upstream to liburcu is a candidate for the owner, like the
+alignment report in decision 0002.

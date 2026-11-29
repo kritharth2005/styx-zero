@@ -9,9 +9,12 @@
 #include "styx/proto/messages.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/index_table.hpp"
+#include "styx/session/keypair.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
+#include "styx/session/rcu.hpp"
+#include "styx/session/sessions.hpp"
 #include "styx/session/tai64n.hpp"
 
 #include <array>
@@ -78,10 +81,11 @@ usize HandshakeEngine::KeyHash::operator()(crypto::X25519PublicKey const& k) con
 }
 
 HandshakeEngine::HandshakeEngine(StaticIdentity identity, HandshakeConfig config, RandomSource& rng,
-                                 IndexTable& indices)
+                                 IndexTable& indices, SessionTable& sessions)
     : identity_(std::move(identity))
     , rng_(&rng)
     , indices_(&indices)
+    , sessions_(&sessions)
     , checker_(identity_.public_key)
     , limiter_(config.rate_limit, rng)
 {
@@ -211,11 +215,18 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
     Outcome o;
     rng_->fill(scratch_.ephemeral.mutable_bytes());
     auto const timestamp = state.timestamp;
-    if (auto r = create_response(o.response, o.session, state, peer.keys, index, scratch_); !r) {
+    Session session; // zeroizes when this returns; its keys move into the keypair
+    if (auto r = create_response(o.response, session, state, peer.keys, index, scratch_); !r) {
         indices_->release(index);
         return drop(reason_of(r.error()));
     }
     indices_->bind_handshake(index, found->second);
+    // Step 10: the new keypair goes to next (§4.2); a full slab fails cleanly.
+    o.keypair = sessions_->install(found->second, std::move(session), now);
+    if (o.keypair == nullptr) {
+        indices_->release(index);
+        return drop(DropReason::no_keypair);
+    }
     peer.cookies.add_macs(o.response, now);
     peer.greatest_timestamp = timestamp;
     peer.has_timestamp = true;
@@ -252,13 +263,23 @@ Outcome HandshakeEngine::on_response(std::span<u8 const> datagram, SourceAddress
         return drop(DropReason::unknown_index); // e.g. the index of a response we sent
     }
     Outcome o;
-    if (auto r = consume_response(o.session, peer->pending, *msg, identity_, peer->keys, scratch_);
+    Session session; // zeroizes when this returns; its keys move into the keypair
+    if (auto r = consume_response(session, peer->pending, *msg, identity_, peer->keys, scratch_);
         !r) {
         return drop(reason_of(r.error())); // the pending handshake is untouched
     }
-    o.kind = Outcome::Kind::session_established;
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): position in peers_
     o.peer = static_cast<PeerId>(peer - peers_.data());
+    // The keypair becomes current (§4.2). If the slab is full, the handshake
+    // is lost (its state was consumed) and its index is released; the caller
+    // retries as after any failed handshake.
+    o.keypair = sessions_->install(o.peer, std::move(session), now);
+    if (o.keypair == nullptr) {
+        indices_->release(index);
+        return drop(DropReason::no_keypair);
+    }
+    o.kind = Outcome::Kind::session_established;
+    o.needs_confirmation = true;
     return o;
 }
 
@@ -268,9 +289,19 @@ Outcome HandshakeEngine::on_cookie_reply(std::span<u8 const> datagram, MonoTime 
     if (!msg) {
         return drop(DropReason::malformed);
     }
-    // The reply answers our initiation (its sender index) or our response.
+    // The reply answers our initiation (its sender index) or our response,
+    // whose index is now its keypair's local index (in next until confirmed).
     u32 const index = msg->receiver_index();
-    auto* const p = handshake_owner(index);
+    Peer* p = handshake_owner(index);
+    if (p == nullptr) {
+        auto const e = indices_->find(index);
+        if (e.kind == IndexTable::Kind::keypair) {
+            RcuReadLock const lock; // the keypair may be retired meanwhile
+            if (Keypair const* k = sessions_->keypair_at(e.value); k->local_index == index) {
+                p = &peers_.at(static_cast<usize>(k->peer));
+            }
+        }
+    }
     if (p == nullptr) {
         return drop(DropReason::unknown_index);
     }

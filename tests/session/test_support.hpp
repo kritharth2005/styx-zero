@@ -5,11 +5,14 @@
 #include "styx/core/types.hpp"
 #include "styx/session/index_table.hpp"
 #include "styx/session/random.hpp"
+#include "styx/session/sessions.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <deque>
+#include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -64,6 +67,16 @@ private:
     usize draws_ = 0;
 };
 
+// The allocated index; fails the test (and returns 0) if the table refused.
+inline u32 must(std::optional<u32> index)
+{
+    if (!index) {
+        ADD_FAILURE() << "IndexTable::allocate() failed";
+        return 0;
+    }
+    return *index;
+}
+
 // Randomness for an IndexTable: hands out queued 32-bit values (as 4 bytes,
 // little-endian), then counts up from `next`. Expects only 4-byte draws.
 class IndexRandom final : public session::RandomSource {
@@ -112,6 +125,20 @@ struct TestIndices {
 
     IndexRandom rng;
     session::IndexTable table;
+};
+
+// An index table and a session table, for a handshake engine: pass `table`
+// and `*sessions`. The keypair slab is small by default, so tests fit the
+// 8 MiB RLIMIT_MEMLOCK of an unprivileged user.
+struct TestTables : TestIndices {
+    explicit TestTables(usize max_peers = 4, usize keypair_slots = 64)
+        : TestIndices(std::max<usize>(1024, session::SessionTable::indices_needed(max_peers)))
+        , sessions(session::SessionTable::create(
+                       {.max_peers = max_peers, .keypair_slots = keypair_slots}, table)
+                       .value())
+    {
+    }
+    std::unique_ptr<session::SessionTable> sessions;
 };
 
 } // namespace styx::test

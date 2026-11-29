@@ -8,9 +8,11 @@
 // Local indices come from the IndexTable (§4.1, decision 0015). An index
 // the engine allocates is bound to the peer's handshake (Kind::handshake):
 // its own initiation's sender index while pending, and the sender index of
-// each response it sends. The engine returns the new Session; the index in
-// Session::local_index is then the caller's, to bind to the keypair or
-// release (installing keypairs in slots is the next step of M4).
+// each response it sends. A completed handshake installs its keypair in the
+// SessionTable (§3 step 10, §4.2), which rebinds the index to the keypair.
+//
+// The handshake thread must be registered with RCU (rcu.hpp): installing
+// retires displaced keypairs through call_rcu.
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
@@ -22,6 +24,7 @@
 #include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
 #include "styx/session/rate_limiter.hpp"
+#include "styx/session/sessions.hpp"
 #include "styx/session/tai64n.hpp"
 
 #include <array>
@@ -43,14 +46,15 @@ enum class DropReason : u8 {
     flood,             // step 9: within 20 ms of the last accepted
     unknown_index,     // no pending handshake for receiver_index
     no_index,          // step 10: the index table is full (§4.3: fail cleanly)
+    no_keypair,        // step 10: the keypair slab is full (§4.3: fail cleanly)
 };
 
 struct Outcome {
     enum class Kind : u8 {
         drop,
         send_cookie_reply,   // send `cookie_reply` to the source, drop the message
-        send_response,       // send `response`; `session` is the new keypair (responder)
-        session_established, // `session` is the new keypair (initiator)
+        send_response,       // send `response`; `keypair` was installed in next (responder)
+        session_established, // `keypair` was installed in current (initiator)
         cookie_stored,       // a cookie reply was accepted
     };
 
@@ -59,7 +63,12 @@ struct Outcome {
     PeerId peer{};
     std::array<u8, proto::response_size> response{};
     std::array<u8, proto::cookie_reply_size> cookie_reply{};
-    Session session;
+    // The installed keypair. On the handshake thread it stays valid until the
+    // engine next changes this peer's slots; elsewhere, inside an RcuReadLock.
+    Keypair* keypair = nullptr;
+    // §4.2: the initiator should send a keepalive at once if it has no data,
+    // so the responder can confirm the keypair. The decision is the caller's.
+    bool needs_confirmation = false;
 };
 
 struct HandshakeConfig {
@@ -68,8 +77,11 @@ struct HandshakeConfig {
 
 class HandshakeEngine {
 public:
+    // `rng`, `indices` and `sessions` are not owned and must outlive the
+    // engine. PeerIds are positions, so `sessions` must have room for every
+    // peer added.
     HandshakeEngine(StaticIdentity identity, HandshakeConfig config, RandomSource& rng,
-                    IndexTable& indices);
+                    IndexTable& indices, SessionTable& sessions);
 
     [[nodiscard]] crypto::X25519PublicKey const& public_key() const noexcept;
 
@@ -127,8 +139,9 @@ private:
     [[nodiscard]] Peer* handshake_owner(u32 local_index) noexcept;
 
     StaticIdentity identity_;
-    RandomSource* rng_;   // not owned; outlives the engine
-    IndexTable* indices_; // not owned; outlives the engine
+    RandomSource* rng_;      // not owned; outlives the engine
+    IndexTable* indices_;    // not owned; outlives the engine
+    SessionTable* sessions_; // not owned; outlives the engine
     CookieChecker checker_;
     RateLimiter limiter_;
     Scratch scratch_;
