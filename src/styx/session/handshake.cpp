@@ -1,5 +1,6 @@
 #include "styx/session/handshake.hpp"
 
+#include "styx/core/assert.hpp"
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/secret.hpp"
@@ -7,7 +8,9 @@
 #include "styx/proto/constants.hpp"
 #include "styx/proto/messages.hpp"
 #include "styx/session/cookie.hpp"
+#include "styx/session/index_table.hpp"
 #include "styx/session/noise.hpp"
+#include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
 #include "styx/session/tai64n.hpp"
 
@@ -23,8 +26,15 @@ constexpr i64 flood_interval_ns = proto::initiation_flood_interval_ms * ns_per_m
 
 DropReason reason_of(HandshakeError e) noexcept
 {
-    return e == HandshakeError::all_zero_dh ? DropReason::all_zero_dh
-                                            : DropReason::decryption_failed;
+    switch (e) {
+    case HandshakeError::all_zero_dh:
+        return DropReason::all_zero_dh;
+    case HandshakeError::decryption_failed:
+        return DropReason::decryption_failed;
+    case HandshakeError::no_index:
+        return DropReason::no_index;
+    }
+    return DropReason::decryption_failed;
 }
 
 Outcome drop(DropReason reason) noexcept
@@ -68,7 +78,7 @@ usize HandshakeEngine::KeyHash::operator()(crypto::X25519PublicKey const& k) con
 }
 
 HandshakeEngine::HandshakeEngine(StaticIdentity identity, HandshakeConfig config, RandomSource& rng,
-                                 IndexAllocator& indices)
+                                 IndexTable& indices)
     : identity_(std::move(identity))
     , rng_(&rng)
     , indices_(&indices)
@@ -103,15 +113,15 @@ TimestampSource& HandshakeEngine::timestamps(PeerId peer) noexcept
     return peers_.at(static_cast<usize>(peer)).timestamps;
 }
 
-HandshakeEngine::Peer* HandshakeEngine::find_pending(u32 local_index) noexcept
+HandshakeEngine::Peer* HandshakeEngine::handshake_owner(u32 local_index) noexcept
 {
-    // A linear scan over the configured peers; M4's index table replaces it.
-    for (auto& p : peers_) {
-        if (p.pending.active && p.pending.sender_index == local_index) {
-            return &p;
-        }
+    // One load from the index table (§4.1), whatever the number of peers.
+    auto const e = indices_->find(local_index);
+    if (e.kind != IndexTable::Kind::handshake) {
+        return nullptr;
     }
-    return nullptr;
+    STYX_ASSERT(e.value < peers_.size()); // only the engine binds handshake indices
+    return &peers_[e.value];
 }
 
 std::expected<std::array<u8, proto::initiation_size>, HandshakeError>
@@ -122,18 +132,22 @@ HandshakeEngine::create_initiation(PeerId peer_id, MonoTime now, WallTime wall) 
         indices_->release(peer.pending.sender_index);
         peer.pending.wipe();
     }
+    auto const index = indices_->allocate();
+    if (!index) {
+        return std::unexpected(HandshakeError::no_index);
+    }
     crypto::SecretKey32 ephemeral; // zeroized when this returns; a copy lives in `pending`
     rng_->fill(ephemeral.mutable_bytes());
-    u32 const index = indices_->allocate();
     auto const timestamp = peer.timestamps.next(wall);
 
     std::array<u8, proto::initiation_size> msg{};
     if (auto r = session::create_initiation(msg, peer.pending, identity_, peer.keys, ephemeral,
-                                            index, timestamp, scratch_);
+                                            *index, timestamp, scratch_);
         !r) {
-        indices_->release(index);
+        indices_->release(*index);
         return std::unexpected(r.error());
     }
+    indices_->bind_handshake(*index, peer_id);
     peer.cookies.add_macs(msg, now);
     return msg;
 }
@@ -189,14 +203,19 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
         return drop(DropReason::flood);
     }
     // Step 10: message 2 (two more DHs) and the new keypair.
+    auto const allocated = indices_->allocate();
+    if (!allocated) {
+        return drop(DropReason::no_index);
+    }
+    u32 const index = *allocated;
     Outcome o;
     rng_->fill(scratch_.ephemeral.mutable_bytes());
-    u32 const index = indices_->allocate();
     auto const timestamp = state.timestamp;
     if (auto r = create_response(o.response, o.session, state, peer.keys, index, scratch_); !r) {
         indices_->release(index);
         return drop(reason_of(r.error()));
     }
+    indices_->bind_handshake(index, found->second);
     peer.cookies.add_macs(o.response, now);
     peer.greatest_timestamp = timestamp;
     peer.has_timestamp = true;
@@ -227,9 +246,10 @@ Outcome HandshakeEngine::on_response(std::span<u8 const> datagram, SourceAddress
         checker_.create_reply(o.cookie_reply, datagram, src, now, *rng_);
         return o;
     }
-    auto* const peer = find_pending(msg->receiver_index());
-    if (peer == nullptr) {
-        return drop(DropReason::unknown_index);
+    u32 const index = msg->receiver_index();
+    auto* const peer = handshake_owner(index);
+    if (peer == nullptr || !peer->pending.active || peer->pending.sender_index != index) {
+        return drop(DropReason::unknown_index); // e.g. the index of a response we sent
     }
     Outcome o;
     if (auto r = consume_response(o.session, peer->pending, *msg, identity_, peer->keys, scratch_);
@@ -250,22 +270,23 @@ Outcome HandshakeEngine::on_cookie_reply(std::span<u8 const> datagram, MonoTime 
     }
     // The reply answers our initiation (its sender index) or our response.
     u32 const index = msg->receiver_index();
-    for (usize i = 0; i < peers_.size(); ++i) {
-        auto& p = peers_[i];
-        bool const ours = (p.pending.active && p.pending.sender_index == index) ||
-                          (p.has_last_response && p.last_response_index == index);
-        if (!ours) {
-            continue;
-        }
-        if (!p.cookies.consume_reply(*msg, now)) {
-            return drop(DropReason::decryption_failed);
-        }
-        Outcome o;
-        o.kind = Outcome::Kind::cookie_stored;
-        o.peer = static_cast<PeerId>(i);
-        return o;
+    auto* const p = handshake_owner(index);
+    if (p == nullptr) {
+        return drop(DropReason::unknown_index);
     }
-    return drop(DropReason::unknown_index);
+    bool const ours = (p->pending.active && p->pending.sender_index == index) ||
+                      (p->has_last_response && p->last_response_index == index);
+    if (!ours) {
+        return drop(DropReason::unknown_index);
+    }
+    if (!p->cookies.consume_reply(*msg, now)) {
+        return drop(DropReason::decryption_failed);
+    }
+    Outcome o;
+    o.kind = Outcome::Kind::cookie_stored;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): position in peers_
+    o.peer = static_cast<PeerId>(p - peers_.data());
+    return o;
 }
 
 } // namespace styx::session

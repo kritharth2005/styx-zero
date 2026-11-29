@@ -6,10 +6,12 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/secret.hpp"
+#include "styx/crypto/x25519.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/proto/messages.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/noise.hpp"
+#include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
 #include "styx/session/tai64n.hpp"
 
@@ -17,7 +19,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <limits>
 #include <vector>
 
 namespace styx::session {
@@ -39,12 +44,12 @@ constexpr std::array<u8, 32> no_psk{};
 struct Pair {
     SystemRandom ini_rng;
     test::QueueRandom rsp_rng{{std::vector<u8>(16, 7)}}; // the rate limiter's key
-    test::QueueIndices ini_idx;
-    test::QueueIndices rsp_idx;
+    test::TestIndices ini_idx;
+    test::TestIndices rsp_idx;
     HandshakeEngine ini{StaticIdentity::from_private(key_of(1)), HandshakeConfig{}, ini_rng,
-                        ini_idx};
+                        ini_idx.table};
     HandshakeEngine rsp{StaticIdentity::from_private(key_of(2)), HandshakeConfig{}, rsp_rng,
-                        rsp_idx};
+                        rsp_idx.table};
     PeerId to_rsp = ini.add_peer(rsp.public_key(), no_psk).value();
     PeerId to_ini = rsp.add_peer(ini.public_key(), no_psk).value();
     WallTime wall{.unix_seconds = 1'800'000'000, .nanoseconds = 0};
@@ -285,8 +290,8 @@ TEST(PipelineTest, UnknownStaticKeyIsDropped)
 {
     Pair p;
     SystemRandom rng;
-    test::QueueIndices idx;
-    HandshakeEngine stranger(StaticIdentity::from_private(key_of(3)), {}, rng, idx);
+    test::TestIndices idx;
+    HandshakeEngine stranger(StaticIdentity::from_private(key_of(3)), {}, rng, idx.table);
     auto const peer = stranger.add_peer(p.rsp.public_key(), no_psk).value();
     auto const m = stranger.create_initiation(peer, t0, p.wall).value();
     auto const out = p.rsp.on_initiation(m, src, false, t0);
@@ -331,6 +336,104 @@ TEST(PipelineTest, ResponseUnderLoadAtTheInitiatorGetsACookieReply)
     EXPECT_EQ(p.ini.on_response(bad, src, true, t0).reason, DropReason::bad_mac1);
     auto const cookie = p.ini.on_response(out.response, src, true, t0);
     EXPECT_EQ(cookie.kind, Outcome::Kind::send_cookie_reply);
+}
+
+// Decision 0015: the initiator finds its pending handshake by receiver_index
+// with one index-table load, not a scan over the peers. A message 2 with
+// valid mac1 needs only our public key, so an unknown index must cost the
+// same at 10k peers as at one: the M3 scan made it about 10k cache misses.
+TEST(PipelineTest, UnknownIndexResponseCostsTheSameAt10kPeers)
+{
+    constexpr usize many = 10'000;
+    SystemRandom rng;
+    crypto::SecretKey32 const rsp_priv{key_of(2)};
+    auto const rsp_pub = crypto::x25519_public_key(rsp_priv);
+
+    // An initiator with `peers` peers, the last of them the responder, with
+    // a pending handshake to it.
+    struct Initiator {
+        test::TestIndices idx{5 * many};
+        HandshakeEngine engine;
+        PeerId to_rsp{};
+        Initiator(SystemRandom& r, usize peers, crypto::X25519PublicKey const& rsp)
+            : engine(StaticIdentity::from_private(key_of(1)), HandshakeConfig{}, r, idx.table)
+        {
+            for (usize i = 0; i + 1 < peers; ++i) {
+                // Bytes 1..4: X25519 clamping changes bits of bytes 0 and 31,
+                // so a counter there would give repeated keys.
+                std::array<u8, 32> k{};
+                for (usize b = 0; b < 4; ++b) {
+                    k.at(b + 1) = static_cast<u8>((i + 1) >> (8U * b));
+                }
+                k[31] = 0x55;
+                crypto::SecretKey32 const priv{k};
+                (void)engine.add_peer(crypto::x25519_public_key(priv), no_psk).value();
+            }
+            to_rsp = engine.add_peer(rsp, no_psk).value();
+            EXPECT_EQ(static_cast<usize>(to_rsp), peers - 1) << "every peer key is distinct";
+            (void)engine
+                .create_initiation(to_rsp, t0,
+                                   WallTime{.unix_seconds = 1'800'000'000, .nanoseconds = 0})
+                .value();
+        }
+    };
+    Initiator one(rng, 1, rsp_pub);
+    Initiator lots(rng, many, rsp_pub);
+
+    // A message 2 with an index nobody holds, and valid mac1 for the initiator.
+    std::array<u8, proto::response_size> forged{};
+    forged[0] = 2;
+    for (usize b = 0; b < 4; ++b) {
+        forged.at(proto::layout::resp_receiver_index + b) = 0xA5;
+    }
+    CookieGenerator(one.engine.public_key()).add_macs(forged, t0);
+    ASSERT_EQ(lots.engine.public_key(), one.engine.public_key());
+
+    // Time 2000 calls; keep the best of 9 runs, alternating the two engines so
+    // that background load hits both alike.
+    auto run_ns = [&](HandshakeEngine& e) {
+        auto const start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 2000; ++i) {
+            auto const out = e.on_response(forged, src, false, t0);
+            if (out.reason != DropReason::unknown_index) {
+                ADD_FAILURE() << "reason " << static_cast<int>(out.reason);
+                break;
+            }
+        }
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now() - start)
+            .count();
+    };
+    u64 const dh_before = lots.engine.dh_operations();
+    i64 t_one = std::numeric_limits<i64>::max();
+    i64 t_lots = t_one;
+    for (int rep = 0; rep < 9; ++rep) {
+        t_one = std::min<i64>(t_one, run_ns(one.engine));
+        t_lots = std::min<i64>(t_lots, run_ns(lots.engine));
+    }
+    EXPECT_EQ(lots.engine.dh_operations(), dh_before) << "no DH for an unknown index";
+    // Measured 2026-11-29: the table gives a ratio of 0.95 to 1.05 in debug
+    // and release; the M3 scan gave 2.2 in debug (where -O0 BLAKE2s
+    // dominates) and 36 in release.
+    EXPECT_LT(2 * t_lots, 3 * t_one)
+        << "10k peers: " << t_lots << " ns, 1 peer: " << t_one << " ns, for 2000 messages";
+
+    // And the genuine response still finds the pending handshake among 10k.
+    test::QueueRandom rsp_rng{{std::vector<u8>(16, 7), std::vector<u8>(32, 9)}};
+    test::TestIndices rsp_idx;
+    HandshakeEngine rsp(StaticIdentity::from_private(key_of(2)), HandshakeConfig{}, rsp_rng,
+                        rsp_idx.table);
+    (void)rsp.add_peer(lots.engine.public_key(), no_psk).value();
+    auto const msg1 =
+        lots.engine
+            .create_initiation(lots.to_rsp, t0,
+                               WallTime{.unix_seconds = 1'800'000'001, .nanoseconds = 0})
+            .value();
+    auto const resp = rsp.on_initiation(msg1, src, false, t0);
+    ASSERT_EQ(resp.kind, Outcome::Kind::send_response);
+    auto const done = lots.engine.on_response(resp.response, src, false, t0);
+    EXPECT_EQ(done.kind, Outcome::Kind::session_established);
+    EXPECT_EQ(done.peer, lots.to_rsp);
 }
 
 } // namespace

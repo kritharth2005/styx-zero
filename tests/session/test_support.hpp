@@ -3,7 +3,7 @@
 // Deterministic randomness and indices for handshake tests. Test code only.
 
 #include "styx/core/types.hpp"
-#include "styx/session/handshake.hpp"
+#include "styx/session/index_table.hpp"
 #include "styx/session/random.hpp"
 
 #include <gtest/gtest.h>
@@ -64,27 +64,54 @@ private:
     usize draws_ = 0;
 };
 
-// Hands out queued indices, then counts up from 0x1000.
-class QueueIndices final : public session::IndexAllocator {
+// Randomness for an IndexTable: hands out queued 32-bit values (as 4 bytes,
+// little-endian), then counts up from `next`. Expects only 4-byte draws.
+class IndexRandom final : public session::RandomSource {
 public:
-    void push(u32 index) { queue_.push_back(index); }
-
-    [[nodiscard]] u32 allocate() noexcept override
+    explicit IndexRandom(u32 next = 0x1000)
+        : next_(next)
     {
-        if (queue_.empty()) {
-            return next_++;
-        }
-        u32 const i = queue_.front();
-        queue_.pop_front();
-        return i;
     }
-    void release(u32 /*index*/) noexcept override { ++released_; }
-    [[nodiscard]] usize released() const { return released_; }
+    void push(u32 v) { queue_.push_back(v); }
+    [[nodiscard]] usize draws() const { return draws_; }
+
+    void fill(std::span<u8> out) noexcept override
+    {
+        ++draws_;
+        if (out.size() != 4) {
+            ADD_FAILURE() << "index draw of " << out.size() << " bytes";
+            std::ranges::fill(out, u8{0});
+            return;
+        }
+        u32 v = next_;
+        if (queue_.empty()) {
+            ++next_;
+        } else {
+            v = queue_.front();
+            queue_.pop_front();
+        }
+        for (usize i = 0; i < 4; ++i) {
+            out[i] = static_cast<u8>(v >> (8U * i));
+        }
+    }
 
 private:
     std::deque<u32> queue_;
-    u32 next_ = 0x1000;
-    usize released_ = 0;
+    u32 next_;
+    usize draws_ = 0;
+};
+
+// A real IndexTable whose draws are queued indices, then values counting
+// up from 0x1000. Pass `table` to the engine.
+struct TestIndices {
+    explicit TestIndices(usize max_live = 1024)
+        : table(max_live, rng)
+    {
+    }
+    void push(u32 index) { rng.push(index); }
+
+    IndexRandom rng;
+    session::IndexTable table;
 };
 
 } // namespace styx::test

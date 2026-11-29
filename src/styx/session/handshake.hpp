@@ -5,16 +5,21 @@
 // identity, owned by the handshake thread (§6.1 routes handshake messages to
 // their own queue and thread; invariant 5).
 //
-// Not here yet (later milestones; decision 0014): the index table (M4)
-// behind IndexAllocator, and installing keypairs in slots (M4): the engine
-// returns the new Session for the caller to install.
+// Local indices come from the IndexTable (§4.1, decision 0015). An index
+// the engine allocates is bound to the peer's handshake (Kind::handshake):
+// its own initiation's sender index while pending, and the sender index of
+// each response it sends. The engine returns the new Session; the index in
+// Session::local_index is then the caller's, to bind to the keypair or
+// release (installing keypairs in slots is the next step of M4).
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/x25519.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/session/cookie.hpp"
+#include "styx/session/index_table.hpp"
 #include "styx/session/noise.hpp"
+#include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
 #include "styx/session/rate_limiter.hpp"
 #include "styx/session/tai64n.hpp"
@@ -27,23 +32,6 @@
 
 namespace styx::session {
 
-// Allocates local indices for handshakes (§4.1). The real allocator is the
-// index table of M4; this interface is its seam.
-class IndexAllocator {
-public:
-    IndexAllocator() = default;
-    virtual ~IndexAllocator() = default;
-    IndexAllocator(IndexAllocator const&) = delete;
-    IndexAllocator& operator=(IndexAllocator const&) = delete;
-    IndexAllocator(IndexAllocator&&) = delete;
-    IndexAllocator& operator=(IndexAllocator&&) = delete;
-
-    [[nodiscard]] virtual u32 allocate() noexcept = 0;
-    virtual void release(u32 index) noexcept = 0;
-};
-
-enum class PeerId : u32 {};
-
 enum class DropReason : u8 {
     malformed,         // §3 step 1: wrong length or header
     bad_mac1,          // step 2
@@ -54,6 +42,7 @@ enum class DropReason : u8 {
     stale_timestamp,   // step 8: not newer than the greatest accepted
     flood,             // step 9: within 20 ms of the last accepted
     unknown_index,     // no pending handshake for receiver_index
+    no_index,          // step 10: the index table is full (§4.3: fail cleanly)
 };
 
 struct Outcome {
@@ -80,7 +69,7 @@ struct HandshakeConfig {
 class HandshakeEngine {
 public:
     HandshakeEngine(StaticIdentity identity, HandshakeConfig config, RandomSource& rng,
-                    IndexAllocator& indices);
+                    IndexTable& indices);
 
     [[nodiscard]] crypto::X25519PublicKey const& public_key() const noexcept;
 
@@ -89,7 +78,8 @@ public:
     add_peer(crypto::X25519PublicKey const& remote_static, std::span<u8 const, 32> psk);
 
     // Initiator: message 1 to `peer`, mac1 and mac2 included. Replaces any
-    // pending handshake with that peer.
+    // pending handshake with that peer. Fails with no_index when the index
+    // table is full.
     [[nodiscard]] std::expected<std::array<u8, proto::initiation_size>, HandshakeError>
     create_initiation(PeerId peer_id, MonoTime now, WallTime wall) noexcept;
 
@@ -133,11 +123,12 @@ private:
         [[nodiscard]] usize operator()(crypto::X25519PublicKey const& k) const noexcept;
     };
 
-    [[nodiscard]] Peer* find_pending(u32 local_index) noexcept;
+    // The peer whose handshake owns `local_index`, if any.
+    [[nodiscard]] Peer* handshake_owner(u32 local_index) noexcept;
 
     StaticIdentity identity_;
-    RandomSource* rng_;       // not owned; outlives the engine
-    IndexAllocator* indices_; // not owned; outlives the engine
+    RandomSource* rng_;   // not owned; outlives the engine
+    IndexTable* indices_; // not owned; outlives the engine
     CookieChecker checker_;
     RateLimiter limiter_;
     Scratch scratch_;

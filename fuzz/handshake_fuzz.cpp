@@ -18,7 +18,9 @@
 #include "styx/proto/messages.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/handshake.hpp"
+#include "styx/session/index_table.hpp"
 #include "styx/session/noise.hpp"
+#include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
 
 #include "handshake_cookie.hpp" // IWYU pragma: keep (used by the cookie-reply variant)
@@ -97,23 +99,20 @@ private:
     u64 counter_ = 0;
 };
 
-class FuzzIndices final : public IndexAllocator {
-public:
-    void push(u32 i) { queue_.push_back(i); }
-    [[nodiscard]] u32 allocate() noexcept override
+// A real IndexTable whose draws are queued indices, then FuzzRandom's
+// deterministic bytes.
+struct FuzzIndices {
+    void push(u32 i)
     {
-        if (queue_.empty()) {
-            return next_++;
+        std::vector<u8> le(4);
+        for (usize b = 0; b < le.size(); ++b) {
+            le[b] = static_cast<u8>(i >> (8U * b));
         }
-        u32 const i = queue_.front();
-        queue_.pop_front();
-        return i;
+        rng.push(std::move(le));
     }
-    void release(u32 /*index*/) noexcept override {}
 
-private:
-    std::deque<u32> queue_;
-    u32 next_ = 0x7000;
+    FuzzRandom rng;
+    IndexTable table{64, rng};
 };
 
 namespace z = styx::vectors::handshake_psk_zero;
@@ -133,7 +132,7 @@ struct Side {
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at every call site below
     Side(std::string_view own_private, std::string_view peer_public)
         : engine(StaticIdentity::from_private(hex_array<32>(own_private)), HandshakeConfig{}, rng,
-                 idx)
+                 idx.table)
         , peer(engine.add_peer(hex_array<32>(peer_public), no_psk).value())
     {
     }

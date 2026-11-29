@@ -10,6 +10,7 @@
 #include "styx/proto/constants.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/noise.hpp"
+#include "styx/session/peer_id.hpp"
 #include "styx/session/tai64n.hpp"
 
 #include "../crypto/test_hex.hpp"
@@ -67,8 +68,8 @@ struct Rig {
     // Each engine draws its rate limiter's hash key when constructed.
     test::QueueRandom ini_rng{{std::vector<u8>(16, 1)}};
     test::QueueRandom rsp_rng{{std::vector<u8>(16, 2)}};
-    test::QueueIndices ini_idx;
-    test::QueueIndices rsp_idx;
+    test::TestIndices ini_idx;
+    test::TestIndices rsp_idx;
     HandshakeEngine ini;
     HandshakeEngine rsp;
     PeerId ini_peer{}; // the responder, at the initiator
@@ -76,9 +77,9 @@ struct Rig {
 
     explicit Rig(Common const& c)
         : ini(StaticIdentity::from_private(hex_array<32>(c.ini_priv)), HandshakeConfig{}, ini_rng,
-              ini_idx)
+              ini_idx.table)
         , rsp(StaticIdentity::from_private(hex_array<32>(c.rsp_priv)), HandshakeConfig{}, rsp_rng,
-              rsp_idx)
+              rsp_idx.table)
     {
         EXPECT_EQ(v(ini.public_key()), hex(c.ini_pub));
         EXPECT_EQ(v(rsp.public_key()), hex(c.rsp_pub));

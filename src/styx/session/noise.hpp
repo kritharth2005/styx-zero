@@ -25,6 +25,7 @@ namespace styx::session {
 enum class HandshakeError : u8 {
     all_zero_dh,       // a DH result was 32 zero bytes (§2.1)
     decryption_failed, // an AEAD in the handshake did not authenticate
+    no_index,          // the index table is full (engine level, §4.3)
 };
 
 struct StaticIdentity {
