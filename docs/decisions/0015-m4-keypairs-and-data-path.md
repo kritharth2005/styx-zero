@@ -182,3 +182,22 @@ reference implementation's `strip_padding`. The IPv4 IHL and checksum are
 not checked, as in the Linux receive path; the kernel's IP stack checks
 them after the TUN device. A fuzz target (`fuzz_wire_inner`) checks the
 view against an oracle written from §1.5.
+
+## Replay window (§6.2)
+
+`src/styx/session/replay.hpp`. The algorithm is wireguard-go's
+`replay.Filter` (RFC 6479: 128 u64 words, window 8128, limit
+2^64 − 2^13 − 1), from the version `tools/xcheck` pins. Its test cases,
+which are themselves ported from the Linux self-test, are ported in
+`tests/session/replay_test.cpp`: the 34 numbered cases and the 6 bulk
+cases. Each case also checks that the read-only pre-check (§6.1 step 5)
+predicts the authoritative answer (step 7) and changes nothing.
+
+Every word is a `std::atomic<u64>` with relaxed loads and stores. The
+pre-check runs on any thread while the ordered stage writes, and plain
+words would be a data race (undefined behaviour). On x86-64 and AArch64 a
+relaxed aligned 64-bit load or store compiles to a plain `mov` or `ldr`/`str`.
+The single writer never needs a read-modify-write instruction, so the
+atomics cost nothing. A stale pre-check is harmless in both directions: it
+can let a duplicate reach the AEAD (step 7 then drops it), or drop a packet
+the window had just moved past.
