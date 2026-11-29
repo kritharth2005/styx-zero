@@ -58,6 +58,29 @@ TEST(RateLimiterTest, PerAddressNotPerPort)
     EXPECT_TRUE(l.lim.allow(SourceAddress::v6(v6, 1), t));
 }
 
+// Decision 0014: IPv6 sources share a bucket per /64, since one host
+// usually controls a whole /64. IPv4 stays per address.
+TEST(RateLimiterTest, Ipv6BucketsArePerSlash64)
+{
+    Limiter l;
+    MonoTime const t{ns_per_s};
+    auto v6 = [](u8 net, u8 host) {
+        std::array<u8, 16> ip{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, net};
+        ip[15] = host;
+        ip[8] = static_cast<u8>(host * 7U); // vary the interface identifier widely
+        return SourceAddress::v6(ip, 1);
+    };
+    for (u8 i = 0; i < 5; ++i) {
+        EXPECT_TRUE(l.lim.allow(v6(1, i), t)) << int{i};
+    }
+    EXPECT_FALSE(l.lim.allow(v6(1, 200), t)) << "another host in the same /64";
+    EXPECT_TRUE(l.lim.allow(v6(2, 0), t)) << "the next /64 has its own bucket";
+
+    // An IPv4 address whose bytes equal the /64 prefix's first four is a
+    // different source.
+    EXPECT_TRUE(l.lim.allow(SourceAddress::v4({0x20, 0x01, 0x0d, 0xb8}, 1), t));
+}
+
 // Many other addresses cannot reset an address's empty bucket for more than
 // the burst: whether or not it is evicted, it gets at most `burst` more.
 TEST(RateLimiterTest, FloodOfOtherAddressesBoundsTheVictimToOneBurst)

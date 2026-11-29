@@ -28,6 +28,18 @@ public:
 
     void push(std::vector<u8> bytes) { queue_.push_back(std::move(bytes)); }
     [[nodiscard]] usize pending() const { return queue_.size(); }
+    // Discards the next queued item, for a draw that a test queued but the
+    // code under test legitimately did not make.
+    std::vector<u8> take_unused()
+    {
+        if (queue_.empty()) {
+            ADD_FAILURE() << "take_unused with nothing queued";
+            return {};
+        }
+        auto v = std::move(queue_.front());
+        queue_.pop_front();
+        return v;
+    }
     [[nodiscard]] usize draws() const { return draws_; }
 
     void fill(std::span<u8> out) noexcept override

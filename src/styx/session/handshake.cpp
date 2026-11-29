@@ -159,8 +159,10 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
         checker_.create_reply(o.cookie_reply, datagram, src, now, *rng_);
         return o;
     }
-    // Step 4: the per-source token bucket.
-    if (!limiter_.allow(src, now)) {
+    // Step 4: the per-source token bucket, under load only (decision 0014,
+    // as in WireGuard): otherwise many peers behind one NAT address would
+    // share 20 initiations per second when nothing is under attack.
+    if (under_load && !limiter_.allow(src, now)) {
         return drop(DropReason::rate_limited);
     }
     // Step 5: e, es, s; decrypt the static key (the first DH).

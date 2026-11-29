@@ -168,7 +168,7 @@ The library exposes this as one call that takes the raw bytes, the source addres
 | 1 | Exact length for the type | drop |
 | 2 | mac1 valid (constant-time compare) | drop |
 | 3 | If under load: mac2 valid for this source | build a cookie reply, drop the message |
-| 4 | Per-source-IP token bucket allows it | drop |
+| 4 | If under load: the per-source token bucket allows it (source = IPv4 address or IPv6 /64; see `docs/decisions/0014-m3-handshake.md`) | drop |
 | 5 | Consume `e, es, s`; decrypt static (1 DH) | drop |
 | 6 | Static key is a configured peer | drop |
 | 7 | Consume `ss` (precomputed); decrypt timestamp | drop |
@@ -178,7 +178,7 @@ The library exposes this as one call that takes the raw bytes, the source addres
 
 The initiator applies steps 1 to 3 to message 2, then looks up its pending handshake by `receiver_index`, then consumes it.
 
-"Under load" is decided by the caller (a later feature owns the queue). The library only needs the flag. Default token bucket for step 4: 20 initiations per second per source IP with a burst of 5, configurable.
+"Under load" is decided by the caller (a later feature owns the queue). The library only needs the flag. Default token bucket for step 4: 20 initiations per second per source with a burst of 5, configurable.
 
 ---
 

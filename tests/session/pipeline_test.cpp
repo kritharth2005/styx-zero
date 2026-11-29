@@ -57,6 +57,22 @@ struct Pair {
 
     // The responder's randomness for one accepted initiation (its ephemeral).
     void expect_response() { rsp_rng.push(std::vector<u8>(32, 9)); }
+
+    // Under load: the initiator gets a cookie from the responder, so its next
+    // initiations carry a valid mac2 and reach the rate limiter. The
+    // responder's cookie secret R is drawn on the first call only.
+    void obtain_cookie(SourceAddress const& from, MonoTime now)
+    {
+        if (!cookie_secret_drawn) {
+            rsp_rng.push(std::vector<u8>(32, 3));
+            cookie_secret_drawn = true;
+        }
+        rsp_rng.push(std::vector<u8>(24, 4)); // the reply's nonce
+        auto const reply = rsp.on_initiation(initiation(now), from, true, now);
+        ASSERT_EQ(reply.kind, Outcome::Kind::send_cookie_reply);
+        ASSERT_EQ(ini.on_cookie_reply(reply.cookie_reply, now).kind, Outcome::Kind::cookie_stored);
+    }
+    bool cookie_secret_drawn = false;
 };
 
 SourceAddress const src = SourceAddress::v4({198, 51, 100, 7}, 40000);
@@ -128,55 +144,91 @@ TEST(PipelineTest, UnderLoadTheCookieComesBeforeTheRateLimit)
     }
 }
 
-// The rate limit comes before any DH: once the bucket is empty, a valid
-// initiation is dropped without computing one.
+// Under load, the rate limit comes before any DH: once the bucket is empty,
+// a valid initiation with a valid mac2 is dropped without computing one.
 TEST(PipelineTest, TheRateLimitComesBeforeTheDh)
 {
     Pair p;
     MonoTime now = t0;
+    p.obtain_cookie(src, now);
     for (int i = 0; i < 5; ++i) {
         p.expect_response();
         now = now + (21 * ns_per_ms); // stays clear of the 20 ms flood rule
-        ASSERT_EQ(p.rsp.on_initiation(p.initiation(now), src, false, now).kind,
+        ASSERT_EQ(p.rsp.on_initiation(p.initiation(now), src, true, now).kind,
                   Outcome::Kind::send_response)
             << i;
     }
     // 5 × 21 ms refilled only 2 tokens at 20/s; spend them, then the next is dropped.
     int accepted_more = 0;
     for (int i = 0; i < 3; ++i) {
-        p.expect_response();
         now = now + (21 * ns_per_ms);
-        if (p.rsp.on_initiation(p.initiation(now), src, false, now).kind ==
-            Outcome::Kind::send_response) {
+        p.expect_response();
+        auto const out = p.rsp.on_initiation(p.initiation(now), src, true, now);
+        if (out.kind == Outcome::Kind::send_response) {
             ++accepted_more;
+        } else {
+            (void)p.rsp_rng.take_unused(); // the ephemeral was not drawn
         }
     }
     EXPECT_LT(accepted_more, 3);
     u64 const dh = p.rsp.dh_operations();
-    auto const out = p.rsp.on_initiation(p.initiation(now), src, false, now);
+    auto const out = p.rsp.on_initiation(p.initiation(now), src, true, now);
     EXPECT_EQ(out.reason, DropReason::rate_limited);
     EXPECT_EQ(p.rsp.dh_operations(), dh) << "a rate-limited initiation must cost no DH";
 
-    // Another source has its own bucket.
+    // Another source has its own bucket (the cookie is bound to the source).
+    SourceAddress const other = SourceAddress::v4({198, 51, 100, 8}, 40000);
+    now = now + (21 * ns_per_ms);
+    p.obtain_cookie(other, now);
     p.expect_response();
-    auto const other = p.rsp.on_initiation(p.initiation(now + (21 * ns_per_ms)),
-                                           SourceAddress::v4({198, 51, 100, 8}, 40000), false,
-                                           now + (21 * ns_per_ms));
-    EXPECT_EQ(other.kind, Outcome::Kind::send_response);
+    EXPECT_EQ(p.rsp.on_initiation(p.initiation(now), other, true, now).kind,
+              Outcome::Kind::send_response);
 }
 
-// A message with a bad mac1 does not take a token either.
+// Decision 0014: not under load, the rate limit does not apply (as in
+// WireGuard), so many initiations from one address (a NAT with many peers
+// behind it) are all answered, and they leave the bucket untouched.
+TEST(PipelineTest, NotUnderLoadTheRateLimitDoesNotApply)
+{
+    Pair p;
+    MonoTime now = t0;
+    for (int i = 0; i < 40; ++i) { // 40 in 840 ms; the limit would allow 5 + 16
+        now = now + (21 * ns_per_ms);
+        p.expect_response();
+        ASSERT_EQ(p.rsp.on_initiation(p.initiation(now), src, false, now).kind,
+                  Outcome::Kind::send_response)
+            << i;
+    }
+    // Under load, the same source starts with a full bucket: burst 5, at the
+    // same instant (the flood rule is per peer, so step past it each time).
+    p.obtain_cookie(src, now);
+    for (int i = 0; i < 5; ++i) {
+        now = now + (21 * ns_per_ms);
+        p.expect_response();
+        EXPECT_EQ(p.rsp.on_initiation(p.initiation(now), src, true, now).kind,
+                  Outcome::Kind::send_response)
+            << i;
+    }
+}
+
+// Under load, a message with a bad mac1 does not take a token.
 TEST(PipelineTest, Mac1FailuresDoNotConsumeTokens)
 {
     Pair p;
+    p.obtain_cookie(src, t0);
     auto bad = p.initiation(t0);
     bad[proto::layout::init_mac1] ^= 1U;
     for (int i = 0; i < 100; ++i) {
-        ASSERT_EQ(p.rsp.on_initiation(bad, src, false, t0).reason, DropReason::bad_mac1);
+        ASSERT_EQ(p.rsp.on_initiation(bad, src, true, t0).reason, DropReason::bad_mac1);
     }
-    p.expect_response();
-    EXPECT_EQ(p.rsp.on_initiation(p.initiation(t0), src, false, t0).kind,
-              Outcome::Kind::send_response);
+    MonoTime now = t0;
+    for (int i = 0; i < 5; ++i) {
+        now = now + (21 * ns_per_ms);
+        p.expect_response();
+        EXPECT_EQ(p.rsp.on_initiation(p.initiation(now), src, true, now).kind,
+                  Outcome::Kind::send_response)
+            << i;
+    }
 }
 
 // §3 step 8: a timestamp not newer than the greatest accepted is dropped.

@@ -1,7 +1,9 @@
 #pragma once
 
-// §3 step 4: a token bucket per source IP address (default 20 initiations
-// per second, burst 5).
+// §3 step 4: a token bucket per source (default 20 initiations per second,
+// burst 5). The source is the full address for IPv4 and the /64 prefix for
+// IPv6, since one host usually holds a whole /64 (decision 0014). The
+// pipeline consults it only under load (decision 0014).
 //
 // Fixed memory, no allocation after construction (invariant 9): a
 // set-associative table indexed by a keyed hash of the address. The key is
@@ -32,20 +34,24 @@ class RateLimiter {
 public:
     RateLimiter(RateLimiterConfig config, RandomSource& rng);
 
-    // Takes one token from `src`'s bucket if it has one. Only the address is
-    // used, not the port.
+    // Takes one token from `src`'s bucket if it has one. Only the address
+    // (for IPv6, its /64 prefix) is used, not the port.
     [[nodiscard]] bool allow(SourceAddress const& src, MonoTime now) noexcept;
 
 private:
     static constexpr usize ways = 4;
+    // The bucket key: 4 bytes of IPv4 address or 8 bytes of IPv6 prefix.
+    // The two lengths differ, so the families never share a bucket.
+    static constexpr usize v6_prefix_bytes = 8;
     struct Entry {
-        std::array<u8, 16> ip{};
-        u8 ip_len = 0;     // 0: empty
+        std::array<u8, v6_prefix_bytes> key{};
+        u8 key_len = 0;    // 0: empty
         i64 credit_ns = 0; // tokens, as nanoseconds of refill time
         MonoTime last{};
     };
 
-    [[nodiscard]] usize set_of(SourceAddress const& src) const noexcept;
+    [[nodiscard]] static std::span<u8 const> key_of(SourceAddress const& src) noexcept;
+    [[nodiscard]] usize set_of(std::span<u8 const> key) const noexcept;
 
     i64 cost_ns_;
     i64 max_credit_ns_;

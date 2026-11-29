@@ -33,16 +33,21 @@ RateLimiter::RateLimiter(RateLimiterConfig config, RandomSource& rng)
     table_.resize(config.sets * ways); // the only allocation, at construction
 }
 
-usize RateLimiter::set_of(SourceAddress const& src) const noexcept
+std::span<u8 const> RateLimiter::key_of(SourceAddress const& src) noexcept
 {
-    // Keyed BLAKE2s of length ‖ address, so IPv4 and IPv6 never collide by
-    // construction and an attacker cannot predict the set.
-    std::array<u8, 1 + 16> input{};
-    input[0] = src.ip_len;
     auto const ip = src.ip_bytes();
-    std::ranges::copy(ip, input.begin() + 1);
+    return src.ip_len == 16 ? ip.first(v6_prefix_bytes) : ip;
+}
+
+usize RateLimiter::set_of(std::span<u8 const> key) const noexcept
+{
+    // Keyed BLAKE2s of length ‖ key, so IPv4 and IPv6 never collide by
+    // construction and an attacker cannot predict the set.
+    std::array<u8, 1 + v6_prefix_bytes> input{};
+    input[0] = static_cast<u8>(key.size());
+    std::ranges::copy(key, input.begin() + 1);
     std::array<u8, crypto::mac_size> h{};
-    crypto::mac(h, hash_key_, std::span{input}.first(1 + ip.size()));
+    crypto::mac(h, hash_key_, std::span{input}.first(1 + key.size()));
     u64 v = 0;
     for (usize i = 0; i < 8; ++i) {
         v |= static_cast<u64>(h.at(i)) << (8U * i);
@@ -52,11 +57,13 @@ usize RateLimiter::set_of(SourceAddress const& src) const noexcept
 
 bool RateLimiter::allow(SourceAddress const& src, MonoTime now) noexcept
 {
-    auto const ip = src.ip_bytes();
-    auto set = std::span{table_}.subspan(set_of(src) * ways, ways);
+    auto const key = key_of(src);
+    bool const known_family = key.size() == 4 || key.size() == v6_prefix_bytes;
+    STYX_ASSERT(known_family);
+    auto set = std::span{table_}.subspan(set_of(key) * ways, ways);
     Entry* entry = nullptr;
     for (auto& e : set) {
-        if (e.ip_len == src.ip_len && std::ranges::equal(std::span{e.ip}.first(e.ip_len), ip)) {
+        if (e.key_len == key.size() && std::ranges::equal(std::span{e.key}.first(e.key_len), key)) {
             entry = &e;
             break;
         }
@@ -65,11 +72,12 @@ bool RateLimiter::allow(SourceAddress const& src, MonoTime now) noexcept
         // Take an empty way, else the least recently used one. A new entry
         // starts with a full bucket.
         entry = &*std::ranges::min_element(set, [](Entry const& a, Entry const& b) {
-            return (a.ip_len == 0 ? MonoTime{empty_slot} : a.last) <
-                   (b.ip_len == 0 ? MonoTime{empty_slot} : b.last);
+            return (a.key_len == 0 ? MonoTime{empty_slot} : a.last) <
+                   (b.key_len == 0 ? MonoTime{empty_slot} : b.last);
         });
         *entry =
-            Entry{.ip = src.ip, .ip_len = src.ip_len, .credit_ns = max_credit_ns_, .last = now};
+            Entry{.key_len = static_cast<u8>(key.size()), .credit_ns = max_credit_ns_, .last = now};
+        std::ranges::copy(key, entry->key.begin());
     }
     if (now > entry->last) {
         entry->credit_ns = std::min(max_credit_ns_, entry->credit_ns + (now - entry->last));

@@ -77,31 +77,48 @@ equal timestamp and an older timestamp in a fresh message.
 
 **Order under load.** `tests/session/pipeline_test.cpp`:
 
+These tests changed with the rate-limit decision below (2026-11-29); the
+table describes them as they are now.
+
 | Test | Shows |
 |---|---|
 | `UnderLoadMac1IsCheckedBeforeTheCookie` | bad mac1 under load: dropped, no cookie reply, no randomness drawn (the cookie secret would be), no DH |
 | `UnderLoadTheCookieComesBeforeTheRateLimit` | 50 mac1-valid initiations without mac2 under load each get a cookie reply with no DH; the source's bucket is still full afterwards (five cookie-carrying initiations are then accepted) |
-| `TheRateLimitComesBeforeTheDh` | with the bucket empty, a valid initiation is dropped as `rate_limited` and the DH counter does not move; another source has its own bucket |
-| `Mac1FailuresDoNotConsumeTokens` | 100 bad-mac1 messages leave the bucket full |
+| `TheRateLimitComesBeforeTheDh` | under load, with a valid cookie and the bucket empty, a valid initiation is dropped as `rate_limited` and the DH counter does not move; another source has its own bucket |
+| `Mac1FailuresDoNotConsumeTokens` | under load, 100 bad-mac1 messages leave the bucket full |
+| `NotUnderLoadTheRateLimitDoesNotApply` | not under load, step 4 is skipped and the bucket is left untouched |
 
 The DH counter is `Scratch::dh_operations`, incremented at each X25519 call in
 the handshake.
 
 ## Other decisions
 
-- **The rate limit applies regardless of load.** §3 lists step 4
-  unconditionally, so Styx rate-limits initiations always. As far as I know,
-  WireGuard only rate-limits under load. Raised with the owner; unchanged
-  until they decide.
+- **The rate limit applies only under load** (owner decision, 2026-11-29,
+  matching WireGuard). §3 lists step 4 without a condition, and M3 first
+  rate-limited every initiation. That made many peers behind one NAT
+  address share 20 initiations per second even when nothing was under
+  attack: after an outage, 100 clients behind one carrier-grade NAT would
+  get about 5 handshakes through and wait for `REKEY_TIMEOUT` retries.
+  Not under load, step 4 is skipped and the bucket is not touched. Under load
+  the order stays mac1, cookie, rate limit, DH. Tests:
+  `PipelineTest.NotUnderLoadTheRateLimitDoesNotApply` (40 initiations from
+  one address in 840 ms are all answered, and the bucket is still full when
+  load starts), and `TheRateLimitComesBeforeTheDh` and
+  `Mac1FailuresDoNotConsumeTokens` now run under load with a valid cookie.
+  Negative control: with the `under_load` condition removed,
+  `NotUnderLoadTheRateLimitDoesNotApply` fails.
 - **Rate-limiter structure:** a set-associative table (default 1024 sets ×
   4 ways), allocated once. A source maps to a set by keyed BLAKE2s of
-  length ‖ address, with a random key, so an attacker cannot aim many
-  addresses at one victim's set. A full set evicts its least recently used
-  entry; an evicted address starts again with a full bucket, so eviction can
+  length ‖ key, with a random key, so an attacker cannot aim many
+  sources at one victim's set. A full set evicts its least recently used
+  entry; an evicted source starts again with a full bucket, so eviction can
   let a victim through at most one extra burst
   (`RateLimiterTest.FloodOfOtherAddressesBoundsTheVictimToOneBurst`).
-  Buckets are per full address, as the spec says. For IPv6 that lets one
-  /64 use many buckets; whether to key IPv6 by prefix is an owner decision.
+- **Bucket key** (owner decision, 2026-11-29): the full address for IPv4, and
+  the /64 prefix for IPv6. One host usually holds a whole /64, so per-address
+  IPv6 buckets would let one attacker use 2^64 buckets. The key lengths (4
+  and 8 bytes) are hashed and compared, so an IPv4 address never shares a
+  bucket with an IPv6 prefix. Test: `RateLimiterTest.Ipv6BucketsArePerSlash64`.
 - **Defaults:** 20 initiations per second and a burst of 5 are in
   `proto/constants.hpp` (§3).
 - **Cookie input:** IP ‖ port big-endian (§2.4, as in Linux). wireguard-go
