@@ -101,3 +101,69 @@ reads at a constant stride, which the hardware prefetcher streams, so most
 loads are not misses. It was still a 36× amplification for any sender of
 mac1-valid packets, at about 112k packets per second to saturate the
 handshake thread, so the fix stands.
+
+## Locked memory and the secret slab (§4.3)
+
+`src/styx/crypto/locked_memory.{hpp,cpp}` and `secret_slab.{hpp,cpp}`.
+
+**`LockedRegion`.** The steps are `mmap` (anonymous, private), then
+`madvise(MADV_DONTDUMP)`, then `mlock`, in that order. The region is
+excluded from core dumps before anything can be written into it. If any
+step fails, the region is unmapped and `create` returns a
+`LockedMemoryError`. There is no fallback to unlocked memory (owner
+decision, 2026-11-29). The error names the step, the errno, the
+page-rounded request, the soft `RLIMIT_MEMLOCK` and the process's current
+`VmLck`. `describe()` turns these into the startup log line, for example:
+
+    mlock of 1048576 bytes failed (ENOMEM 12): RLIMIT_MEMLOCK is 65536 bytes,
+    0 already locked; raise the limit or grant CAP_IPC_LOCK
+
+`mlock` is issued as the raw system call (`syscall(SYS_mlock, ...)`), not
+through libc. The sanitizer runtimes intercept `mlock()` and turn it into a
+no-op that returns 0. The first local CI run caught it: under GCC 13 ASan,
+the region lacked `VM_LOCKED` and the low-limit test "succeeded", a silent
+fallback to unlocked memory in sanitizer builds. The kernel's answer is the
+same in every build.
+
+It does not compare the request against the limit before calling `mlock`.
+With `CAP_IPC_LOCK` the kernel ignores the limit, so a pre-check would
+wrongly refuse a privileged engine, and `mlock`'s own result is
+authoritative. The region is zeroized with `Lib_Memzero0_memzero0` before
+`munmap`.
+
+Tests: `LockedMemoryTest.RegionIsLockedAndNotDumped` reads
+`/proc/self/smaps` for the mapping and requires `VmFlags` `lo` (VM_LOCKED)
+and `dd` (VM_DONTDUMP), and `Locked:` at least the request.
+`TooLowMemlockLimitFailsLoudly` runs in a child (a GoogleTest death test).
+The child drops root if it has it (root has `CAP_IPC_LOCK`), sets the soft
+limit to 64 KiB and asks for 1 MiB. It requires an error at the `mlock`
+step whose message names both numbers. Negative control: with the `mlock`
+call removed, both tests fail.
+
+**`SecretSlab` / `ObjectSlab<T>`.** These are fixed-count slots in one
+`LockedRegion`. Slot sizes are rounded up to whole 64-byte lines, so
+`alignas(64)` members fit and two slots never share a line. The free list
+is a Treiber stack (a lock-free linked stack) whose head word packs a 32-bit
+version tag with the slot, against ABA. `acquire` and `release` are
+lock-free from any thread: the handshake thread allocates, and RCU
+callbacks free. `release` zeroizes the slot before it rejoins the list, so
+freed slab memory is always zero; the §10.3 zeroization test relies on
+this. A full slab makes `acquire` return empty; there is no growth. The
+free-list links are not secret and live in ordinary memory.
+
+**Sizing (next step).** The slot step sizes the keypair slab from the
+configured peer count: 3 slots per peer (`previous`, `current`, `next`), 1
+for a new keypair that exists before the one it displaces is retired, and
+headroom for retired keypairs waiting out an RCU grace period. Each keypair
+holds two keys, two cache lines of atomics and a 1 KiB replay window, about
+1.3 KiB. At 4 per peer that is about 5.4 KiB per peer, so under the common
+8 MiB default `RLIMIT_MEMLOCK` (the limit on this host and in the CI
+container) an engine without `CAP_IPC_LOCK` fits about 1,500 peers. Above
+that, the engine must be given `CAP_IPC_LOCK` or `LimitMEMLOCK=` (systemd);
+the error message says so.
+
+**Not yet in locked memory:** the engine's own secrets (static private key,
+PSKs, the precomputed static-static DH, pending ephemerals, the cookie
+secret) live in `HandshakeEngine`'s ordinary memory, as in M3. §4.3 asks for
+"keypairs and other secrets" in the slab. Moving the peer table into a
+`LockedRegion` is planned within M4, after the data path.

@@ -30,6 +30,8 @@ styx_add_test_executable(styx_crypto_test
     crypto/ct_test.cpp
     crypto/dispatch_test.cpp
     crypto/kdf_test.cpp
+    crypto/locked_memory_test.cpp
+    crypto/secret_slab_test.cpp
     crypto/secret_test.cpp
     crypto/x25519_test.cpp
     crypto/xaead_test.cpp)

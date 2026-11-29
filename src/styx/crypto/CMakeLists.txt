@@ -4,7 +4,9 @@ add_library(styx_crypto STATIC
     blake2s.cpp
     ct.cpp
     kdf.cpp
+    locked_memory.cpp
     secret.cpp
+    secret_slab.cpp
     x25519.cpp
     xaead.cpp)
 add_library(styx::crypto ALIAS styx_crypto)
