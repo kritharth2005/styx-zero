@@ -258,10 +258,17 @@ pass compiles). A first attempt with `(u8 const*)` on a `u8*` did not fail:
 adding `const` is an implicit conversion, which that check does not flag.
 The control was too weak, not the pass.
 
+**Carried forward** (owner decision 2026-12-01): the release
+`styx-engine` must reject `--test-ephemeral`, contain no hook strings, and
+be buildable only with `SystemRandom`. These are done-when items for
+feature 2, where the binary is first built, re-checked in feature 9.
+Recorded as CF-1 to CF-3 in `docs/features/carry-forward.md`, since
+neither feature has a document yet (CLAUDE.md).
+
 **What remains a seam.** `session::RandomSource` itself is an interface
 (the handshake engine takes one), so a caller can always pass a source of
-its choosing. That is the library's API, not a flag. A later feature
-should make the engine binary construct `SystemRandom` and nothing else.
+its choosing. That is the library's API, not a flag. Carry-forward CF-3
+makes the engine binary construct `SystemRandom` and nothing else.
 
 ## Problems found while building it
 
