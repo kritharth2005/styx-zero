@@ -86,6 +86,10 @@ a 32-bit build. These are the choices the document leaves open.
   minimum) instead of the runner's newer preinstalled CMake, and a container
   cannot lower `vm.mmap_rnd_bits` (a host-wide setting). If TSan fails for that
   reason, `TSAN_LAUNCH="setarch -R"` disables ASLR for the tsan tests only.
+  *Added 2026-12-01 (M5, decision 0016):* the `netns` job runs on its own
+  (`tools/ci/run-local.sh netns`) in a `--privileged` container as root, and
+  it loads the `wireguard` and `sch_netem` modules into the **host** kernel,
+  where they stay after the container exits.
 - **Test counts differ by preset on purpose.**
   `UbsanGate.UnlistedAlignmentReportHalts` checks that an unlisted UBSan
   alignment report halts the process, so it is built only when UBSan is on

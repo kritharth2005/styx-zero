@@ -53,8 +53,8 @@ registered only with `-DSTYX_NETNS_TESTS=ON` (configure and test preset
 `netns`). The default test presets exclude the `netns` label, so `ctest
 --preset <x>` still needs no root.
 
-**Lint.** `tests/netns/.clang-tidy` inherits the root config and widens one
-option, for owner review like `bench/.clang-tidy` (decision 0015):
+**Lint.** `tests/netns/.clang-tidy` (approved by the owner, 2026-12-01)
+inherits the root config and widens one option:
 `misc-include-cleaner.IgnoreHeaders` adds the kernel's `asm/` and
 `asm-generic/` UAPI headers, where `SOL_SOCKET` and `SO_RCVBUF*` are
 defined; user code reaches them through `<sys/socket.h>`. Two other
@@ -173,9 +173,12 @@ All were in the harness or the test script; none was in the library.
 ## Running it
 
 - Locally: `tools/ci/run-local.sh netns` (a privileged `styx-ci` container
-  as root; builds the `netns` preset and runs `ctest --preset netns`). The
-  container's first `ip link add ... type wireguard` and `tc qdisc ... netem`
-  autoloaded `wireguard` and `sch_netem` into the host kernel.
+  as root; builds the `netns` preset and runs `ctest --preset netns`). **It
+  changes the host kernel:** the container's first `ip link add ... type
+  wireguard` and `tc qdisc ... netem` load `wireguard` and `sch_netem` into
+  the host kernel, and they stay loaded after the container exits
+  (`sudo modprobe -r wireguard sch_netem` unloads them). The script's header
+  says so too.
 - CI: the `netns` job in `.github/workflows/ci.yml` (`sudo modprobe`, then
   `sudo ctest --preset netns`).
 
@@ -183,6 +186,14 @@ All were in the harness or the test script; none was in the library.
 has `wireguard` and `sch_netem`. The job installs
 `linux-modules-extra-$(uname -r)` if `sch_netem` is missing. Record the
 runner's kernel version here once it has run.
+
+## Flakes are investigated, not retried (owner decision 2026-12-01)
+
+A netns test that fails in CI and passes on a rerun is a bug to find, in
+Styx, in the harness, or in the test's assumptions (as the contention loss
+above was). The job has no retry: no `ctest --repeat until-pass`, no
+re-run-on-failure step, no loosened loss threshold. Each failure gets its
+logs read and a cause recorded here before anything else changes.
 
 ## Not done here
 

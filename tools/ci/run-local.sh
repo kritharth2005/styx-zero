@@ -7,6 +7,14 @@
 # Usage: tools/ci/run-local.sh [job...]   (jobs: see tools/ci/jobs.sh)
 #   TSAN_LAUNCH  optional wrapper for the tsan ctest step (e.g. "setarch -R"),
 #                for hosts whose vm.mmap_rnd_bits cannot be lowered.
+#
+# The netns job (run it on its own: tools/ci/run-local.sh netns) starts a
+# --privileged container as root. That changes the HOST kernel: the
+# container's first WireGuard link and netem qdisc make the kernel load the
+# wireguard and sch_netem modules, which stay loaded after the container
+# exits (unload with `sudo modprobe -r wireguard sch_netem`). The namespaces,
+# links and TUN devices it creates live in the container's network namespace
+# and go away with it. Decision 0016.
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
