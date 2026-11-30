@@ -245,6 +245,19 @@ first check (the peer accepts the flag, then wants its other arguments); a
 file in `src/` naming the hook fails the second; `-DSTYX_NETNS_TESTS=ON
 -DCMAKE_BUILD_TYPE=Release` fails at configure.
 
+**Lint coverage of the hook code** (owner request 2026-12-01). The
+clang-tidy job lints the `fuzz` build, where the hooks are compiled out.
+`tools/lint/run-clang-tidy.sh` therefore runs a second pass: every source
+that names `STYX_NETNS_TEST_HOOKS` (found with `git grep`, so a later hooked
+file is picked up too) is linted again with
+`--extra-arg=-DSTYX_NETNS_TEST_HOOKS=1`. If no source names it, the script
+fails rather than pass a check that covers nothing. Negative control: a
+reinterpreting C-style cast placed inside the hook-only `TestRandom` fails
+the job (`cppcoreguidelines-pro-type-cstyle-cast`, at a line only the second
+pass compiles). A first attempt with `(u8 const*)` on a `u8*` did not fail:
+adding `const` is an implicit conversion, which that check does not flag.
+The control was too weak, not the pass.
+
 **What remains a seam.** `session::RandomSource` itself is an interface
 (the handshake engine takes one), so a caller can always pass a source of
 its choosing. That is the library's API, not a flag. A later feature
