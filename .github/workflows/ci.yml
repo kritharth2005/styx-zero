@@ -2,8 +2,7 @@
 # versions (CLAUDE.md: GCC 13+, Clang 19+; decisions 0004, 0011), the 32-bit
 # integer-width build (feature 1, A3), the libFuzzer build, clang-tidy and
 # clang-format.
-# Tests needing root (label "netns") get a privileged job when the first one
-# lands (M5).
+# Tests needing root (label "netns", feature 1 M5) run in their own job.
 name: ci
 
 on:
@@ -126,3 +125,38 @@ jobs:
       - run: tools/lint/check-format.sh
         env:
           CLANG_FORMAT: clang-format-19
+
+  netns:
+    # Feature 1 M5 (§10.4): Styx against Linux kernel WireGuard and
+    # wireguard-go (tools/xcheck/go.mod pin) in network namespaces. Needs root
+    # for `ip netns`, TUN and WireGuard devices. Decision 0016.
+    name: netns interop (kernel WireGuard, wireguard-go)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: gcc-13
+      CXX: g++-13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain and network tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography \
+            gcc-13 g++-13 iproute2 iputils-ping wireguard-tools
+      - name: Install the pinned Go
+        run: |
+          tools/ci/install-go.sh "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Load the kernel modules
+        # Check (decision 0016): sch_netem may live in linux-modules-extra
+        # on the runner's kernel.
+        run: |
+          sudo modprobe wireguard
+          sudo modprobe sch_netem ||
+            { sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe sch_netem; }
+          uname -r; modinfo -F version wireguard || true; wg --version
+      - run: cmake --preset netns
+      - run: cmake --build --preset netns
+      # On failure, run.sh prints the Styx log, wireguard-go's log and
+      # `wg show` into ctest's output.
+      - run: sudo --preserve-env=PATH env "PATH=$PATH" ctest --preset netns
