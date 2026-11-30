@@ -80,7 +80,8 @@ has no `<print>`.
 
 ## Scenarios
 
-Each runs against both implementations (`kernel`, `wggo`), so 16 cases.
+Each runs against both implementations (`kernel`, `wggo`), so 16 cases, plus
+the §10.1 transcript case against the kernel (below): 17.
 
 | §10.4 / owner item | Case | What it checks |
 |---|---|---|
@@ -153,6 +154,57 @@ then, so the retry exercises mac2 validation. Measured: `established` 1.1
 ms (kernel) and 1.7 ms (wireguard-go) after `cookie-stored`, with the flood
 at about 180k and 100k pps respectively.
 
+## §10.1: a real kernel transcript against the reference (owner request 2026-12-01)
+
+§10.1 asks for one transcript from a real WireGuard handshake, captured by
+the M5 harness and cross-checked against the reference implementation, "so
+the Python reference is not the only oracle". Case
+`Netns.kernel.transcript.styx_initiates`:
+
+- **Inputs the test owns:** both static keys and the PSK (as in every
+  case), and the ephemeral private key of Styx's first initiation, all from
+  `wg genkey`/`wg genpsk` into the test's temporary directory. The peer
+  takes the ephemeral through a test-only `--test-ephemeral FILE`: a
+  `RandomSource` that returns it for the first 32-byte draw (no other draw
+  is 32 bytes) and then wipes it. The kernel's ephemeral stays unknown; the
+  checks below do not need it. Nothing prints a key.
+- **Capture:** `styx_netns_capture` (`tests/netns/capture.cpp`) reads Styx's
+  side of the veth through an `AF_PACKET` socket and writes each UDP
+  payload to or from port 51820 as `out <hex>` / `in <hex>`. It is an
+  observer on the wire, not part of the peer, which still logs no packet
+  contents. The test runs a handshake, pings both ways and one full-MTU
+  ping.
+- **Check:** `tests/netns/check_transcript.py`, on `tools/refimpl/styxref.py`
+  alone:
+  1. the reference, as the kernel, consumes Styx's message 1 (mac1, the
+     encrypted static key, the timestamp);
+  2. it re-creates message 1 from the inputs and that timestamp:
+     byte-identical;
+  3. as Styx, it consumes the **kernel's** message 2 (mac1 and the AEAD),
+     which yields the transport keys;
+  4. every data packet of the session, both ways, decrypts under those
+     keys to a keepalive or a well-formed IP packet, and re-encrypting it
+     with the reference's padding rule (§1.5, decision 0005) gives the
+     captured bytes exactly. At least one IP packet each way.
+
+First run (kernel 7.2.14): 11 datagrams out, 10 in; message 1 re-created
+byte for byte; the kernel's message 2 verified; 9 IP packets and 1
+keepalive from Styx and 9 IP packets from the kernel, each re-encrypted
+byte for byte, the full-MTU ones included.
+
+Negative controls, on that capture: a different ephemeral ("no message 1
+carries the injected ephemeral"); a different PSK (message 2: AEAD); one bit
+flipped in a kernel data packet (that packet: AEAD); one bit flipped in
+message 2 (mac1); and `--mtu 1500`, under which the reference pads the
+1420-byte packets to 1424 ("data packet 7 differs from the reference's
+encryption"). Each fails at the stated step.
+
+What it adds over the golden vectors: those are made by the reference and
+checked against the C++ and wireguard-go (decision 0007). Here the kernel
+made message 2 and its data packets with its own code, and the reference
+agrees with every byte. A second oracle for the KDF chain, the transport
+keys, the data framing and the padding rule.
+
 ## Problems found while building it
 
 All were in the harness or the test script; none was in the library.
@@ -197,9 +249,6 @@ logs read and a cause recorded here before anything else changes.
 
 ## Not done here
 
-- §10.1's one-off cross-check of a transcript captured from a real
-  WireGuard handshake: M5 provides the harness for it, but §10.4 (M5's
-  done-when) does not include it.
 - Logs as a CI artifact. The actions in this repository are pinned by
   commit, and no pin for `actions/upload-artifact` has been checked yet. On
   failure, the logs go into ctest's output instead.

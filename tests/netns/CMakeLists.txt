@@ -4,7 +4,7 @@
 # registered only with -DSTYX_NETNS_TESTS=ON (the `netns` presets), need root,
 # and carry the ctest label "netns". Decision 0016.
 
-foreach(tool peer stream flood)
+foreach(tool peer stream flood capture)
     add_executable(styx_netns_${tool} ${tool}.cpp)
     styx_target_defaults(styx_netns_${tool})
     target_link_libraries(styx_netns_${tool} PRIVATE styx::session)
@@ -35,8 +35,17 @@ set(_env
     STYX_NETNS_PEER=$<TARGET_FILE:styx_netns_peer>
     STYX_NETNS_STREAM=$<TARGET_FILE:styx_netns_stream>
     STYX_NETNS_FLOOD=$<TARGET_FILE:styx_netns_flood>
+    STYX_NETNS_CAPTURE=$<TARGET_FILE:styx_netns_capture>
+    STYX_PYTHON=${Python3_EXECUTABLE}
     WIREGUARD_GO=${STYX_WIREGUARD_GO}
     STYX_NETNS_LOGS=${CMAKE_CURRENT_BINARY_DIR}/logs)
+# §10.1: one transcript captured from a real (kernel) WireGuard handshake,
+# cross-checked against the Python reference implementation.
+add_test(NAME Netns.kernel.transcript.styx_initiates
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh transcript kernel styx)
+set_tests_properties(Netns.kernel.transcript.styx_initiates PROPERTIES
+    LABELS netns TIMEOUT 90 ENVIRONMENT "${_env}")
+
 foreach(impl kernel wggo)
     foreach(case
             "basic styx" "basic stock" "simultaneous both" "cookie styx" "cookie stock"

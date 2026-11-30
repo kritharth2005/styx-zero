@@ -5,11 +5,12 @@
 # CAP_SYS_ADMIN for `ip netns`); ctest label "netns". Decision 0016.
 #
 # Usage: run.sh SCENARIO IMPL ROLE
-#   SCENARIO  basic | simultaneous | cookie | clock-back | rekey
+#   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript
 #   IMPL      kernel | wggo
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
-# Environment: STYX_NETNS_PEER, STYX_NETNS_STREAM, STYX_NETNS_FLOOD (paths),
+# Environment: STYX_NETNS_PEER, STYX_NETNS_STREAM, STYX_NETNS_FLOOD,
+#   STYX_NETNS_CAPTURE (paths), STYX_PYTHON (for transcript),
 #   WIREGUARD_GO (path, for IMPL=wggo), STYX_NETNS_LOGS (optional directory
 #   to keep logs in).
 #
@@ -313,6 +314,35 @@ rekey() {
     fi
 }
 
+# §10.1: capture a real handshake with the kernel and cross-check it against
+# the Python reference implementation (tests/netns/check_transcript.py).
+transcript() {
+    [[ $impl == kernel ]] || fail "the transcript check runs against the kernel"
+    wg genkey >"$work/ephemeral"
+    printf '%s\n' "$styx_key" >"$work/styx.key"
+    ip netns exec "$nsA" "$STYX_NETNS_CAPTURE" --dev "$vA" --port 51820 --seconds 30 \
+        >"$work/capture.txt" 2>"$work/capture.err" &
+    local cap=$!
+    pids+=("$cap")
+    local i
+    for ((i = 0; i < 50; i++)); do grep -q capturing "$work/capture.txt" && break; sleep 0.1; done
+    start_styx --endpoint 192.0.2.2:51820 --initiate --test-ephemeral "$work/ephemeral"
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    ping_ok "$nsA" 10.77.0.2 $((mtu - 28))
+    sleep 0.3
+    kill -TERM "$cap"
+    wait "$cap" 2>/dev/null || true
+    log "captured $(grep -c '^out ' "$work/capture.txt") out, $(grep -c '^in ' "$work/capture.txt") in"
+    "${STYX_PYTHON:-python3}" -B "$(dirname "$0")/check_transcript.py" \
+        --styx-private "$work/styx.key" --kernel-private "$work/stock.key" \
+        --psk "$work/psk" --ephemeral "$work/ephemeral" \
+        --capture "$work/capture.txt" --mtu "$mtu" >"$work/check.txt" 2>&1 ||
+        { cat "$work/check.txt" >&2; fail "the reference implementation disagrees with the transcript"; }
+    while read -r line; do log "$line"; done <"$work/check.txt"
+}
+
 # --- main -----------------------------------------------------------------
 log "kernel $(uname -r); $(wg --version 2>&1 | head -1)"
 if [[ $impl == wggo ]]; then log "wireguard-go $("$WIREGUARD_GO" --version 2>&1 | head -1)"; fi
@@ -323,6 +353,7 @@ simultaneous) simultaneous ;;
 cookie) cookie ;;
 clock-back) clock_back ;;
 rekey) rekey ;;
+transcript) transcript ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true
