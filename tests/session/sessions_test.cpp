@@ -284,6 +284,16 @@ TEST(SessionsTest, RetireAllWipesEverySlot)
     EXPECT_EQ(l.a.idx.table.live(), 0U) << "retired keypairs release their indices";
 }
 
+// Decision 0015 "Retirement headroom": 4 slots per peer plus max(16, peers / 8).
+TEST(SessionsTest, DefaultSlabHeadroomScalesWithPeers)
+{
+    static_assert(SessionTable::keypair_slots_for(1) == 4 + 16);
+    static_assert(SessionTable::keypair_slots_for(128) == 512 + 16);
+    static_assert(SessionTable::keypair_slots_for(136) == 544 + 17);
+    static_assert(SessionTable::keypair_slots_for(10'000) == 40'000 + 1'250);
+    SUCCEED();
+}
+
 TEST(SessionsTest, FullSlabFailsTheInstallCleanly)
 {
     RcuThread const rcu;

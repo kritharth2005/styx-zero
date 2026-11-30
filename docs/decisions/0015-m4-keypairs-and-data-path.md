@@ -151,16 +151,16 @@ freed slab memory is always zero; the §10.3 zeroization test relies on
 this. A full slab makes `acquire` return empty; there is no growth. The
 free-list links are not secret and live in ordinary memory.
 
-**Sizing (next step).** The slot step sizes the keypair slab from the
-configured peer count: 3 slots per peer (`previous`, `current`, `next`), 1
-for a new keypair that exists before the one it displaces is retired, and
-headroom for retired keypairs waiting out an RCU grace period. Each keypair
-holds two keys, two cache lines of atomics and a 1 KiB replay window, about
-1.3 KiB. At 4 per peer that is about 5.4 KiB per peer, so under the common
-8 MiB default `RLIMIT_MEMLOCK` (the limit on this host and in the CI
-container) an engine without `CAP_IPC_LOCK` fits about 1,500 peers. Above
-that, the engine must be given `CAP_IPC_LOCK` or `LimitMEMLOCK=` (systemd);
-the error message says so.
+**Sizing.** The keypair slab is sized from the configured peer count: 3
+slots per peer (`previous`, `current`, `next`), 1 per peer for a keypair
+retired by a rekey and waiting out its RCU grace period, and retirement
+headroom of `max(16, peers / 8)` (see "Retirement headroom" below). A
+keypair is 1,280 bytes (two keys, two cache lines of atomics and a 1 KiB
+replay window), so the slab costs 4.125 × 1,280 = 5,280 bytes per peer.
+Under the common 8 MiB default `RLIMIT_MEMLOCK` (the limit on this host and
+in the CI container) an engine without `CAP_IPC_LOCK` fits about 1,580
+peers on keypairs alone. Above that, the engine must be given
+`CAP_IPC_LOCK` or `LimitMEMLOCK=` (systemd); the error message says so.
 
 **Not yet in locked memory:** the engine's own secrets (static private key,
 PSKs, the precomputed static-static DH, pending ephemerals, the cookie
@@ -257,8 +257,8 @@ retries as after any failed handshake. `SessionsTest.ReclamationStress`
 rekeys 200 times in a tight loop while three threads encrypt. That retires
 keypairs faster than grace periods end, so installs do find the slab full;
 the test retries after `wait_for_reclamation()` and records how often.
-Real rekeys come every 120 s per peer, so the default headroom of 16 slots
-covers about 16 rekeys inside one grace period (milliseconds).
+Real rekeys come every 120 s per peer; how many can land inside one grace
+period is the subject of "Retirement headroom" below.
 
 **Counter blocks (§5).** One `fetch_add(n)` per batch, as the spec says.
 The block must lie entirely below `REJECT_AFTER_MESSAGES`. Threads racing
@@ -272,6 +272,44 @@ a keypair is unusable after 180 s. Tests that exercise the limit set
 itself (feature 5); `commit` assumes its caller provides one thread at a
 time per peer. Acting on `rekey_wanted`, `needs_confirmation` and
 `endpoint_candidate` belongs to feature 3.
+
+## Retirement headroom (owner decision 2026-11-30)
+
+**Context.** The first slab size was `4 × peers + 16`: the fourth slot per
+peer holds the keypair a rekey retires, and the fixed 16 covered extra
+rekeys inside one grace period. A retired keypair keeps its slot until its
+grace period ends, and a grace period lasts as long as the slowest reader
+section (a descheduled data-path thread can stretch it far beyond the usual
+milliseconds). After an outage, every peer reconnects at about the same
+time, and peers whose two sides both initiate (§10.4) install two keypairs.
+A fixed 16 does not grow with that: at 256 peers, 32 double handshakes in
+one grace period leave 16 failing with `no_keypair`.
+
+**Decision (owner).** Headroom scales with the peer count:
+`keypair_slots_for(peers) = 4 × peers + max(16, peers / 8)`
+(`SessionTable::retirement_headroom`). Within one grace period, starting
+with all three slots of every peer full, the slab absorbs one completed
+handshake per peer plus a second one for one peer in eight. Beyond that,
+the extra handshakes fail cleanly with `no_keypair` and are retried as
+after any failed handshake (§4.3); no install ever allocates.
+
+**Cost.** 1/8 slot per peer, 160 bytes of locked memory per peer (about 3%
+of the keypair slab). At 10,000 peers: 1,250 slots, 1.6 MB.
+
+**Test.** `ReconnectTest.MassReconnectInsideOneGracePeriodNeverRunsOutOfKeypairs`
+(`tests/session/reconnect_test.cpp`): 256 peers through a real
+`HandshakeEngine`. Each peer starts with `previous`, `current` and an
+unconfirmed `next` all full. A second thread holds a read-side section open
+for the whole reconnect, so no grace period can end. Every peer completes
+one handshake (even peers as initiator, odd peers as responder) and every
+eighth peer a second (simultaneous initiation): 288 installs. It asserts
+that none fails with `no_keypair`, that all 288 retired keypairs are still
+in the slab when the window closes (so the window really was one grace
+period), and that they are reclaimed after it. Negative control: with the
+old `4 × peers + 16`, exactly 16 handshakes fail. Each remote end is built
+from the Noise functions directly, so 256 remotes need no session tables
+or locked memory of their own.
+`SessionsTest.DefaultSlabHeadroomScalesWithPeers` pins the formula.
 
 ## Tests added for §10.2 and §10.3
 

@@ -31,6 +31,7 @@
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <expected>
 #include <memory>
@@ -122,12 +123,18 @@ public:
     {
         return indices_per_peer * max_peers;
     }
-    // Default slab size: three slots in use per peer, one for a new keypair
-    // created before the keypair it displaces is retired, and headroom for
-    // retired keypairs waiting out a grace period (decision 0015).
+    // Default slab size: three slots in use per peer, one per peer for a
+    // keypair retired by a rekey and waiting out its grace period, and
+    // headroom that scales with the peer count for peers that rekey twice in
+    // one grace period, as in a mass reconnect (owner decision 2026-11-30,
+    // decision 0015 "Retirement headroom").
+    [[nodiscard]] static constexpr usize retirement_headroom(usize max_peers) noexcept
+    {
+        return std::max<usize>(16, max_peers / 8);
+    }
     [[nodiscard]] static constexpr usize keypair_slots_for(usize max_peers) noexcept
     {
-        return (4 * max_peers) + 16;
+        return (4 * max_peers) + retirement_headroom(max_peers);
     }
     [[nodiscard]] static constexpr usize tx_buffer_size(usize inner_len) noexcept
     {
@@ -185,6 +192,7 @@ public:
     };
     [[nodiscard]] Slots slots(PeerId peer) const noexcept;
     [[nodiscard]] usize keypairs_in_use() const noexcept { return slab_.in_use(); }
+    [[nodiscard]] usize keypair_capacity() const noexcept { return slab_.capacity(); }
 
 private:
     static constexpr usize crypto_tag_size = 16;
