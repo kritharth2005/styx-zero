@@ -623,8 +623,12 @@ void bench_handshake(Cycles const& cyc)
     // repetitions, so the slab needs room for one repetition's worth.
     auto ini_s = SessionTable::create({.max_peers = 1, .keypair_slots = n + 16}, ini_idx).value();
     auto rsp_s = SessionTable::create({.max_peers = 1, .keypair_slots = n + 16}, rsp_idx).value();
-    HandshakeEngine ini{StaticIdentity::from_private(priv(1)), {}, rng, ini_idx, *ini_s};
-    HandshakeEngine rsp{StaticIdentity::from_private(priv(2)), {}, rng, rsp_idx, *rsp_s};
+    HandshakeEngine ini =
+        HandshakeEngine::create(StaticIdentity::from_private(priv(1)), {}, rng, ini_idx, *ini_s)
+            .value();
+    HandshakeEngine rsp =
+        HandshakeEngine::create(StaticIdentity::from_private(priv(2)), {}, rng, rsp_idx, *rsp_s)
+            .value();
     PeerId const to_rsp = ini.add_peer(rsp.public_key(), std::array<u8, 32>{}).value();
     (void)rsp.add_peer(ini.public_key(), std::array<u8, 32>{}).value();
     auto const src = SourceAddress::v4({192, 0, 2, 1}, 51820);

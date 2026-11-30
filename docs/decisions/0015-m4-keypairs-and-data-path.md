@@ -162,11 +162,9 @@ in the CI container) an engine without `CAP_IPC_LOCK` fits about 1,580
 peers on keypairs alone. Above that, the engine must be given
 `CAP_IPC_LOCK` or `LimitMEMLOCK=` (systemd); the error message says so.
 
-**Not yet in locked memory:** the engine's own secrets (static private key,
-PSKs, the precomputed static-static DH, pending ephemerals, the cookie
-secret) live in `HandshakeEngine`'s ordinary memory, as in M3. §4.3 asks for
-"keypairs and other secrets" in the slab. Moving the peer table into a
-`LockedRegion` is planned within M4, after the data path.
+The engine's own secrets moved into locked memory on 2026-11-30; see
+"Engine secrets in locked memory" below, which also gives the startup
+budget with them included.
 
 ## Inner packets (§1.5, §6.1 step 12)
 
@@ -310,6 +308,102 @@ old `4 × peers + 16`, exactly 16 handshakes fail. Each remote end is built
 from the Noise functions directly, so 256 remotes need no session tables
 or locked memory of their own.
 `SessionsTest.DefaultSlabHeadroomScalesWithPeers` pins the formula.
+
+## Engine secrets in locked memory (owner decision 2026-11-30)
+
+**Context.** Until now only keypairs were in the slab. The engine's own
+secrets were in `HandshakeEngine`'s ordinary memory, as in M3. §4.3 asks
+for "keypairs and other secrets" in locked memory. The owner asked for
+the static key, PSKs, the static-static DH, pending ephemerals and the
+cookie secret, counted in the startup `RLIMIT_MEMLOCK` sizing and named
+in its error message.
+
+**What moved.** `HandshakeEngine` now holds two `crypto::LockedArray`s
+(new: a fixed-capacity array of `T` in one `LockedRegion`, constructed in
+place, never grown, zeroized on unmap):
+
+- `Secrets`, exactly one: the static private key (`StaticIdentity`), the
+  `CookieChecker` (cookie secret R and the reply key), the Noise
+  `Scratch`, and the working state of the one handshake being computed:
+  the consumed message 1 (`ResponderState`), the session keys before
+  they are installed (`Session`), and the initiator's ephemeral before it
+  is copied into `pending`. These three were stack locals in M3. Moving
+  them here costs nothing (the handshake thread computes one handshake at
+  a time) and keeps every intermediate secret off the stack. A guard wipes
+  the working state on every return from `create_initiation`,
+  `on_initiation` and `on_response`.
+- `PeerSecrets`, one per peer: `PeerKeys` (PSK and precomputed
+  static-static DH), the `CookieGenerator` (its stored cookie keys mac2),
+  and the pending initiation (`InitiatorState`: ephemeral, chaining key,
+  hash).
+
+What is not secret stays in ordinary memory: timestamps, flood and
+cookie-matching state, the public-key map, and the rate limiter (its hash
+key only spreads buckets; it is not a protocol secret). `HandshakeEngine`
+can still move: moving hands over the mappings, and no secret changes
+address.
+
+**API change.** The constructor became
+`HandshakeEngine::create(...) -> std::expected<HandshakeEngine, MemlockError>`,
+since locking can fail. Capacity is `sessions.max_peers()`; `add_peer`
+asserts it (the contract was already "`sessions` must have room for every
+peer added"). Call sites in tests, fuzz targets and the benchmark use
+`.value()`, as they already did for `SessionTable::create`.
+
+**Startup budget and the error message.** `session::memlock_budget(peers)`
+(`src/styx/session/memlock.{hpp,cpp}`) is the page-rounded sum of the
+keypair slab (`SessionTable::locked_bytes`) and the handshake secrets
+(`HandshakeEngine::locked_bytes`). Both `SessionTable::create` and
+`HandshakeEngine::create` now fail with `MemlockError`, which carries the
+`LockedMemoryError` cause and the budget. Whichever region fails first,
+the message names the whole requirement, so an operator raises the limit
+once:
+
+```
+mlock of 28672 bytes failed (ENOMEM 12): RLIMIT_MEMLOCK is <limit> bytes,
+<n> already locked; for 64 peers the engine locks <total> bytes at startup
+(keypair slab <k>, handshake secrets <h>): raise RLIMIT_MEMLOCK to at least
+<total> bytes (LimitMEMLOCK= under systemd) or grant CAP_IPC_LOCK
+```
+
+Still no pre-check against the limit before `mlock` (see above: with
+`CAP_IPC_LOCK` the limit does not apply).
+
+**Numbers** (x86-64, 4 KiB pages). Handshake secrets cost about 311
+bytes per peer plus one page for `Secrets`, against 5,280 for the keypair
+slab: 6% more locked memory.
+
+| Peers | Keypair slab | Handshake secrets | Total |
+|---|---|---|---|
+| 1 | 28,672 | 8,192 | 36,864 |
+| 1,000 | 5,283,840 | 319,488 | 5,603,328 |
+| 1,500 | 7,921,664 | 475,136 | 8,396,800 |
+| 10,000 | 52,801,536 | 3,125,248 | 55,926,784 |
+
+Under the 8 MiB default `RLIMIT_MEMLOCK`, an engine without
+`CAP_IPC_LOCK` now fits 1,498 peers (1,588 on keypairs alone).
+
+**Tests** (`tests/session/memlock_test.cpp`,
+`tests/crypto/locked_array_test.cpp`):
+
+- `MemlockTest.EngineSecretsAreLockedAndNotDumped`: the static key,
+  cookie secret, PSK, static-static DH, pending ephemeral, stored cookie
+  and the working state's ephemeral and session keys all lie in a mapping
+  whose `VmFlags` include `lo` and `dd`, and moving the engine does not
+  move them. The locations come from
+  `HandshakeEngine::secret_locations`, a test-only accessor.
+- `MemlockTest.BudgetIsWhatTheEngineLocks`: `VmLck` grows by exactly
+  `keypair_slab` when the table is created and by exactly `total()` once
+  the engine is created too (300 peers).
+- `MemlockTest.TooLowLimitNamesTheWholeStartupBudget`: in a child that
+  has dropped root, the limit leaves room for the keypair slab only. The
+  table is created, the engine fails at `mlock`, and the message names the
+  peer count, the total, both parts, and `CAP_IPC_LOCK`.
+- `LockedArrayTest.*`: in-place construction, `pop_back`, destruction
+  last first, and a move that keeps element addresses.
+
+Negative control: with the `mlock` system call removed, all three
+`MemlockTest` cases fail.
 
 ## Tests added for §10.2 and §10.3
 

@@ -30,6 +30,10 @@ struct LockedMemoryError {
     // locked; raise the limit or grant CAP_IPC_LOCK". Writes at most
     // out.size() - 1 characters plus a NUL; returns the length written.
     [[nodiscard]] usize describe(std::span<char> out) const noexcept;
+
+    // The same without the advice at the end, for a caller that gives its
+    // own (session::MemlockError names the engine's whole startup budget).
+    [[nodiscard]] usize describe_cause(std::span<char> out) const noexcept;
 };
 
 class LockedRegion {
@@ -37,6 +41,9 @@ public:
     // `bytes` is rounded up to whole pages and must be > 0.
     [[nodiscard]] static std::expected<LockedRegion, LockedMemoryError>
     create(usize bytes) noexcept;
+
+    // The size create(bytes) maps and locks: `bytes` rounded up to pages.
+    [[nodiscard]] static usize rounded_size(usize bytes) noexcept;
 
     LockedRegion() = default;
     ~LockedRegion();

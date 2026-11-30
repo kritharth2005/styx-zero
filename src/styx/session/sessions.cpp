@@ -11,6 +11,7 @@
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/index_table.hpp"
 #include "styx/session/keypair.hpp"
+#include "styx/session/memlock.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 #include "styx/session/rcu.hpp"
@@ -58,7 +59,13 @@ struct Unpacked {
 
 } // namespace
 
-std::expected<std::unique_ptr<SessionTable>, crypto::LockedMemoryError>
+usize SessionTable::locked_bytes(usize keypair_slots) noexcept
+{
+    return crypto::LockedRegion::rounded_size(
+        crypto::ObjectSlab<Keypair>::region_bytes(keypair_slots));
+}
+
+std::expected<std::unique_ptr<SessionTable>, MemlockError>
 SessionTable::create(SessionConfig config, IndexTable& indices)
 {
     STYX_ASSERT(config.max_peers > 0);
@@ -67,7 +74,8 @@ SessionTable::create(SessionConfig config, IndexTable& indices)
     STYX_ASSERT(slots < empty); // a slot number must fit in 21 bits, below `empty`
     auto slab = crypto::ObjectSlab<Keypair>::create(slots);
     if (!slab) {
-        return std::unexpected(slab.error());
+        return std::unexpected(
+            MemlockError{.cause = slab.error(), .budget = memlock_budget(config.max_peers, slots)});
     }
     // The constructor is private (keypairs point back at their table, so it
     // never moves); make_unique cannot reach it.

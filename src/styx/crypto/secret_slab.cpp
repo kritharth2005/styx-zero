@@ -34,7 +34,7 @@ std::expected<SecretSlab, LockedMemoryError> SecretSlab::create(usize object_siz
     STYX_ASSERT(slots > 0);
     STYX_ASSERT(slots < link_mask); // links are slot + 1 in 32 bits
     usize const slot_size = (object_size + line - 1) / line * line;
-    auto region = LockedRegion::create(slot_size * slots);
+    auto region = LockedRegion::create(region_bytes(object_size, slots));
     if (!region) {
         return std::unexpected(region.error());
     }

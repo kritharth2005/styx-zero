@@ -30,6 +30,7 @@ styx_add_test_executable(styx_crypto_test
     crypto/ct_test.cpp
     crypto/dispatch_test.cpp
     crypto/kdf_test.cpp
+    crypto/locked_array_test.cpp
     crypto/locked_memory_test.cpp
     crypto/secret_slab_test.cpp
     crypto/secret_test.cpp
@@ -46,6 +47,7 @@ styx_add_test_executable(styx_session_test
     session/cookie_test.cpp
     session/handshake_vectors_test.cpp
     session/index_table_test.cpp
+    session/memlock_test.cpp
     session/pipeline_test.cpp
     session/rate_limiter_test.cpp
     session/reconnect_test.cpp

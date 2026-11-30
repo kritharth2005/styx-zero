@@ -82,10 +82,12 @@ struct Rig {
     PeerId rsp_peer{}; // the initiator, at the responder
 
     explicit Rig(Common const& c)
-        : ini(StaticIdentity::from_private(hex_array<32>(c.ini_priv)), HandshakeConfig{}, ini_rng,
-              ini_idx.table, *ini_idx.sessions)
-        , rsp(StaticIdentity::from_private(hex_array<32>(c.rsp_priv)), HandshakeConfig{}, rsp_rng,
-              rsp_idx.table, *rsp_idx.sessions)
+        : ini(HandshakeEngine::create(StaticIdentity::from_private(hex_array<32>(c.ini_priv)),
+                                      HandshakeConfig{}, ini_rng, ini_idx.table, *ini_idx.sessions)
+                  .value())
+        , rsp(HandshakeEngine::create(StaticIdentity::from_private(hex_array<32>(c.rsp_priv)),
+                                      HandshakeConfig{}, rsp_rng, rsp_idx.table, *rsp_idx.sessions)
+                  .value())
     {
         EXPECT_EQ(v(ini.public_key()), hex(c.ini_pub));
         EXPECT_EQ(v(rsp.public_key()), hex(c.rsp_pub));

@@ -13,13 +13,23 @@
 //
 // The handshake thread must be registered with RCU (rcu.hpp): installing
 // retires displaced keypairs through call_rcu.
+//
+// Secrets (§4.3, decision 0015 "Engine secrets in locked memory"): the static
+// private key, the cookie secret, every peer's PSK, precomputed static-static
+// DH, pending initiation (its ephemeral, chaining key and hash) and stored
+// cookie, and the working state of the handshake being computed, all live
+// in memory that is mlocked and excluded from core dumps, sized once by
+// create() from the session table's peer count.
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
+#include "styx/crypto/locked_array.hpp"
+#include "styx/crypto/secret.hpp"
 #include "styx/crypto/x25519.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/index_table.hpp"
+#include "styx/session/memlock.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
@@ -77,15 +87,29 @@ struct HandshakeConfig {
 
 class HandshakeEngine {
 public:
+    // Locks the engine's secrets for sessions.max_peers() peers. Fails, never
+    // falling back to unlocked memory, when they cannot be locked;
+    // MemlockError::describe says why and names the whole startup budget.
     // `rng`, `indices` and `sessions` are not owned and must outlive the
-    // engine. PeerIds are positions, so `sessions` must have room for every
-    // peer added.
-    HandshakeEngine(StaticIdentity identity, HandshakeConfig config, RandomSource& rng,
-                    IndexTable& indices, SessionTable& sessions);
+    // engine. PeerIds are positions in `sessions`.
+    [[nodiscard]] static std::expected<HandshakeEngine, MemlockError>
+    create(StaticIdentity identity, HandshakeConfig config, RandomSource& rng, IndexTable& indices,
+           SessionTable& sessions);
+
+    // The bytes create() locks for `max_peers` peers (page-rounded).
+    [[nodiscard]] static usize locked_bytes(usize max_peers) noexcept;
+
+    ~HandshakeEngine() = default;
+    HandshakeEngine(HandshakeEngine const&) = delete;
+    HandshakeEngine& operator=(HandshakeEngine const&) = delete;
+    // Moving keeps every secret where it is: only the mappings change hands.
+    HandshakeEngine(HandshakeEngine&&) noexcept = default;
+    HandshakeEngine& operator=(HandshakeEngine&&) noexcept = default;
 
     [[nodiscard]] crypto::X25519PublicKey const& public_key() const noexcept;
 
     // Adds a peer. Fails if its key gives an all-zero DH (a low-order key).
+    // At most sessions.max_peers() peers (asserted: the caller's contract).
     [[nodiscard]] std::expected<PeerId, HandshakeError>
     add_peer(crypto::X25519PublicKey const& remote_static, std::span<u8 const, 32> psk);
 
@@ -109,42 +133,87 @@ public:
     [[nodiscard]] TimestampSource& timestamps(PeerId peer) noexcept;
 
     // Diagnostics, for tests and observability.
-    [[nodiscard]] u64 dh_operations() const noexcept { return scratch_.dh_operations; }
-    [[nodiscard]] bool scratch_wiped() const noexcept { return scratch_.secrets_zero(); }
+    [[nodiscard]] u64 dh_operations() const noexcept { return secrets().scratch.dh_operations; }
+    [[nodiscard]] bool scratch_wiped() const noexcept;
+
+    // Where each secret lives, for the test that checks it is in locked
+    // memory. Not for any other use.
+    struct SecretLocations {
+        std::span<u8 const> static_private;
+        std::span<u8 const> cookie_secret;
+        std::span<u8 const> psk;
+        std::span<u8 const> static_static;
+        std::span<u8 const> pending_ephemeral;
+        std::span<u8 const> stored_cookie;
+        std::span<u8 const> responder_ephemeral; // the working state's
+        std::span<u8 const> session_keys;        // the working state's send key
+    };
+    [[nodiscard]] SecretLocations secret_locations(PeerId peer) const noexcept;
 
 private:
+    // Engine-wide secrets, and the working state of the one handshake the
+    // handshake thread computes at a time (wiped on every return from a
+    // pipeline call). One of them, in locked memory.
+    struct Secrets {
+        StaticIdentity identity;
+        CookieChecker checker;         // holds the cookie secret R (§2.4)
+        Scratch scratch;               // Noise temporaries and the responder's E_r
+        ResponderState responder;      // a consumed message 1
+        Session session;               // a completed handshake's keys, until installed
+        crypto::SecretKey32 ephemeral; // the initiator's E_i, until copied into `pending`
+
+        explicit Secrets(StaticIdentity&& id) noexcept
+            : identity(std::move(id))
+            , checker(identity.public_key)
+        {
+        }
+        void wipe_work() noexcept;
+    };
+
+    // One per peer, in locked memory.
+    struct PeerSecrets {
+        PeerKeys keys;           // PSK and the precomputed static-static DH
+        CookieGenerator cookies; // its stored cookie keys mac2 (§2.4)
+        InitiatorState pending;  // our initiation, if active
+
+        explicit PeerSecrets(crypto::X25519PublicKey const& remote) noexcept
+            : cookies(remote)
+        {
+        }
+    };
+
+    // The rest of a peer's handshake state: not secret, in ordinary memory.
     struct Peer {
-        PeerKeys keys;
-        CookieGenerator cookies;
-        TimestampSource timestamps;
-        InitiatorState pending;      // our initiation, if active
-        Tai64n greatest_timestamp{}; // §3 step 8
+        PeerSecrets* secrets = nullptr; // in peer_secrets_, whose elements never move
+        TimestampSource timestamps;     // §2.3
+        Tai64n greatest_timestamp{};    // §3 step 8
         bool has_timestamp = false;
         MonoTime last_initiation{}; // §3 step 9
         bool has_last_initiation = false;
         u32 last_response_index = 0; // to match a cookie reply to our response
         bool has_last_response = false;
-
-        explicit Peer(crypto::X25519PublicKey const& remote)
-            : cookies(remote)
-        {
-        }
     };
 
     struct KeyHash {
         [[nodiscard]] usize operator()(crypto::X25519PublicKey const& k) const noexcept;
     };
 
+    HandshakeEngine(crypto::LockedArray<Secrets> secrets,
+                    crypto::LockedArray<PeerSecrets> peer_secrets, HandshakeConfig config,
+                    RandomSource& rng, IndexTable& indices, SessionTable& sessions);
+
+    [[nodiscard]] Secrets& secrets() noexcept { return secrets_[0]; }
+    [[nodiscard]] Secrets const& secrets() const noexcept { return secrets_[0]; }
+
     // The peer whose handshake owns `local_index`, if any.
     [[nodiscard]] Peer* handshake_owner(u32 local_index) noexcept;
 
-    StaticIdentity identity_;
-    RandomSource* rng_;      // not owned; outlives the engine
-    IndexTable* indices_;    // not owned; outlives the engine
-    SessionTable* sessions_; // not owned; outlives the engine
-    CookieChecker checker_;
+    crypto::LockedArray<Secrets> secrets_;          // exactly one element
+    crypto::LockedArray<PeerSecrets> peer_secrets_; // parallel to peers_
+    RandomSource* rng_;                             // not owned; outlives the engine
+    IndexTable* indices_;                           // not owned; outlives the engine
+    SessionTable* sessions_;                        // not owned; outlives the engine
     RateLimiter limiter_;
-    Scratch scratch_;
     std::vector<Peer> peers_; // fixed after configuration; PeerId is the position
     std::unordered_map<crypto::X25519PublicKey, PeerId, KeyHash> by_static_;
 };

@@ -28,6 +28,7 @@
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/index_table.hpp"
 #include "styx/session/keypair.hpp"
+#include "styx/session/memlock.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 
@@ -109,11 +110,14 @@ struct SessionConfig {
 class SessionTable {
 public:
     // §4.3: the slab is sized here, once. Fails (never falls back to
-    // unlocked memory) when it cannot be locked; LockedMemoryError::describe
-    // says why. `indices` must outlive the table and have room for
-    // indices_needed(max_peers).
-    [[nodiscard]] static std::expected<std::unique_ptr<SessionTable>, crypto::LockedMemoryError>
+    // unlocked memory) when it cannot be locked; MemlockError::describe says
+    // why and names the engine's whole startup budget. `indices` must
+    // outlive the table and have room for indices_needed(max_peers).
+    [[nodiscard]] static std::expected<std::unique_ptr<SessionTable>, MemlockError>
     create(SessionConfig config, IndexTable& indices);
+
+    // The bytes create() locks for a slab of `keypair_slots` (page-rounded).
+    [[nodiscard]] static usize locked_bytes(usize keypair_slots) noexcept;
 
     // Index-table entries per peer: previous, current and next keypairs, a
     // pending initiation, and a new response before the next it replaces is
@@ -193,6 +197,7 @@ public:
     [[nodiscard]] Slots slots(PeerId peer) const noexcept;
     [[nodiscard]] usize keypairs_in_use() const noexcept { return slab_.in_use(); }
     [[nodiscard]] usize keypair_capacity() const noexcept { return slab_.capacity(); }
+    [[nodiscard]] usize max_peers() const noexcept { return peers_.size(); }
 
 private:
     static constexpr usize crypto_tag_size = 16;

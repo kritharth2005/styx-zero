@@ -60,6 +60,9 @@ public:
     void create_reply(std::span<u8, proto::cookie_reply_size> out, std::span<u8 const> msg,
                       SourceAddress const& src, MonoTime now, RandomSource& rng) noexcept;
 
+    // Where R lives, for the test that checks it is in locked memory.
+    [[nodiscard]] std::span<u8 const> secret_location() const noexcept { return secret_.bytes(); }
+
 private:
     // §2.4: cookie = MAC(R, IP ‖ port as u16 big-endian), with R rotated
     // every 120 s (drawn when first needed after it expires).
@@ -86,6 +89,10 @@ public:
     // (its mac1 is the AD) and store the cookie. False if it does not
     // authenticate or no message was sent.
     [[nodiscard]] bool consume_reply(proto::CookieReplyView const& reply, MonoTime now) noexcept;
+
+    // Where the stored cookie lives, for the test that checks it is in
+    // locked memory.
+    [[nodiscard]] std::span<u8 const> cookie_location() const noexcept { return cookie_.bytes(); }
 
 private:
     std::array<u8, 32> mac1_key_{};

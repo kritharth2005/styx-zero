@@ -5,6 +5,7 @@ add_library(styx_session STATIC
     cookie.cpp
     handshake.cpp
     index_table.cpp
+    memlock.cpp
     noise.cpp
     random.cpp
     rate_limiter.cpp

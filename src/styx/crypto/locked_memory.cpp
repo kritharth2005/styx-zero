@@ -99,38 +99,56 @@ std::string_view step_name(LockedMemoryError::Step s) noexcept
 
 } // namespace
 
-usize LockedMemoryError::describe(std::span<char> out) const noexcept
+namespace {
+
+// format_to_n writes into the caller's buffer: no allocation, and the format
+// string is checked at compile time, so nothing here can throw.
+usize describe_into(LockedMemoryError const& e, std::span<char> out,
+                    std::string_view advice) noexcept
 {
     if (out.empty()) {
         return 0;
     }
-    // format_to_n writes into the caller's buffer: no allocation, and the
-    // format string is checked at compile time, so nothing here can throw.
-    auto const limit = memlock_limit == std::numeric_limits<u64>::max()
-                           ? std::string_view{"unlimited"}
-                           : std::string_view{};
+    auto const max = static_cast<std::ptrdiff_t>(out.size() - 1);
     auto const r =
-        limit.empty()
-            ? std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size() - 1),
+        e.memlock_limit == std::numeric_limits<u64>::max()
+            ? std::format_to_n(out.data(), max,
+                               "{} of {} bytes failed ({} {}): RLIMIT_MEMLOCK is unlimited, {} "
+                               "already locked{}",
+                               step_name(e.step), e.requested_bytes, errno_name(e.error), e.error,
+                               e.already_locked, advice)
+            : std::format_to_n(out.data(), max,
                                "{} of {} bytes failed ({} {}): RLIMIT_MEMLOCK is {} bytes, {} "
-                               "already locked; raise the limit or grant CAP_IPC_LOCK",
-                               step_name(step), requested_bytes, errno_name(error), error,
-                               memlock_limit, already_locked)
-            : std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size() - 1),
-                               "{} of {} bytes failed ({} {}): RLIMIT_MEMLOCK is {}, {} already "
-                               "locked; raise the limit or grant CAP_IPC_LOCK",
-                               step_name(step), requested_bytes, errno_name(error), error, limit,
-                               already_locked);
+                               "already locked{}",
+                               step_name(e.step), e.requested_bytes, errno_name(e.error), e.error,
+                               e.memlock_limit, e.already_locked, advice);
     auto const n = std::min(static_cast<usize>(r.size), out.size() - 1);
     out[n] = '\0';
     return n;
 }
 
+} // namespace
+
+usize LockedMemoryError::describe(std::span<char> out) const noexcept
+{
+    return describe_into(*this, out, "; raise the limit or grant CAP_IPC_LOCK");
+}
+
+usize LockedMemoryError::describe_cause(std::span<char> out) const noexcept
+{
+    return describe_into(*this, out, "");
+}
+
+usize LockedRegion::rounded_size(usize bytes) noexcept
+{
+    auto const page = static_cast<usize>(sysconf(_SC_PAGESIZE));
+    return (bytes + page - 1) / page * page;
+}
+
 std::expected<LockedRegion, LockedMemoryError> LockedRegion::create(usize bytes) noexcept
 {
     STYX_ASSERT(bytes > 0);
-    auto const page = static_cast<usize>(sysconf(_SC_PAGESIZE));
-    usize const size = (bytes + page - 1) / page * page;
+    usize const size = rounded_size(bytes);
 
     auto fail = [size](LockedMemoryError::Step step, int err) {
         return std::unexpected(LockedMemoryError{.step = step,

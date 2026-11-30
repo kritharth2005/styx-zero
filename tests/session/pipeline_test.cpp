@@ -48,10 +48,14 @@ struct Pair {
     test::QueueRandom rsp_rng{{std::vector<u8>(16, 7)}}; // the rate limiter's key
     test::TestTables ini_idx;
     test::TestTables rsp_idx;
-    HandshakeEngine ini{StaticIdentity::from_private(key_of(1)), HandshakeConfig{}, ini_rng,
-                        ini_idx.table, *ini_idx.sessions};
-    HandshakeEngine rsp{StaticIdentity::from_private(key_of(2)), HandshakeConfig{}, rsp_rng,
-                        rsp_idx.table, *rsp_idx.sessions};
+    HandshakeEngine ini =
+        HandshakeEngine::create(StaticIdentity::from_private(key_of(1)), HandshakeConfig{}, ini_rng,
+                                ini_idx.table, *ini_idx.sessions)
+            .value();
+    HandshakeEngine rsp =
+        HandshakeEngine::create(StaticIdentity::from_private(key_of(2)), HandshakeConfig{}, rsp_rng,
+                                rsp_idx.table, *rsp_idx.sessions)
+            .value();
     PeerId to_rsp = ini.add_peer(rsp.public_key(), no_psk).value();
     PeerId to_ini = rsp.add_peer(ini.public_key(), no_psk).value();
     WallTime wall{.unix_seconds = 1'800'000'000, .nanoseconds = 0};
@@ -293,8 +297,9 @@ TEST(PipelineTest, UnknownStaticKeyIsDropped)
     Pair p;
     SystemRandom rng;
     test::TestTables idx;
-    HandshakeEngine stranger(StaticIdentity::from_private(key_of(3)), {}, rng, idx.table,
-                             *idx.sessions);
+    HandshakeEngine stranger = HandshakeEngine::create(StaticIdentity::from_private(key_of(3)), {},
+                                                       rng, idx.table, *idx.sessions)
+                                   .value();
     auto const peer = stranger.add_peer(p.rsp.public_key(), no_psk).value();
     auto const m = stranger.create_initiation(peer, t0, p.wall).value();
     auto const out = p.rsp.on_initiation(m, src, false, t0);
@@ -360,8 +365,9 @@ TEST(PipelineTest, UnknownIndexResponseCostsTheSameAt10kPeers)
         HandshakeEngine engine;
         PeerId to_rsp{};
         Initiator(SystemRandom& r, usize peers, crypto::X25519PublicKey const& rsp)
-            : engine(StaticIdentity::from_private(key_of(1)), HandshakeConfig{}, r, idx.table,
-                     *idx.sessions)
+            : engine(HandshakeEngine::create(StaticIdentity::from_private(key_of(1)),
+                                             HandshakeConfig{}, r, idx.table, *idx.sessions)
+                         .value())
         {
             for (usize i = 0; i + 1 < peers; ++i) {
                 // Bytes 1..4: X25519 clamping changes bits of bytes 0 and 31,
@@ -426,8 +432,10 @@ TEST(PipelineTest, UnknownIndexResponseCostsTheSameAt10kPeers)
     // And the genuine response still finds the pending handshake among 10k.
     test::QueueRandom rsp_rng{{std::vector<u8>(16, 7), std::vector<u8>(32, 9)}};
     test::TestTables rsp_idx;
-    HandshakeEngine rsp(StaticIdentity::from_private(key_of(2)), HandshakeConfig{}, rsp_rng,
-                        rsp_idx.table, *rsp_idx.sessions);
+    HandshakeEngine rsp =
+        HandshakeEngine::create(StaticIdentity::from_private(key_of(2)), HandshakeConfig{}, rsp_rng,
+                                rsp_idx.table, *rsp_idx.sessions)
+            .value();
     (void)rsp.add_peer(lots.engine.public_key(), no_psk).value();
     auto const msg1 =
         lots.engine

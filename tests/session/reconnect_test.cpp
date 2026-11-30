@@ -160,8 +160,10 @@ TEST(ReconnectTest, MassReconnectInsideOneGracePeriodNeverRunsOutOfKeypairs)
     test::TestTables local_tables(peers, 0); // 0: the default slab for `peers`
     SessionTable& sessions = *local_tables.sessions;
     ASSERT_EQ(sessions.keypair_capacity(), SessionTable::keypair_slots_for(peers));
-    HandshakeEngine engine(StaticIdentity::from_private(private_key(peers + 1)), HandshakeConfig{},
-                           rng, local_tables.table, sessions);
+    HandshakeEngine engine =
+        HandshakeEngine::create(StaticIdentity::from_private(private_key(peers + 1)),
+                                HandshakeConfig{}, rng, local_tables.table, sessions)
+            .value();
 
     std::vector<std::unique_ptr<Remote>> remotes;
     std::vector<PeerId> ids;

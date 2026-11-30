@@ -38,6 +38,13 @@ public:
     [[nodiscard]] static std::expected<SecretSlab, LockedMemoryError> create(usize object_size,
                                                                              usize slots) noexcept;
 
+    // Bytes asked of LockedRegion by create(object_size, slots), before
+    // rounding to pages (LockedRegion::rounded_size).
+    [[nodiscard]] static constexpr usize region_bytes(usize object_size, usize slots) noexcept
+    {
+        return (object_size + line - 1) / line * line * slots;
+    }
+
     [[nodiscard]] std::optional<u32> acquire() noexcept;
     void release(u32 slot) noexcept;
 
@@ -90,6 +97,11 @@ class ObjectSlab {
     static_assert(alignof(T) <= SecretSlab::line);
 
 public:
+    [[nodiscard]] static constexpr usize region_bytes(usize count) noexcept
+    {
+        return SecretSlab::region_bytes(sizeof(T), count);
+    }
+
     [[nodiscard]] static std::expected<ObjectSlab, LockedMemoryError> create(usize count) noexcept
     {
         auto s = SecretSlab::create(sizeof(T), count);

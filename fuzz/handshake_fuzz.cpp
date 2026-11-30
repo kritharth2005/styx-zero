@@ -136,8 +136,9 @@ struct Side {
 
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at every call site below
     Side(std::string_view own_private, std::string_view peer_public)
-        : engine(StaticIdentity::from_private(hex_array<32>(own_private)), HandshakeConfig{}, rng,
-                 idx.table, *idx.sessions)
+        : engine(HandshakeEngine::create(StaticIdentity::from_private(hex_array<32>(own_private)),
+                                         HandshakeConfig{}, rng, idx.table, *idx.sessions)
+                     .value())
         , peer(engine.add_peer(hex_array<32>(peer_public), no_psk).value())
     {
     }
