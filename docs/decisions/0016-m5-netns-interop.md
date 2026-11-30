@@ -205,6 +205,51 @@ made message 2 and its data packets with its own code, and the reference
 agrees with every byte. A second oracle for the KDF chain, the transport
 keys, the data framing and the padding rule.
 
+## The ephemeral-injection flag stays out of production (owner decision 2026-12-01)
+
+`--test-ephemeral` fixes a handshake ephemeral, which is only acceptable in a
+test. The owner asked that it cannot exist in a production build, with a
+check.
+
+**Where it can exist.** Only in `styx_netns_peer` (`tests/netns/peer.cpp`),
+a test executable, and only when compiled with `STYX_NETNS_TEST_HOOKS`.
+That definition is set for that one target, and only with
+`-DSTYX_NETNS_TESTS=ON` (the `netns` presets, which inherit `debug`).
+Configure fails if `STYX_NETNS_TESTS` is combined with a `Release`,
+`RelWithDebInfo` or `MinSizeRel` build type. Without the definition, the
+option, its parsing, the injecting `RandomSource` and its includes are not
+compiled: the peer uses `SystemRandom` directly. While moving it, the
+injected key's wipe changed from `memset` to `crypto::zeroize` (invariant
+6).
+
+**Checks** (ordinary tests, no root, run by every preset including
+`release`):
+- `NetnsPeer.TestHooksAbsentWithoutNetnsTests` (registered in every build
+  without `STYX_NETNS_TESTS`): runs the built peer with `--test-ephemeral`
+  and requires exit 2 with "unknown option --test-ephemeral". It also
+  requires that none of `test-ephemeral`, `fix_next_ephemeral` or
+  `TestRandom` appears in the binary's bytes.
+- `NetnsPeer.TestHooksOnlyInTests` (every build): no file under `src/` or
+  `cmake/`, and neither top-level CMake file, may name
+  `STYX_NETNS_TEST_HOOKS`, `test-ephemeral`, `test_ephemeral` or
+  `fix_next_ephemeral`. That covers the production binaries that do not
+  exist yet. **There is no `styx` or `styx-engine` binary in the repository
+  yet** (features 2 and 9), so "the release `styx` binary rejects the flag"
+  cannot be tested directly. This guard keeps the hook out of the code
+  those binaries will be built from, and the release build of the one
+  binary that had it proves the flag is gone.
+
+**Negative controls** (2026-12-01): a Release build of the peer with
+`-DSTYX_NETNS_TEST_HOOKS=1` forced through `CMAKE_CXX_FLAGS` fails the
+first check (the peer accepts the flag, then wants its other arguments); a
+file in `src/` naming the hook fails the second; `-DSTYX_NETNS_TESTS=ON
+-DCMAKE_BUILD_TYPE=Release` fails at configure.
+
+**What remains a seam.** `session::RandomSource` itself is an interface
+(the handshake engine takes one), so a caller can always pass a source of
+its choosing. That is the library's API, not a flag. A later feature
+should make the engine binary construct `SystemRandom` and nothing else.
+
 ## Problems found while building it
 
 All were in the harness or the test script; none was in the library.

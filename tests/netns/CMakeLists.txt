@@ -11,6 +11,24 @@ foreach(tool peer stream flood capture)
 endforeach()
 target_link_libraries(styx_netns_flood PRIVATE Threads::Threads)
 
+# Test hooks (decision 0016, "The ephemeral-injection flag"): the peer's
+# --test-ephemeral flag, which fixes the first handshake ephemeral for the
+# §10.1 transcript check, exists only when STYX_NETNS_TESTS is on, and only in
+# this one test executable. Release build types refuse the option.
+if(STYX_NETNS_TESTS)
+    if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+        message(FATAL_ERROR "STYX_NETNS_TESTS compiles test hooks into styx_netns_peer; "
+            "it is not allowed in a ${CMAKE_BUILD_TYPE} build (use the `netns` preset).")
+    endif()
+    target_compile_definitions(styx_netns_peer PRIVATE STYX_NETNS_TEST_HOOKS=1)
+else()
+    # Every build without the hooks (release included) proves the flag is
+    # absent: the peer must reject it, and its bytes must not contain it.
+    add_test(NAME NetnsPeer.TestHooksAbsentWithoutNetnsTests
+        COMMAND ${CMAKE_COMMAND} -D PEER=$<TARGET_FILE:styx_netns_peer>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_hooks.cmake)
+endif()
+
 if(NOT STYX_NETNS_TESTS)
     return()
 endif()

@@ -101,6 +101,13 @@ add_test(NAME Proto.GeneratedValidatorsMatchWire3d
     COMMAND ${CMAKE_COMMAND} -D SRC=${PROJECT_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/proto/check_manifest.cmake)
 
+# Decision 0016: no production code may reference the netns test hooks
+# (the ephemeral-injection flag), so no later binary (styx, styx-engine) can
+# pick them up.
+add_test(NAME NetnsPeer.TestHooksOnlyInTests
+    COMMAND ${CMAKE_COMMAND} -D SRC=${PROJECT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/netns/check_hooks_confined.cmake)
+
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).
 add_subdirectory(netns)
