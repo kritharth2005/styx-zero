@@ -4,7 +4,8 @@
 #
 # Usage: tools/ci/jobs.sh [job...]
 #   jobs: gcc-13/<preset> clang-19/<preset> (preset: debug release asan tsan),
-#         i386 fuzz clang-tidy format xcheck. Default: all of them.
+#         i386 fuzz clang-tidy format xcheck netns. Default: all but netns
+#         (which needs root: run-local.sh starts a privileged container for it).
 set -uo pipefail
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -45,6 +46,17 @@ run_job() {
         ;;
     format) CLANG_FORMAT=clang-format-19 tools/lint/check-format.sh ;;
     xcheck) tools/xcheck/run.sh ;;
+    netns)
+        # Root, privileged container (tools/ci/run-local.sh netns). Not in
+        # the default list: CI runs it as its own privileged job (M5).
+        rm -rf build/netns
+        cmake --preset netns &&
+            cmake --build --preset netns &&
+            ctest --preset netns
+        local rc=$?
+        cp -r build/netns/tests/netns/logs "$logs/netns-logs" 2>/dev/null || true
+        return $rc
+        ;;
     *) echo "unknown job: $1" >&2; return 2 ;;
     esac
 }

@@ -59,6 +59,12 @@
       "displayName": "Debug, 32-bit x86 (CI integer-width check)",
       "inherits": "debug",
       "toolchainFile": "${sourceDir}/cmake/toolchains/i686-linux-gnu.cmake"
+    },
+    {
+      "name": "netns",
+      "displayName": "Debug with the netns interop tests (run as root)",
+      "inherits": "debug",
+      "cacheVariables": { "STYX_NETNS_TESTS": "ON" }
     }
   ],
   "buildPresets": [
@@ -67,14 +73,16 @@
     { "name": "asan", "configurePreset": "asan" },
     { "name": "tsan", "configurePreset": "tsan" },
     { "name": "fuzz", "configurePreset": "fuzz" },
-    { "name": "i386", "configurePreset": "i386" }
+    { "name": "i386", "configurePreset": "i386" },
+    { "name": "netns", "configurePreset": "netns" }
   ],
   "testPresets": [
     {
       "name": "base",
       "hidden": true,
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+      "execution": { "noTestsAction": "error", "stopOnFailure": false },
+      "filter": { "exclude": { "label": "netns" } }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },
@@ -102,6 +110,14 @@
         "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1:suppressions=${sourceDir}/tests/sanitizers/ubsan-liburcu.supp"
       }
     },
-    { "name": "i386", "inherits": "base", "configurePreset": "i386" }
+    { "name": "i386", "inherits": "base", "configurePreset": "i386" },
+    {
+      "name": "netns",
+      "displayName": "Interop in network namespaces (root)",
+      "configurePreset": "netns",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false, "jobs": 8 },
+      "filter": { "include": { "label": "netns" } }
+    }
   ]
 }

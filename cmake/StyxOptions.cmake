@@ -1,4 +1,5 @@
 option(STYX_BUILD_TESTS "Build the GoogleTest suites" ON)
+option(STYX_NETNS_TESTS "Build and register the netns interop tests (need root, Go, wg, ip, tc)" OFF)
 option(STYX_FUZZ "Build libFuzzer targets (Clang only; implies ASan + UBSan)" OFF)
 
 set(STYX_SANITIZE "" CACHE STRING

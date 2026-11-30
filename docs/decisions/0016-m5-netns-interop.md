@@ -1,0 +1,194 @@
+# 0016: M5 interop in network namespaces
+
+**Status:** in progress (M5). All 16 scenarios pass locally in a privileged
+container (two full runs); done when they pass in CI's `netns` job.
+**Date:** 2026-11-30
+
+## Context
+
+Feature 1 M5: a test-only harness (`tests/netns/`) that drives the library
+over a plain UDP socket and a TUN device in a network namespace, against the
+Linux kernel WireGuard module and wireguard-go. Done when every scenario in
+§10.4 passes in CI's privileged job. The owner asked on 2026-11-30 for: a
+pinned wireguard-go, both directions, both sides initiating, rekey across the
+120 s boundary, and full-MTU packets. Owner decisions the same day:
+
+- **Local runs** use a privileged `styx-ci` container
+  (`tools/ci/run-local.sh netns`), as the CI job does.
+- **"Zero packet loss across the switch"** (§10.4) is tested with a paced,
+  sequence-numbered stream at 80% of a loss-free rate measured in the same
+  run, not at true saturation (see "Rekey" below).
+
+## The harness
+
+| File | Role |
+|---|---|
+| `tests/netns/peer.cpp` | `styx_netns_peer`: one Styx endpoint. One thread, one `poll()` loop over the TUN device and the UDP socket, driving `HandshakeEngine` and `SessionTable` |
+| `tests/netns/stream.cpp` | `styx_netns_stream`: paced UDP stream with u64 sequence numbers; the receiver reports received, missing, duplicates and the largest gap runs |
+| `tests/netns/flood.cpp` | `styx_netns_flood`: holds a stock responder under load (cookie scenario) |
+| `tests/netns/run.sh` | the scenarios: two namespaces joined by a veth pair, Styx in A, the stock peer in B |
+| `tests/netns/CMakeLists.txt` | 16 ctest cases, label `netns` |
+
+**Timers are a test-only stand-in.** Feature 3 owns the timers. The harness
+has the fewest it needs:
+- retry the handshake after REKEY_TIMEOUT (5 s, no jitter);
+- start a handshake when the library returns `rekey_wanted`, on send or on
+  receive;
+- the initiator's confirmation keepalive when no data is queued (§4.2);
+- the passive keepalive, armed by the first unanswered data packet and
+  sent 10 s later (as WireGuard: keepalives received do not arm it).
+
+Packets read from TUN while no keypair can send are queued (at most 4,096)
+and flushed on `established` or `promoted`. These are the seams of features
+3 and 4; none of it is library code.
+
+**Events, not packet contents.** The harness prints one line per event
+(`established`, `responded`, `promoted`, `cookie-stored`, `rekey-wanted`,
+...) with a monotonic timestamp, and counters on exit. No keys, addresses or
+payloads (CLAUDE.md).
+
+**Builds.** The three tools build with every test build, so the sanitizer,
+32-bit, clang-tidy and format jobs check them. The tests themselves are
+registered only with `-DSTYX_NETNS_TESTS=ON` (configure and test preset
+`netns`). The default test presets exclude the `netns` label, so `ctest
+--preset <x>` still needs no root.
+
+**Lint.** `tests/netns/.clang-tidy` inherits the root config and widens one
+option, for owner review like `bench/.clang-tidy` (decision 0015):
+`misc-include-cleaner.IgnoreHeaders` adds the kernel's `asm/` and
+`asm-generic/` UAPI headers, where `SOL_SOCKET` and `SO_RCVBUF*` are
+defined; user code reaches them through `<sys/socket.h>`. Two other
+include-cleaner findings (`struct iovec`, `CLOCK_REALTIME`), where tidy
+names a glibc or kernel internal header, are `NOLINT`ed at the line. Output
+uses `std::format` and `fputs`, not `std::print`: GCC 13, the CI floor,
+has no `<print>`.
+
+## Pins and versions
+
+- **wireguard-go:** built from the module pinned in `tools/xcheck/go.mod`
+  (`golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee`), the
+  same commit the vector cross-check uses (decision 0007), verified against
+  `go.sum`. Its `--version` prints `0.0.20250522`, the version string in
+  that commit's `version.go`.
+- **wireguard-tools:** Ubuntu 24.04's `1.0.20210914-1ubuntu4` (`wg`
+  configures both stock peers). Dependency cost removed: a netlink and UAPI
+  client for both implementations.
+- **Kernel WireGuard:** whatever the host kernel ships; it cannot be pinned.
+  Each test logs `uname -r`. Local runs: 7.2.14-arch1-1.
+- **iproute2** (`ip`, `tc` netem) 6.1.0 and iputils `ping`, from Ubuntu
+  24.04.
+
+## Scenarios
+
+Each runs against both implementations (`kernel`, `wggo`), so 16 cases.
+
+| §10.4 / owner item | Case | What it checks |
+|---|---|---|
+| handshake, data both ways, keepalive; full-MTU (owner) | `basic.styx`, `basic.stock` | handshake with a PSK; pings both ways; 1420-byte inner packets both ways with DF set, and 1421 refused; the initiator's confirmation keepalive; keepalives received (stock `persistent-keepalive 1`, enabled after the handshake); Styx's passive keepalive after 10 s |
+| simultaneous initiation | `simultaneous.both` | netem adds 300 ms each way so both initiations are in flight; Styx receives one while its own is pending, then both `responded` and `established`; data both ways |
+| responder under load, cookie path end to end | `cookie.styx` | stock responder under load (flood); Styx stores the cookie reply and completes with mac2 |
+| | `cookie.stock` | Styx responder forced under load; the stock initiator takes Styx's cookie reply and completes with mac2 |
+| wall clock stepped back one hour | `clock-back.styx` | after a handshake, Styx's wall clock steps back 3,600 s; its next initiation reports `wall_clock_behind=1` and the stock responder accepts it |
+| rekey during transfer, zero loss; across 120 s (owner) | `rekey.styx`, `rekey.stock` | paced stream both ways from before 120 s to 150 s of keypair age; at least one new handshake inside the stream; every sequence number arrives exactly once in both directions; full-MTU payloads (1392 bytes of UDP) |
+
+"Styx as initiator in one run and responder in the other" (§10.4) is the
+`.styx` / `.stock` pair. `simultaneous` covers both at once.
+
+### Rekey
+
+Who rekeys is the keypair's initiator, at REKEY_AFTER_TIME on send:
+Styx in `rekey.styx`, the stock peer in `rekey.stock`. The run uses
+real time, because the stock peer's clock cannot be stepped.
+
+**Calibration, then 80%** (owner decision). The first 20 to 40 s of the
+keypair's life measure the highest rate, from 1k to 80k pps, at which a 3 s
+stream both ways loses nothing. The main stream then runs at 80% of it
+until the first keypair is 150 s old. A blocking, single-threaded harness
+drops packets in socket and TUN queues at true saturation, rekey or not. At
+80% of a measured loss-free rate, any loss points at the switch.
+
+**One stream at a time.** The four rekey cases hold a CMake
+`RESOURCE_LOCK`. In a run with all four concurrent, each calibrated against
+the other three, and both wireguard-go cases lost about 2% of 1.79 M
+packets per direction. Run alone, both are clean. That loss was CPU
+contention, not the rekey. Serializing costs wall time: about 4 × 155 s
+for the rekey cases. The other cases are short and run alongside them.
+
+Results (local, 2026-11-30, i7-12700H, privileged Docker container; the
+full suite twice, 16 of 16 both times, 617 s each):
+
+| Case | Rekey at (after the first handshake) | Packets per direction | Lost / duplicated |
+|---|---|---|---|
+| `kernel.rekey.styx` | `rekey-wanted` 120.000 s, new keypair established 3.0 ms later | ≈1.98 M at 16k pps | 0 / 0 |
+| `kernel.rekey.stock` | the kernel's initiation 120.001 s, promoted 0.3 ms after the response | ≈1.98 M at 16k pps | 0 / 0 |
+| `wggo.rekey.styx` | `rekey-wanted` 119.999 s, established 3.5 ms later | ≈1.98 M at 16k pps | 0 / 0 |
+| `wggo.rekey.stock` | wireguard-go's initiation 120.003 s, promoted 0.7 ms after the response | ≈1.98 M at 16k pps | 0 / 0 |
+
+Packets are 1,392 bytes of UDP, a full 1420-byte inner packet. Calibration
+settled at 20k pps (40k lost packets), so the stream ran at 16k pps, about
+2 × 22 MB/s of payload. With the rekey cases run concurrently instead,
+loss came from contention (above). `run.sh` now keeps its own log lines,
+calibration included, with the Styx log.
+
+### Cookie path against a stock responder
+
+A stock responder goes under load from its own handshake queue length:
+Linux at 512 queued (of 4,096), wireguard-go at 128 (of 1,024). Neither
+can be forced from outside. `styx_netns_flood` sends initiations with a
+valid mac1 and a random body from a second address, so they are queued and
+each costs a DH. A fixed rate does not work: too slow and the responder
+never goes under load; too fast and its queue fills, and it drops every
+initiation, Styx's included. That was the first wireguard-go failure:
+cookie stored after 5 s, then established only after 25 s. The flood
+therefore adapts every 100 ms from the cookie replies it gets back: none
+means not yet under load, so the rate goes up ×1.5; fewer than 90% of
+those sent means the queue overflows, so it goes down ×0.8. It needs
+neither the thresholds nor the target's speed, which differ between this
+20-thread host and a 4-vCPU CI runner. The scenario starts Styx only once
+replies arrive.
+
+Test-only shortcut: on `cookie-stored`, the harness retries at once
+instead of waiting for REKEY_TIMEOUT. The responder is still under load
+then, so the retry exercises mac2 validation. Measured: `established` 1.1
+ms (kernel) and 1.7 ms (wireguard-go) after `cookie-stored`, with the flood
+at about 180k and 100k pps respectively.
+
+## Problems found while building it
+
+All were in the harness or the test script; none was in the library.
+
+- **Signals did not reach the peer.** A shell function run with `&` is a
+  subshell, so `$!` named the subshell. Fixed by backgrounding
+  `ip netns exec` itself, which execs the program.
+- **First stock initiation lost.** `persistent-keepalive` set at
+  configuration time makes the stock peer start a handshake before Styx is
+  listening. The retry came 5 s later, outside ping's wait. It is now
+  enabled after the handshake.
+- **The passive keepalive timer** was first measured from the last
+  authenticated packet, which the stock peer's 1 s keepalives kept moving.
+- **IPv6 link-local and MLD packets** on the TUN device turned the
+  confirmation keepalive into a data packet (allowed by §4.2, but it hid
+  what the test checks). IPv6 is disabled inside both namespaces.
+
+## Running it
+
+- Locally: `tools/ci/run-local.sh netns` (a privileged `styx-ci` container
+  as root; builds the `netns` preset and runs `ctest --preset netns`). The
+  container's first `ip link add ... type wireguard` and `tc qdisc ... netem`
+  autoloaded `wireguard` and `sch_netem` into the host kernel.
+- CI: the `netns` job in `.github/workflows/ci.yml` (`sudo modprobe`, then
+  `sudo ctest --preset netns`).
+
+**Check (pending the first CI run):** that the ubuntu-24.04 runner's kernel
+has `wireguard` and `sch_netem`. The job installs
+`linux-modules-extra-$(uname -r)` if `sch_netem` is missing. Record the
+runner's kernel version here once it has run.
+
+## Not done here
+
+- §10.1's one-off cross-check of a transcript captured from a real
+  WireGuard handshake: M5 provides the harness for it, but §10.4 (M5's
+  done-when) does not include it.
+- Logs as a CI artifact. The actions in this repository are pinned by
+  commit, and no pin for `actions/upload-artifact` has been checked yet. On
+  failure, the logs go into ctest's output instead.

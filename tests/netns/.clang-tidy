@@ -1,0 +1,11 @@
+# The netns interop tools (feature 1 M5, decision 0016) inherit the
+# repository's config, with one option widened:
+#
+#   misc-include-cleaner.IgnoreHeaders adds the kernel's asm/ and asm-generic/
+#       UAPI headers. SOL_SOCKET and SO_RCVBUF* are defined there and reach
+#       user code through <sys/socket.h>; those headers are not meant to be
+#       included directly. The same reason as liburcu's internal headers in
+#       the root config.
+InheritParentConfig: true
+CheckOptions:
+  misc-include-cleaner.IgnoreHeaders: 'urcu/.*;asm/.*;asm-generic/.*'

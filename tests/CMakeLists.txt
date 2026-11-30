@@ -100,3 +100,7 @@ target_include_directories(styx_proto_test SYSTEM PRIVATE
 add_test(NAME Proto.GeneratedValidatorsMatchWire3d
     COMMAND ${CMAKE_COMMAND} -D SRC=${PROJECT_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/proto/check_manifest.cmake)
+
+# Feature 1 M5: netns interop tools; the tests themselves only with
+# STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).
+add_subdirectory(netns)

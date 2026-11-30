@@ -13,10 +13,23 @@ root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 docker build -q -t styx-ci:24.04 "$root/tools/ci" >/dev/null
 mkdir -p "$root/build/ci-logs"
 
+# The netns job (feature 1 M5) needs root in a privileged container: network
+# namespaces, TUN and WireGuard devices. Every other job runs as the caller.
+run_as=(--user "$(id -u):$(id -g)")
+for job in "$@"; do
+    if [[ $job == netns ]]; then
+        if (($# > 1)); then
+            echo "run the netns job on its own: tools/ci/run-local.sh netns" >&2
+            exit 2
+        fi
+        run_as=(--privileged)
+    fi
+done
+
 docker run --rm \
     -v "$root:/repo:ro" -v "$root/build/ci-logs:/logs" \
     -e LOGS=/logs -e TSAN_LAUNCH="${TSAN_LAUNCH:-}" \
-    --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    "${run_as[@]}" -e HOME=/tmp \
     styx-ci:24.04 bash -c '
         git config --global --add safe.directory "*"
         mkdir -p /tmp/src &&

@@ -1,0 +1,61 @@
+# Feature 1 M5: interop against Linux kernel WireGuard and wireguard-go in
+# network namespaces (§10.4). Test-only. The tools build with every test
+# build, so the sanitizer, 32-bit and lint jobs check them; the tests are
+# registered only with -DSTYX_NETNS_TESTS=ON (the `netns` presets), need root,
+# and carry the ctest label "netns". Decision 0016.
+
+foreach(tool peer stream flood)
+    add_executable(styx_netns_${tool} ${tool}.cpp)
+    styx_target_defaults(styx_netns_${tool})
+    target_link_libraries(styx_netns_${tool} PRIVATE styx::session)
+endforeach()
+target_link_libraries(styx_netns_flood PRIVATE Threads::Threads)
+
+if(NOT STYX_NETNS_TESTS)
+    return()
+endif()
+
+# wireguard-go at the commit pinned for the vector cross-check
+# (tools/xcheck/go.mod, decision 0007), so both uses test the same code.
+find_program(STYX_GO go REQUIRED)
+find_program(STYX_WG wg REQUIRED)        # wireguard-tools, configures both peers
+find_program(STYX_IP ip REQUIRED)        # iproute2
+find_program(STYX_TC tc REQUIRED)        # netem for the simultaneous scenario
+set(STYX_WIREGUARD_GO ${CMAKE_CURRENT_BINARY_DIR}/wireguard-go)
+add_custom_command(OUTPUT ${STYX_WIREGUARD_GO}
+    COMMAND ${CMAKE_COMMAND} -E env GOFLAGS=-mod=readonly CGO_ENABLED=0
+            ${STYX_GO} build -trimpath -o ${STYX_WIREGUARD_GO} golang.zx2c4.com/wireguard
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/xcheck
+    DEPENDS ${PROJECT_SOURCE_DIR}/tools/xcheck/go.mod ${PROJECT_SOURCE_DIR}/tools/xcheck/go.sum
+    COMMENT "Building wireguard-go at the tools/xcheck/go.mod pin"
+    VERBATIM)
+add_custom_target(styx_wireguard_go ALL DEPENDS ${STYX_WIREGUARD_GO})
+
+set(_env
+    STYX_NETNS_PEER=$<TARGET_FILE:styx_netns_peer>
+    STYX_NETNS_STREAM=$<TARGET_FILE:styx_netns_stream>
+    STYX_NETNS_FLOOD=$<TARGET_FILE:styx_netns_flood>
+    WIREGUARD_GO=${STYX_WIREGUARD_GO}
+    STYX_NETNS_LOGS=${CMAKE_CURRENT_BINARY_DIR}/logs)
+foreach(impl kernel wggo)
+    foreach(case
+            "basic styx" "basic stock" "simultaneous both" "cookie styx" "cookie stock"
+            "clock-back styx" "rekey styx" "rekey stock")
+        separate_arguments(args UNIX_COMMAND "${case}")
+        list(GET args 0 scenario)
+        list(GET args 1 role)
+        set(name Netns.${impl}.${scenario}.${role}_initiates)
+        add_test(NAME ${name}
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ${scenario} ${impl} ${role})
+        set_tests_properties(${name} PROPERTIES
+            LABELS netns TIMEOUT 90 ENVIRONMENT "${_env}")
+        if(scenario STREQUAL "rekey")
+            # One paced stream at a time: four concurrent 2 x 16k pps streams
+            # (plus wireguard-go's own threads) lost about 2% to CPU
+            # contention on a 20-thread host, with no rekey involved.
+            # Decision 0016.
+            set_tests_properties(${name} PROPERTIES
+                TIMEOUT 300 RESOURCE_LOCK styx_netns_stream)
+        endif()
+    endforeach()
+endforeach()
