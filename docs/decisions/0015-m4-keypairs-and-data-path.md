@@ -433,12 +433,23 @@ The benchmark's smoke run under TSan reported a race between
    0. That counter is a relaxed statistic, so reading 0 says nothing about
    whether the callback thread has finished. The destructor now waits
    whenever the table ever retired a keypair.
-2. Even after `rcu_barrier()` returns, the C++ memory model gives no
+2. Even after `rcu_barrier()` returns, the C++ memory model may give no
    happens-before from the callbacks. liburcu 0.15.7 waits with
    `cmm_smp_mb(); uatomic_load(&barrier_count)`, a full fence *followed by*
-   a relaxed load; an acquire edge needs the fence after the load. TSan
-   reports this, and on a weakly ordered CPU (AArch64) the loads `free()`
-   makes could in principle be satisfied before the count is observed.
+   a relaxed load; an acquire edge needs the fence after the load.
+   *Corrected 2026-11-30 while drafting the upstream report:* the first
+   version of this entry said the gap could also bite on AArch64 hardware.
+   It cannot in our configuration (`--enable-compiler-atomic-builtins`):
+   right after the loop, `urcu_ref_put()` ends in a seq_cst thread fence on
+   every architecture except x86, which supplies the edge. On x86,
+   `builtins-x86.h` drops that fence, so the model has no edge, but TSO
+   hardware orders the loads anyway. What remains is a gap in the model on
+   x86 and a TSan report everywhere (TSan does not model fences). The
+   workaround below is still needed for TSan and for the model. Draft
+   upstream report with a reproducer:
+   [`docs/upstream/liburcu-rcu-barrier-ordering.md`](../upstream/liburcu-rcu-barrier-ordering.md)
+   (pristine 0.15.7 under TSan: 5 of 5 runs report; with an acquire load
+   of `barrier_count`: 5 of 5 clean). Not filed: owner review first.
    `SessionTable::wait_until_reclaimed()` adds its own edge: each reclaim
    callback's last access to the table is a release increment of
    `reclaimed_`, and the waiter acquires it until it equals `retired_`. The
@@ -447,9 +458,9 @@ The benchmark's smoke run under TSan reported a race between
 
 The session tests did not show the race under TSan (timing); the
 benchmark's teardown did, three reports per run. With the fix, three runs
-are clean and the TSan preset passes 133 of 133. Reporting the barrier's
-ordering upstream to liburcu is a candidate for the owner, like the
-alignment report in decision 0002.
+are clean and the TSan preset passes 133 of 133. The upstream report is
+drafted (see point 2) and waits for the owner's review, like the alignment
+report in decision 0002.
 
 ## Benchmark harness (§11)
 

@@ -99,13 +99,13 @@ void SessionTable::wait_until_reclaimed() noexcept
     }
     wait_for_reclamation();
     // rcu_barrier() waits with a full fence followed by a relaxed load
-    // (liburcu 0.15.7, urcu-call-rcu-impl.h), which gives no acquire edge in
-    // the C++ memory model: on a weakly ordered CPU the slab could be freed
-    // or read while a callback's last writes are not yet ordered before it,
-    // and TSan reports the race (found 2026-11-30). Each callback ends with a
-    // release increment of reclaimed_, so this acquire load orders every
-    // callback's accesses before the caller's. By now the counts are equal;
-    // the loop does not spin in practice.
+    // (liburcu 0.15.7, urcu-call-rcu-impl.h). On x86 nothing orders that
+    // load in the C++ memory model (the hardware does), and TSan, which does
+    // not model fences, reports the race on every architecture (found
+    // 2026-11-30; decision 0015). Each callback ends with a release
+    // increment of reclaimed_, so this acquire load orders every callback's
+    // accesses before the caller's. By now the counts are equal; the loop
+    // does not spin in practice.
     while (reclaimed_.load(std::memory_order_acquire) != retired) {
         wait_for_reclamation();
     }
