@@ -2,6 +2,7 @@
 add_library(styx_crypto STATIC
     aead.cpp
     blake2s.cpp
+    cpu_dispatch.cpp
     ct.cpp
     kdf.cpp
     locked_memory.cpp
