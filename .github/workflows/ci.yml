@@ -160,3 +160,20 @@ jobs:
       # On failure, run.sh prints the Styx log, wireguard-go's log and
       # `wg show` into ctest's output.
       - run: sudo --preserve-env=PATH env "PATH=$PATH" ctest --preset netns
+      # Every test's work directory, kept by run.sh under STYX_NETNS_LOGS, on
+      # success too: flakes are investigated from their logs (decision
+      # 0016), and passing runs record the runner's kernel and loss figures.
+      # The per-run key files are excluded: CLAUDE.md allows no keys in
+      # logs, even throwaway ones. run.sh makes the files world-readable,
+      # because they are written as root.
+      - name: Upload the netns logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netns-logs-attempt-${{ github.run_attempt }}
+          path: |
+            build/netns/tests/netns/logs/
+            !build/netns/tests/netns/logs/**/*.key
+            !build/netns/tests/netns/logs/**/psk
+            !build/netns/tests/netns/logs/**/ephemeral
+          if-no-files-found: warn

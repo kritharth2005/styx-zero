@@ -465,9 +465,9 @@ feature 2, re-checked in 9):
 **Limits and open questions:**
 
 - **CI never run on GitHub.** The netns job's runner kernel (whether it has
-  `wireguard` and `sch_netem`) is unverified. The pin for
-  `actions/upload-artifact` is unchosen, so netns logs are not uploaded
-  (D0016).
+  `wireguard` and `sch_netem`) is unverified. Netns logs are uploaded as an
+  artifact (`actions/upload-artifact` v7.0.2, pinned by SHA; D0016), but
+  that step has not run yet either.
 - **Crypto gaps:** no AVX-512 path (D0001, feature 5); HChaCha20 is
   unverified (D0008); HACL\*'s own stack locals are not all zeroized, and
   constant-time behaviour was checked once by disassembly, not continuously

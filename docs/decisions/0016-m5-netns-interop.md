@@ -77,6 +77,28 @@ has no `<print>`.
   Each test logs `uname -r`. Local runs: 7.2.14-arch1-1.
 - **iproute2** (`ip`, `tc` netem) 6.1.0 and iputils `ping`, from Ubuntu
   24.04.
+- **actions/upload-artifact:** `cf430e030ddbb5b0abf93d22962f4752f3646cd9`,
+  tag v7.0.2 (owner choice 2026-12-03). Checked: `git ls-remote
+  https://github.com/actions/upload-artifact refs/tags/v7.0.2` returns that
+  SHA (a lightweight tag; `v7` points at the same commit). The README,
+  `action.yml` and v5–v7 release notes at that commit, compared with the v4
+  the step was first planned for:
+  - The v4 inputs (`name`, `path`, `if-no-files-found`, `retention-days`,
+    `compression-level`, `overwrite`, `include-hidden-files`) keep their
+    names and defaults.
+  - v7 adds `archive` (default `true`, the v4 zip behaviour), which the
+    step leaves unset.
+  - v6 moved to Node 24 and needs Actions Runner 2.327.1 or newer.
+    GitHub-hosted `ubuntu-24.04` meets that; a self-hosted runner would
+    need checking.
+  - Artifacts are still immutable per name within a run, so the name
+    carries `run_attempt` so a manual re-run can upload.
+  - Hidden files are still excluded by default; the logs have none.
+
+  The step uploads `build/netns/tests/netns/logs/` (STYX_NETNS_LOGS) unless
+  the run was cancelled, without `*.key`, `psk` and `ephemeral`. Those are
+  per-run throwaway keys, but logs carry no keys (CLAUDE.md). Without them
+  the §10.1 transcript check cannot be re-run offline from the artifact.
 
 ## Scenarios
 
@@ -314,6 +336,6 @@ logs read and a cause recorded here before anything else changes.
 
 ## Not done here
 
-- Logs as a CI artifact. The actions in this repository are pinned by
-  commit, and no pin for `actions/upload-artifact` has been checked yet. On
-  failure, the logs go into ctest's output instead.
+- ~~Logs as a CI artifact.~~ Done 2026-12-03, see "Pins and versions"
+  (`actions/upload-artifact`). ctest's output still carries the failure
+  logs as well.
