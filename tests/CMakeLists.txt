@@ -89,6 +89,7 @@ target_link_libraries(styx_os_test PRIVATE styx::os)
 # the M1 gate under TSan (4 producers, 10^7 items; no torn endpoint read).
 styx_add_test_executable(styx_rt_test
     rt/mpsc_ring_test.cpp
+    rt/seqlock_test.cpp
     rt/spsc_ring_test.cpp)
 target_link_libraries(styx_rt_test PRIVATE styx::rt)
 
