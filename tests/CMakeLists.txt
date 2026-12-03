@@ -77,8 +77,10 @@ endif()
 
 # Feature 2: the engine's system-call layer.
 styx_add_test_executable(styx_os_test
+    os/eventfd_test.cpp
     os/fd_test.cpp
     os/flock_test.cpp
+    os/memory_test.cpp
     os/sd_notify_test.cpp
     os/signals_test.cpp)
 target_link_libraries(styx_os_test PRIVATE styx::os)

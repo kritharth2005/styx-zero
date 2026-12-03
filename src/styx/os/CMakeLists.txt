@@ -3,9 +3,11 @@
 # libraries predate it and keep their own few calls (getrandom, mlock).
 add_library(styx_os STATIC
     error.cpp
+    eventfd.cpp
     fd.cpp
     flock.cpp
     io.cpp
+    memory.cpp
     sd_notify.cpp
     signals.cpp
     thread.cpp)
