@@ -37,6 +37,8 @@ one of these accesses compiles to a plain `mov`, the same code the fence
 form produces. On AArch64 it costs four `ldar`/`stlr` instead of one
 `dmb`. TSan checks exactly the code release builds run.
 
+The revised Feature 2 document (2026-12-04) adopts this form as §7.1.
+
 ### Pool memory: madvise first, then populate
 
 §5.1 asks for `MAP_POPULATE`, `MADV_HUGEPAGE` and `MADV_DONTDUMP`.

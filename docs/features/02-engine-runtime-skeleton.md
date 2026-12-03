@@ -1,6 +1,6 @@
 # Feature 2: Engine Runtime Skeleton
 
-**Status:** ready to implement. Work on branch `feature2`, created from `main`.
+**Status:** ready to implement. Work on branch `feature2-runtime-skeleton`, created from `main`.
 **Read first:** `CLAUDE.md` at the repository root, then `docs/features/carry-forward.md` (items CF-1 to CF-3 are closed by this feature).
 **Delivers:** the `styx-engine` program: its threads, the rings between them, the timer wheel, the packet buffer pool, receive steering, the crash-only startup sequence, liveness checking, a systemd unit, and a release audit that proves the release binary carries no test hooks. It runs real tunnels against stock WireGuard using three interim parts (a config file, plain I/O, WireGuard's own timer rules), each behind an interface a later feature replaces.
 **Does not deliver:** TUN or UDP offloads (Feature 4), the explicit peer lifecycle automaton and Styx's retry policy (Feature 3), the parallel crypto pipeline (Feature 5), path MTU (Feature 6), addresses, routes, firewall or DNS (Feature 7), persisted desired state (Feature 8), the control socket (Feature 9).
@@ -196,10 +196,26 @@ Dense `PeerId` (u32) into arrays sized from `max_peers` at startup. Group fields
 |---|---|---|
 | immutable | control, before the peer is published | public key, PSK handle, allowed IPs, owner worker, persistent keepalive interval |
 | slots | Feature 1's rules (handshake thread installs, owner worker promotes) | `previous`, `current`, `next` |
-| endpoint | owner worker only (roaming rule in `commit()`); control writes it only before publication | seqlock: `atomic<u32>` sequence + the 28-byte `sockaddr_in6` in four `atomic<u64>` words, relaxed loads and stores with acquire/release fences around them. Readers retry while the sequence is odd or changed. No allocation on roam |
+| endpoint | owner worker only (roaming rule in `commit()`); control writes it only before publication | seqlock (§7.1): `atomic<u32>` sequence + the 28-byte `sockaddr_in6` in four `atomic<u64>` words. Readers retry while the sequence is odd or changed. No allocation on roam |
 | activity | any worker, relaxed, store only on change | last receive tick, last send tick, handshake-wanted flag |
 | lifecycle | control only | timer nodes, interim lifecycle state |
 | handshake | handshake thread only | handshake state, greatest accepted timestamp, last initiation time |
+
+### 7.1 Endpoint seqlock memory ordering
+
+Use per-word acquire and release. Use no `std::atomic_thread_fence`.
+
+```
+writer (single writer):                reader:
+  seq.store(s + 1, relaxed)   // odd     s1 = seq.load(acquire)
+  w[i].store(v[i], release)   // each    v[i] = w[i].load(acquire)   // each
+  seq.store(s + 2, release)   // even    s2 = seq.load(relaxed)
+                                         retry if (s1 & 1) || s1 != s2
+```
+
+Why this is correct: if the reader sees any word from a write in progress, its acquire load synchronises with that word's release store, so the odd sequence stored before it is visible, and `s2` cannot equal `s1`. If `s1` is even, its acquire load synchronises with the writer's final release store, so the reader sees no word older than that write. This is the formulation in Boehm, *Can Seqlocks Get Along with Programming Language Memory Models?* (MSPC 2012).
+
+Why not fences: GCC 16 rejects `std::atomic_thread_fence` under `-fsanitize=thread` (`-Werror=tsan`), because TSan does not model fences. A TSan-only code path would mean the TSan gate tests different code from what release ships. The per-word form gives the same guarantee, TSan checks the exact release code, and on x86-64 every acquire load and release store is a plain `mov`, so the machine code is the same as the fence version. On AArch64 it is four `ldar`/`stlr` instead of one `dmb`: a few cycles per read, and a reader runs once per send batch, not per packet. Record this in `docs/decisions/` as a deviation from the earlier text of this section.
 
 The peer set is fixed at startup in this feature. Publish the peer table with RCU anyway; adding and removing peers at run time comes later.
 
@@ -321,11 +337,27 @@ Feature 3 replaces this with an explicit automaton and Styx's own retry policy.
 
 | Item | Build structure | Release-audit test |
 |---|---|---|
-| CF-1: the release `styx-engine` rejects `--test-ephemeral` | Hook options exist only in `src/styx-engine-testhooks/`, built only when `STYX_NETNS_TEST_HOOKS=ON`, producing `styx-engine-testhooks` (A5). The `release` preset forces the option off. CMake fails configuration if the option is on and the target being configured is `styx-engine` | Run the release binary with `--test-ephemeral`: exit code 2, usage message, and it never opens a socket or TUN device (run it in an empty netns and check) |
+| CF-1: the release `styx-engine` rejects `--test-ephemeral` | Hook options exist only in `src/styx-engine-testhooks/`, built only when `STYX_NETNS_TEST_HOOKS=ON`, producing `styx-engine-testhooks` (A5). The `release` preset forces the option off. CMake fails configuration if the option is on and the target being configured is `styx-engine` | Run the release binary with `--test-ephemeral` under the seccomp launcher (§10.1): exit code 2 and the usage message. Being killed by `SIGSYS` means it tried to open a socket, a TUN device or an io_uring, and the test fails |
 | CF-2: the release binary contains no hook strings | Hook code lives in a `styx_test_hooks` library linked only by the testhooks program | `strings` and `nm -C` over the release binary against `tests/release/hook-denylist.txt` (`test-ephemeral`, `STYX_NETNS_TEST_HOOKS`, every hook symbol prefix). Any match fails |
 | CF-3: the release binary builds only with `SystemRandom` | `DeterministicRandom` lives in a `styx_testing` library. A CMake check fails if any engine target links it. The engine's RNG type is an alias that is `SystemRandom` unless the hooks option is on | `nm -C` finds no `DeterministicRandom`; a compile-time test asserts the alias is `SystemRandom` in the release configuration |
 
 `SystemRandom` calls `getrandom(2)` with flags 0: it waits at early boot until the kernel's generator is ready and never falls back to anything weaker.
+
+### 10.1 Seccomp launcher for the CF-1 test
+
+An empty network namespace alone does not prove CF-1: a socket opened and closed leaves no trace, and creating a namespace needs root or user namespaces, which the `release-audit` job and a plain `ctest` run do not have. So the test runs the binary under a small launcher that makes the forbidden actions fatal instead of trying to observe them afterwards.
+
+- `tools/seccomp-launcher/` is a test-only program (never installed, never linked into an engine target). It forks; the child sets `PR_SET_NO_NEW_PRIVS` (so no root is needed), installs a seccomp BPF filter, and `execve`s the binary under test with the given arguments.
+- The filter first checks `seccomp_data.arch` against the build's own architecture and kills the process on any mismatch, so a call through another ABI cannot slip past. It returns `SECCOMP_RET_KILL_PROCESS` for:
+  - `socket` and `socketpair`;
+  - `socketcall` on 32-bit x86, where the C library may reach `socket` through it (the i386 CI build runs this test too);
+  - `ioctl` whose request argument is `TUNSETIFF` (creating or attaching a TUN device);
+  - `io_uring_setup`.
+  Everything else is allowed.
+- The parent waits and reports the result: a normal exit with its code, or death by signal. The test expects exit code 2 and the usage text on standard error. `SIGSYS` fails the test and names the blocked call where the kernel reports it.
+- If the launcher can also enter a new user and network namespace (`unshare(CLONE_NEWUSER | CLONE_NEWNET)`), it does so before installing the filter, and logs whether it did. The seccomp filter is the proof either way; the namespace is extra containment.
+- A self-test proves the launcher works: running a tiny helper that calls `socket()` under the launcher must die with `SIGSYS`. Without it, a filter that blocks nothing would pass the CF-1 test.
+- Argument parsing must stay ahead of any socket, TUN or io_uring setup in `main` (§8.1 already orders it that way), so an unknown flag exits before those calls are reached.
 
 The checks carry the CTest label `release-audit` and run in CI against the release build artifact. Update `docs/features/carry-forward.md` to mark CF-1 to CF-3 closed by this feature, pointing at the tests. They are rechecked when the control socket feature is built.
 
@@ -346,6 +378,7 @@ src/styx-engine-testhooks/  main.cpp and hooks (only with STYX_NETNS_TEST_HOOKS=
 packaging/              styx-engine.service
 tests/rt/ tests/engine/ tests/release/ tests/netns/engine/
 tools/alloc-guard/      LD_PRELOAD allocation counter (tests only)
+tools/seccomp-launcher/ seccomp launcher for the CF-1 release-audit test (tests only)
 fuzz/                   + interim config parser target
 ```
 
@@ -404,9 +437,16 @@ Baselines from Feature 1: receive about 200 cycles over the AEAD, send 3 to 12 c
 | Timer start or cancel | < 50 ns |
 | Pool alloc + free, local, batched | < 10 ns per buffer |
 | SPSC push + pop, uncontended | < 20 ns |
-| MPSC push, 4 producers back to back, aggregate (wall time over all their pushes) | < 150 ns per push (≥ 6.7 M pushes/s) |
+| MPSC push, 4 producers back to back, **aggregate** (total wall time ÷ total pushes) | < 150 ns, i.e. ≥ 6.7 M pushes/s across all producers |
 
-The MPSC target is the ring's throughput under 4-way contention, not the latency of one producer's push: with 4 producers each push waits on the others, so per producer it costs about 4 times the aggregate figure. These are recorded too, without a target (rows in `bench/`): the per-producer push latency (`rt/mpsc-push-*`), the bare-CAS floor of one shared counter under the same contention (`rt/cas-floor-*`, with `rt/fadd-floor-*` for comparison), and pushes spaced as a worker spaces handshake messages, 500 ns, 1 µs and 2 µs apart (`rt/mpsc-gap*`). Decision 0020 has the numbers and the fallback if a profile shows contention on this ring.
+**About the MPSC row (revised after M1).** The first draft asked for under 100 ns per push with 4 producers pushing back to back. M1 measured 389 ns per push per producer, and showed why: a bare shared counter updated by 4 threads with compare-and-swap already costs about 102 ns per update on the owner's laptop. That is the cost of moving one cache line between cores, a hardware floor that no one-CAS design can beat. The target is therefore aggregate throughput, which is what matters for the handshake ring: under an initiation flood, the ring must absorb more than the handshake thread can reject (cheap rejections cost about 1 µs each), so a few million pushes per second across all workers is enough. Record alongside it, without a target:
+- per-push latency per producer, back to back;
+- the bare contended CAS cost on the same machine, as the floor;
+- a realistic-gap run: each producer does about 1 µs of unrelated work between pushes, like a worker pushing once per receive batch.
+
+Keep the one-CAS ring. **Fallback**, only if a profile under a handshake flood or (from Feature 5) heavy remote buffer frees shows producers spending real time in push: one SPSC ring per producer, which costs about 12 ns per push, with the consumer polling W rings round robin.
+
+The rows in `bench/`: `rt/mpsc-agg-4p` (the target), `rt/mpsc-push-*` (per-producer latency), `rt/cas-floor-*` (the floor, with `rt/fadd-floor-*` for comparison) and `rt/mpsc-gap{500,1000,2000}-{1,4}p` (spaced pushes; the 1-producer rows separate cold cache lines from contention). Numbers in decision 0020.
 
 Report median and interquartile range over repeated runs, with CPU model, compiler, flags and frequency-scaling state (Hoefler and Belli, *Scientific Benchmarking of Parallel Computing Systems*, SC 2015). A profile that shows an allocation, a lock or a per-packet atomic read-modify-write on a worker is a bug in this feature.
 

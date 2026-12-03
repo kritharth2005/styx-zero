@@ -82,6 +82,13 @@ During development, an engine build that called `sd_notify` (one
 `socket()`) before parsing its arguments failed
 `ReleaseAudit.RejectsTestEphemeral` with SIGSYS, as intended.
 
+*Added 2026-12-04:* the revised Feature 2 document (§10.1, §13) places
+the launcher in `tools/seccomp-launcher/`. It stays in `tests/release/`
+(`seccomp_exec.cpp`, probe `seccomp_probe.cpp`), next to the tests that
+use it and built only by the test tree, so it can never be installed or
+linked into an engine target. It meets §10.1 otherwise; its filter also
+kills `TUNSETQUEUE`, one more than §10.1 lists.
+
 ## Other choices
 
 - **`$RUNTIME_DIRECTORY` for the lock.** §8.1 names
