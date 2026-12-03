@@ -141,6 +141,7 @@ set_tests_properties(Engine.Process PROPERTIES
 # and, with STYX_NETNS_TEST_HOOKS, the styx-engine-testhooks program.
 add_subdirectory(testing)
 add_subdirectory(engine-testhooks)
+add_subdirectory(release)
 
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).
