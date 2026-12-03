@@ -1022,7 +1022,7 @@ void bench_rt_mpsc_mt()
         if (producers + 1 > g_cpus.size()) {
             continue;
         }
-        for (long const gap : {500L, 2000L}) {
+        for (long const gap : {500L, 1000L, 2000L}) {
             auto const [push, agg] = run(producers, std::chrono::nanoseconds{gap});
             (void)agg;
             Row row;
@@ -1032,6 +1032,74 @@ void bench_rt_mpsc_mt()
             row.note = std::format("ns per push, each timed alone, clock-pair cost subtracted; "
                                    "{} ns between a producer's pushes",
                                    gap);
+            g_rows.push_back(std::move(row));
+        }
+    }
+}
+
+// The floor under any "one CAS per push" ring: P threads on their own
+// cores increment one shared counter back to back, with a
+// compare_exchange_weak loop (rt/cas-floor-Pp, what MpscRing's claim does
+// without the cell and the copy) or with fetch_add (rt/fadd-floor-Pp, for
+// comparison). Each thread times its own loop; reported: the mean over
+// threads of ns per increment, median and IQR over repetitions.
+void bench_rt_shared_counter_mt()
+{
+    constexpr usize per = 4096;
+    for (bool const cas : {true, false}) {
+        for (unsigned const threads : {1U, 4U}) {
+            if (threads + 1 > g_cpus.size()) {
+                continue;
+            }
+            struct alignas(64) Counter {
+                std::atomic<usize> v{0};
+            };
+            Counter counter;
+            std::vector<double> ns;
+            for (int r = -1; r < g_reps * 4; ++r) {
+                std::barrier sync(static_cast<std::ptrdiff_t>(threads));
+                std::vector<double> mine(threads, 0.0);
+                std::vector<std::thread> ts;
+                ts.reserve(threads);
+                for (unsigned t = 0; t < threads; ++t) {
+                    ts.emplace_back([&, t] {
+                        pin_to(g_cpus[t + 1]);
+                        sync.arrive_and_wait();
+                        auto const t0 = std::chrono::steady_clock::now();
+                        for (usize i = 0; i < per; ++i) {
+                            if (cas) {
+                                usize cur = counter.v.load(std::memory_order_relaxed);
+                                while (!counter.v.compare_exchange_weak(
+                                    cur, cur + 1, std::memory_order_relaxed)) {
+                                }
+                            } else {
+                                counter.v.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        }
+                        auto const t1 = std::chrono::steady_clock::now();
+                        mine[t] = static_cast<double>(
+                                      std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
+                                          .count()) /
+                                  static_cast<double>(per);
+                    });
+                }
+                for (auto& t : ts) {
+                    t.join();
+                }
+                if (r >= 0) {
+                    double sum = 0;
+                    for (double const v : mine) {
+                        sum += v;
+                    }
+                    ns.push_back(sum / threads);
+                }
+            }
+            Row row;
+            row.name = std::format("rt/{}-floor-{}p", cas ? "cas" : "fadd", threads);
+            row.ns = stat_of(std::move(ns));
+            row.note = std::format("ns per increment of one shared counter, timed by each of {} "
+                                   "threads; {} each back to back",
+                                   threads, per);
             g_rows.push_back(std::move(row));
         }
     }
@@ -1227,6 +1295,7 @@ int run(std::span<char* const> args)
     bench_tx_mt(); // from here on: cases that start other threads
     bench_rt_spsc_mt();
     bench_rt_mpsc_mt();
+    bench_rt_shared_counter_mt();
     print_rows(csv);
 
     // The single-thread hot-path rows must not allocate (invariant 9).
