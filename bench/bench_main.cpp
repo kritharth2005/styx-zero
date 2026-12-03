@@ -29,6 +29,11 @@
 #include "styx/crypto/aead.hpp"
 #include "styx/crypto/secret.hpp"
 #include "styx/proto/constants.hpp"
+#include "styx/rt/buffer_pool.hpp"
+#include "styx/rt/mpsc_ring.hpp"
+#include "styx/rt/push_result.hpp"
+#include "styx/rt/seqlock.hpp"
+#include "styx/rt/spsc_ring.hpp"
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/handshake.hpp"
@@ -40,7 +45,9 @@
 #include "styx/session/sessions.hpp"
 
 #include <linux/perf_event.h>
+#include <netinet/in.h>
 #include <sched.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -99,6 +106,12 @@ std::atomic<unsigned long> g_allocations{0};
 } // namespace
 
 #if STYX_BENCH_COUNT_ALLOCATIONS
+// NOLINTBEGIN(clang-analyzer-unix.MismatchedDeallocator,clang-analyzer-cplusplus.NewDelete)
+// These definitions replace the global allocation functions: every new
+// below takes memory from malloc and every delete returns it with free.
+// The analyzer models new and delete as the built-ins and does not see the
+// replacement, so a path from a library's new[] to this free looks
+// mismatched to it.
 namespace {
 // Out of line, so GCC does not inline malloc/free into the replaced
 // operators' call sites and then report new/free as mismatched
@@ -173,6 +186,7 @@ void operator delete[](void* p, std::size_t /*size*/, std::align_val_t /*align*/
 {
     release_memory(p);
 }
+// NOLINTEND(clang-analyzer-unix.MismatchedDeallocator,clang-analyzer-cplusplus.NewDelete)
 #endif
 
 namespace {
@@ -340,7 +354,7 @@ T must(std::optional<T> v)
     if (!v) {
         std::abort();
     }
-    return *v;
+    return std::move(*v);
 }
 
 // A keypair installed by hand on two session tables: `tx` initiated (current),
@@ -691,6 +705,245 @@ void bench_handshake(Cycles const& cyc)
     g_rows.push_back(std::move(row));
 }
 
+// --- feature 2 runtime primitives (§14) -------------------------------------
+
+// A HandshakeJob-sized element (§2: 256 bytes), for the MPSC cases.
+struct alignas(64) Job256 {
+    std::array<u8, 256> bytes;
+};
+
+// SPSC push then pop on one thread: the uncontended cost of one hand-off,
+// all lines in L1. Target < 20 ns (§14).
+void bench_rt_spsc(Cycles const& cyc)
+{
+    constexpr usize ops = 4096;
+    auto ring = must(rt::SpscRing<u64>::create(1024));
+    g_rows.push_back(measure(
+        "rt/spsc", ops, 0,
+        [&] {
+            u64 v = 0;
+            for (usize i = 0; i < ops; ++i) {
+                (void)ring.try_push(i);
+                (void)ring.try_pop(v);
+            }
+            asm volatile("" : : "r"(v) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "push + pop, release store";
+    g_rows.push_back(measure(
+        "rt/spsc-notify", ops, 0,
+        [&] {
+            u64 v = 0;
+            for (usize i = 0; i < ops; ++i) {
+                (void)ring.try_push_notify(i);
+                (void)ring.try_pop(v);
+            }
+            asm volatile("" : : "r"(v) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "push_notify (seq_cst store + load) + pop";
+}
+
+// MPSC push + pop of a 256-byte job on one thread: the floor under the
+// contended case.
+void bench_rt_mpsc(Cycles const& cyc)
+{
+    constexpr usize ops = 4096;
+    auto ring = must(rt::MpscRing<Job256>::create(4096));
+    Job256 job{};
+    g_rows.push_back(measure(
+        "rt/mpsc-256B", ops, 256,
+        [&] {
+            Job256 out{};
+            for (usize i = 0; i < ops; ++i) {
+                (void)ring.try_push_notify(job);
+                (void)ring.try_pop(out);
+            }
+            asm volatile("" : : "r"(&out) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "push_notify + pop, one thread";
+}
+
+// Pool alloc + free, local, in batches of 32 (a worker's receive batch):
+// per buffer. Target < 10 ns (§14). Built with this preset's checks: the
+// release preset has none.
+void bench_rt_pool(Cycles const& cyc)
+{
+    constexpr usize batch = 32;
+    constexpr usize rounds = 128;
+    auto pool = rt::BufferPool::create(0, rt::PoolConfig{});
+    if (!pool) {
+        std::abort();
+    }
+    std::array<rt::BufId, batch> ids{};
+    g_rows.push_back(measure(
+        "rt/pool", batch * rounds, 0,
+        [&] {
+            for (usize r = 0; r < rounds; ++r) {
+                for (auto& id : ids) {
+                    id = must(pool->alloc(rt::SizeClass::small));
+                }
+                for (auto const& id : ids) {
+                    pool->free(id);
+                }
+            }
+        },
+        cyc));
+    g_rows.back().note = std::format("alloc + free, batches of {}, Small; checks {}", batch,
+                                     STYX_POOL_CHECKS != 0 ? "on" : "off");
+}
+
+// Endpoint seqlock, uncontended: one store, one load (§7).
+void bench_rt_seqlock(Cycles const& cyc)
+{
+    constexpr usize ops = 4096;
+    sockaddr_in6 a{};
+    a.sin6_family = AF_INET6;
+    rt::SeqLock<sockaddr_in6> lock(a);
+    g_rows.push_back(measure(
+        "rt/seqlock-load", ops, 0,
+        [&] {
+            for (usize i = 0; i < ops; ++i) {
+                sockaddr_in6 const v = lock.load();
+                asm volatile("" : : "r"(&v) : "memory");
+            }
+        },
+        cyc));
+    g_rows.push_back(measure(
+        "rt/seqlock-store", ops, 0,
+        [&] {
+            for (usize i = 0; i < ops; ++i) {
+                a.sin6_port = static_cast<u16>(i);
+                lock.store(a);
+            }
+        },
+        cyc));
+}
+
+// Pins the calling thread to one CPU (best effort).
+void pin_to(int cpu)
+{
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(cpu, &one);
+    (void)sched_setaffinity(0, sizeof one, &one);
+}
+
+// P producers on their own cores push `per` jobs each, at the same moment,
+// with push_notify into one MPSC ring that is large enough never to fill,
+// while one consumer (this thread's core) pops concurrently. Each producer
+// times its own pushes, so the figure is the cost of a push under P-way
+// contention on the enqueue index and the cell lines, not the consumer's
+// drain rate (a saturated ring would measure that instead). Target
+// < 100 ns with P = 4 (§14). Reported: the mean over producers of ns per
+// push, median and IQR over repetitions.
+void bench_rt_mpsc_mt()
+{
+    constexpr usize capacity = 4096; // §2: the handshake ring
+    for (unsigned const producers : {1U, 2U, 4U}) {
+        if (producers + 1 > g_cpus.size()) {
+            continue;
+        }
+        usize const per = capacity / producers;
+        auto ring = must(rt::MpscRing<Job256>::create(capacity));
+        std::vector<double> ns;
+        for (int r = -1; r < g_reps * 4; ++r) {
+            std::barrier sync(static_cast<std::ptrdiff_t>(producers) + 1);
+            std::vector<double> mine(producers, 0.0);
+            std::vector<std::thread> ts;
+            ts.reserve(producers);
+            for (unsigned t = 0; t < producers; ++t) {
+                ts.emplace_back([&, t] {
+                    pin_to(g_cpus[t + 1]);
+                    Job256 job{};
+                    job.bytes.fill(static_cast<u8>(t));
+                    sync.arrive_and_wait();
+                    auto const t0 = std::chrono::steady_clock::now();
+                    for (usize i = 0; i < per; ++i) {
+                        if (ring.try_push_notify(job) == rt::PushResult::full) {
+                            std::abort(); // sized so this cannot happen
+                        }
+                    }
+                    auto const t1 = std::chrono::steady_clock::now();
+                    mine[t] =
+                        static_cast<double>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
+                        static_cast<double>(per);
+                });
+            }
+            Job256 out{};
+            usize got = 0;
+            sync.arrive_and_wait();
+            while (got < per * producers) {
+                got += ring.try_pop(out) ? 1 : 0;
+            }
+            for (auto& t : ts) {
+                t.join();
+            }
+            if (r >= 0) {
+                double sum = 0;
+                for (double const v : mine) {
+                    sum += v;
+                }
+                ns.push_back(sum / producers);
+            }
+        }
+        Row row;
+        row.name = "rt/mpsc-push-" + std::to_string(producers) + "p";
+        row.bytes_per_op = 256;
+        row.ns = stat_of(ns);
+        row.note = std::format("ns per push, timed by each producer; {} pushes each, consumer "
+                               "draining",
+                               per);
+        g_rows.push_back(std::move(row));
+    }
+}
+
+// One producer and one consumer on two cores, streaming u64s: the cost of
+// the cache-line transfers the cached indices are there to amortise.
+void bench_rt_spsc_mt()
+{
+    if (g_cpus.size() < 2) {
+        return;
+    }
+    usize const items = g_quick ? 100'000 : 10'000'000;
+    auto ring = must(rt::SpscRing<u64>::create(1024));
+    std::vector<double> ns;
+    for (int r = -1; r < g_reps; ++r) {
+        std::barrier sync(2);
+        std::thread producer([&] {
+            pin_to(g_cpus[1]);
+            sync.arrive_and_wait();
+            for (u64 i = 0; i < items; ++i) {
+                while (!ring.try_push(i)) {
+                }
+            }
+        });
+        u64 v = 0;
+        usize got = 0;
+        sync.arrive_and_wait();
+        auto const t0 = std::chrono::steady_clock::now();
+        while (got < items) {
+            got += ring.try_pop(v) ? 1 : 0;
+        }
+        auto const t1 = std::chrono::steady_clock::now();
+        producer.join();
+        if (r >= 0) {
+            ns.push_back(
+                static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
+                static_cast<double>(items));
+        }
+    }
+    Row row;
+    row.name = "rt/spsc-2core";
+    row.ns = stat_of(ns);
+    row.note =
+        std::format("wall ns per item; {:.0f} M items/s", 1e3 / std::max(row.ns.median, 1e-9));
+    g_rows.push_back(std::move(row));
+}
+
 // --- report ----------------------------------------------------------------
 
 // All output goes through std::format and fputs: no C varargs.
@@ -705,7 +958,7 @@ void print_header(int cpu, Cycles const& cyc)
     for (int const c : g_cpus) {
         workers += (workers.empty() ? "" : ",") + std::to_string(c);
     }
-    out(stdout, "styx_bench (feature 1, section 11)\n");
+    out(stdout, "styx_bench (feature 1 section 11, feature 2 section 14)\n");
     out(stdout, std::format("  cpu model   : {}\n", cpu_model()));
     out(stdout, std::format("  pinned cpu  : {}; multi-thread workers, one per physical core: {}\n",
                             cpu, workers));
@@ -830,14 +1083,21 @@ int run(std::span<char* const> args)
     bench_rx(cyc);
     bench_tx(cyc);
     bench_handshake(cyc);
-    bench_tx_mt(); // last: it starts other threads
+    bench_rt_spsc(cyc);
+    bench_rt_mpsc(cyc);
+    bench_rt_pool(cyc);
+    bench_rt_seqlock(cyc);
+    bench_tx_mt(); // from here on: cases that start other threads
+    bench_rt_spsc_mt();
+    bench_rt_mpsc_mt();
     print_rows(csv);
 
     // The single-thread hot-path rows must not allocate (invariant 9).
     int status = 0;
     for (auto const& r : g_rows) {
         bool const hot =
-            r.name.starts_with("rx/") || r.name.starts_with("tx/") || r.name.starts_with("aead/");
+            r.name.starts_with("rx/") || r.name.starts_with("tx/") || r.name.starts_with("aead/") ||
+            (r.name.starts_with("rt/") && !r.name.ends_with("p") && !r.name.ends_with("core"));
         if ((hot && r.allocations != 0) || r.note.find("FAIL") != std::string::npos ||
             r.note.find("NOT ALL") != std::string::npos) {
             out(stderr,
