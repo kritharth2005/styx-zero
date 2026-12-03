@@ -1,6 +1,6 @@
 #include "styx/os/error.hpp"
 
-#include <cstring>
+#include <string.h> // NOLINT(modernize-deprecated-headers): strerrordesc_np is a GNU extension declared here
 
 namespace styx::os {
 

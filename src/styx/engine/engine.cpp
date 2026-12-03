@@ -13,6 +13,7 @@
 #include "styx/session/random.hpp"
 #include "styx/session/rcu.hpp"
 
+#include <signal.h> // NOLINT(modernize-deprecated-headers): SIGHUP is POSIX
 #include <unistd.h>
 
 #include <cerrno>

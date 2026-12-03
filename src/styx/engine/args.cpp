@@ -22,22 +22,22 @@ std::expected<Args, ArgsError> parse_args(std::span<char* const> argv) noexcept
         }
         if (a == "--config") {
             if (have_config) {
-                return std::unexpected(ArgsError{"--config given twice", {}});
+                return std::unexpected(ArgsError{.message = "--config given twice", .arg = {}});
             }
             if (i + 1 >= argv.size() || std::string_view(argv[i + 1]).empty()) {
-                return std::unexpected(ArgsError{"--config needs a value", {}});
+                return std::unexpected(ArgsError{.message = "--config needs a value", .arg = {}});
             }
             args.config_path = argv[++i];
             have_config = true;
             continue;
         }
         if (a.starts_with('-')) {
-            return std::unexpected(ArgsError{"unknown option", a});
+            return std::unexpected(ArgsError{.message = "unknown option", .arg = a});
         }
-        return std::unexpected(ArgsError{"unexpected argument", a});
+        return std::unexpected(ArgsError{.message = "unexpected argument", .arg = a});
     }
     if (!have_config) {
-        return std::unexpected(ArgsError{"--config is required", {}});
+        return std::unexpected(ArgsError{.message = "--config is required", .arg = {}});
     }
     return args;
 }

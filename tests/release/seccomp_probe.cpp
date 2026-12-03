@@ -3,6 +3,7 @@
 // ("none"). The release-audit controls run it to show the filter works, so
 // that a passing CF-1 check is not vacuous. Test code only.
 
+#include <cstddef>
 #include <linux/if_tun.h>
 #include <linux/io_uring.h>
 #include <sys/ioctl.h>
@@ -11,7 +12,7 @@
 #include <unistd.h>
 
 #include <array>
-#include <cstdio>
+#include <iostream>
 #include <span>
 #include <string_view>
 
@@ -19,8 +20,8 @@ int main(int argc, char** argv)
 {
     std::span<char*> const args(argv, static_cast<std::size_t>(argc));
     if (args.size() != 2) {
-        std::fprintf(stderr, "usage: styx_seccomp_probe socket|socketpair|io_uring|"
-                             "tunsetiff|tunsetqueue|none\n");
+        std::cerr << "usage: styx_seccomp_probe socket|socketpair|io_uring|tunsetiff|"
+                     "tunsetqueue|none\n";
         return 2;
     }
     std::string_view const what = args[1];
@@ -32,7 +33,7 @@ int main(int argc, char** argv)
         ::socketpair(AF_UNIX, SOCK_STREAM, 0, fds.data());
     } else if (what == "io_uring") {
         io_uring_params params{};
-        ::syscall(SYS_io_uring_setup, 1, &params);
+        ::syscall(SYS_io_uring_setup, 1, &params); // NOLINT(cppcoreguidelines-pro-type-vararg)
     } else if (what == "tunsetiff") {
         std::array<char, 64> ifr{};
         // ioctl(2) is variadic by definition.
@@ -43,10 +44,9 @@ int main(int argc, char** argv)
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
         ::ioctl(-1, TUNSETQUEUE, ifr.data());
     } else if (what != "none") {
-        std::fprintf(stderr, "styx_seccomp_probe: unknown probe %.*s\n",
-                     static_cast<int>(what.size()), what.data());
+        std::cerr << "styx_seccomp_probe: unknown probe " << what << '\n';
         return 2;
     }
-    std::printf("styx_seccomp_probe: %.*s survived\n", static_cast<int>(what.size()), what.data());
+    std::cout << "styx_seccomp_probe: " << what << " survived\n";
     return 0;
 }

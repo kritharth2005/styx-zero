@@ -4,6 +4,7 @@
 #include "styx/os/fd.hpp"
 
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/un.h>
 
 #include <cerrno>
@@ -29,7 +30,7 @@ std::expected<void, Error> sd_notify(std::string_view socket, std::string_view m
     // An abstract name keeps no terminating NUL; a path needs room for one.
     bool const abstract = socket.starts_with('@');
     if (socket.empty() || socket.size() + (abstract ? 0U : 1U) > sizeof addr.sun_path) {
-        return std::unexpected(Error{"sd_notify", ENAMETOOLONG});
+        return std::unexpected(Error{.call = "sd_notify", .code = ENAMETOOLONG});
     }
     std::memcpy(&addr.sun_path[0], socket.data(), socket.size());
     if (abstract) {
@@ -37,9 +38,9 @@ std::expected<void, Error> sd_notify(std::string_view socket, std::string_view m
     }
     auto const len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + socket.size());
 
-    Fd fd(::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    Fd const fd(::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
     if (!fd.valid()) {
-        return std::unexpected(Error{"socket", errno});
+        return std::unexpected(Error{.call = "socket", .code = errno});
     }
     // sockaddr_un is passed as the generic sockaddr the API takes.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -50,7 +51,7 @@ std::expected<void, Error> sd_notify(std::string_view socket, std::string_view m
             return {};
         }
         if (errno != EINTR) {
-            return std::unexpected(Error{"sendto", errno});
+            return std::unexpected(Error{.call = "sendto", .code = errno});
         }
     }
 }

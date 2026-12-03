@@ -22,7 +22,7 @@ void log(std::initializer_list<std::string_view> parts) noexcept
     auto append = [&](std::string_view s) {
         usize const room = buf.size() - 1 - n; // keep one byte for '\n'
         usize const k = std::min(s.size(), room);
-        std::copy_n(s.data(), k, buf.begin() + static_cast<std::ptrdiff_t>(n));
+        std::ranges::copy(s.substr(0, k), buf.begin() + static_cast<std::ptrdiff_t>(n));
         n += k;
     };
     append("styx-engine: ");

@@ -1,6 +1,6 @@
 #include "styx/os/signals.hpp"
 
-#include <pthread.h>
+#include <signal.h> // NOLINT(modernize-deprecated-headers): pthread_sigmask, sigaction are POSIX
 
 #include <gtest/gtest.h>
 
@@ -15,9 +15,9 @@ namespace {
 TEST(SignalsTest, BlockAllSignalsBlocksEverything)
 {
     ASSERT_TRUE(block_all_signals().has_value());
-    sigset_t now;
+    sigset_t now; // NOLINT(misc-include-cleaner): glibc maps it to a bits/ header
     ASSERT_EQ(::pthread_sigmask(SIG_BLOCK, nullptr, &now), 0);
-    for (int s : {SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGUSR1, SIGQUIT}) {
+    for (int const s : {SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGUSR1, SIGQUIT}) {
         EXPECT_EQ(::sigismember(&now, s), 1) << s;
     }
 }

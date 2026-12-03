@@ -4,6 +4,7 @@
 #include "styx/os/fd.hpp"
 
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace styx::os {
 namespace {
@@ -33,7 +35,7 @@ Fd listen_on(std::string const& name)
     auto const len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + name.size());
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
     if (::bind(fd.get(), reinterpret_cast<sockaddr const*>(&addr), len) != 0) {
-        ADD_FAILURE() << "bind " << name << ": " << std::strerror(errno);
+        ADD_FAILURE() << "bind " << name << ": " << std::generic_category().message(errno);
     }
     return fd;
 }

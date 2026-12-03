@@ -3,6 +3,7 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/blake2s.hpp"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <array>
@@ -42,7 +43,7 @@ TEST(DeterministicRandomTest, StreamDoesNotDependOnFillSizes)
     DeterministicRandom pieces(seed_a);
     auto const expected = draw(whole, 100);
     std::vector<u8> got;
-    for (usize n : {1U, 31U, 1U, 32U, 0U, 35U}) {
+    for (usize const n : {1U, 31U, 1U, 32U, 0U, 35U}) {
         auto const part = draw(pieces, n);
         got.insert(got.end(), part.begin(), part.end());
     }

@@ -1,7 +1,6 @@
 #include "styx/os/fd.hpp"
 
 #include <fcntl.h>
-#include <unistd.h>
 
 #include <gtest/gtest.h>
 

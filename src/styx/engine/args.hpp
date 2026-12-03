@@ -3,6 +3,7 @@
 // styx-engine's command line (feature 2 §8.1 step 2), parsed by hand: no
 // option library, and nothing the parser does not list is accepted.
 
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -12,7 +13,7 @@ namespace styx::engine {
 inline constexpr std::string_view usage_text = "usage: styx-engine --config PATH\n"
                                                "       styx-engine --help | --version\n";
 
-enum class Command { run, help, version };
+enum class Command : std::uint8_t { run, help, version };
 
 struct Args {
     Command command = Command::run;

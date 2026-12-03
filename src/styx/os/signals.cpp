@@ -4,7 +4,7 @@
 #include "styx/os/error.hpp"
 #include "styx/os/fd.hpp"
 
-#include <pthread.h>
+#include <signal.h> // NOLINT(modernize-deprecated-headers): sigaction, pthread_sigmask are POSIX
 #include <sys/signalfd.h>
 #include <unistd.h>
 
@@ -17,12 +17,12 @@ namespace styx::os {
 
 std::expected<void, Error> block_all_signals() noexcept
 {
-    sigset_t all;
+    sigset_t all; // NOLINT(misc-include-cleaner): glibc maps it to a bits/ header
     ::sigfillset(&all);
     // pthread_sigmask returns the error number instead of setting errno.
     int const rc = ::pthread_sigmask(SIG_BLOCK, &all, nullptr);
     if (rc != 0) {
-        return std::unexpected(Error{"pthread_sigmask", rc});
+        return std::unexpected(Error{.call = "pthread_sigmask", .code = rc});
     }
     return {};
 }
@@ -33,23 +33,23 @@ std::expected<void, Error> ignore_sigpipe() noexcept
     sa.sa_handler = SIG_IGN; // NOLINT(cppcoreguidelines-pro-type-union-access): POSIX API
     ::sigemptyset(&sa.sa_mask);
     if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
-        return std::unexpected(Error{"sigaction", errno});
+        return std::unexpected(Error{.call = "sigaction", .code = errno});
     }
     return {};
 }
 
 std::expected<SignalFd, Error> SignalFd::create(std::initializer_list<int> signals) noexcept
 {
-    sigset_t set;
+    sigset_t set; // NOLINT(misc-include-cleaner): glibc maps it to a bits/ header
     ::sigemptyset(&set);
     for (int const s : signals) {
         if (::sigaddset(&set, s) != 0) {
-            return std::unexpected(Error{"sigaddset", errno});
+            return std::unexpected(Error{.call = "sigaddset", .code = errno});
         }
     }
     int const fd = ::signalfd(-1, &set, SFD_CLOEXEC);
     if (fd < 0) {
-        return std::unexpected(Error{"signalfd", errno});
+        return std::unexpected(Error{.call = "signalfd", .code = errno});
     }
     return SignalFd(Fd(fd));
 }
@@ -63,7 +63,7 @@ std::expected<int, Error> SignalFd::wait() const noexcept
             if (errno == EINTR) {
                 continue;
             }
-            return std::unexpected(Error{"read signalfd", errno});
+            return std::unexpected(Error{.call = "read signalfd", .code = errno});
         }
         // The kernel returns whole signalfd_siginfo records only.
         STYX_ASSERT(static_cast<unsigned long>(n) == sizeof info);

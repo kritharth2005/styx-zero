@@ -6,6 +6,7 @@
 #include <cstdio>
 
 namespace styx::testhooks {
+namespace {
 
 // One function with a hook-like symbol name, so the nm scan has a symbol
 // (not only bytes) to find.
@@ -14,6 +15,7 @@ namespace styx::testhooks {
     return x + 1;
 }
 
+} // namespace
 } // namespace styx::testhooks
 
 int main(int argc, char** /*argv*/)

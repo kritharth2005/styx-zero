@@ -19,7 +19,7 @@ std::expected<void, Error> write_all(int fd, std::span<char const> bytes) noexce
             if (errno == EINTR) {
                 continue;
             }
-            return std::unexpected(Error{"write", errno});
+            return std::unexpected(Error{.call = "write", .code = errno});
         }
         bytes = bytes.subspan(static_cast<usize>(n));
     }

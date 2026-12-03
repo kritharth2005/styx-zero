@@ -11,25 +11,29 @@
 // program's own status.
 
 #include <linux/audit.h>
+#include <linux/bpf_common.h>
 #include <linux/filter.h>
 #include <linux/if_tun.h>
+#include <linux/prctl.h>
 #include <linux/seccomp.h>
 #include <net/if.h>
 #include <sched.h>
-#include <sys/ioctl.h>
+#include <signal.h>    // NOLINT(modernize-deprecated-headers): SIGSYS is POSIX
+#include <sys/ioctl.h> // IWYU pragma: keep (_IOW, which TUNSETIFF expands to)
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
-#include <cstring>
+#include <iostream>
 #include <span>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -49,12 +53,12 @@ constexpr unsigned allow = SECCOMP_RET_ALLOW;
 
 sock_filter stmt(unsigned short code, unsigned k)
 {
-    return sock_filter{code, 0, 0, k};
+    return sock_filter{.code = code, .jt = 0, .jf = 0, .k = k};
 }
 
 sock_filter jump(unsigned short code, unsigned k, unsigned char jt, unsigned char jf)
 {
-    return sock_filter{code, jt, jf, k};
+    return sock_filter{.code = code, .jt = jt, .jf = jf, .k = k};
 }
 
 std::vector<sock_filter> build_filter()
@@ -82,7 +86,7 @@ std::vector<sock_filter> build_filter()
 #endif
     // ioctl(fd, TUNSETIFF or TUNSETQUEUE, ...): the request is argument 1;
     // its low 32 bits hold the whole request number.
-    constexpr unsigned arg1_low = offsetof(seccomp_data, args) + sizeof(__u64) +
+    constexpr unsigned arg1_low = offsetof(seccomp_data, args) + sizeof(seccomp_data{}.args[0]) +
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
                                   0;
 #else
@@ -109,23 +113,25 @@ void enter_empty_netns()
     } else if (int const e = errno; ::geteuid() == 0 && ::unshare(CLONE_NEWNET) == 0) {
         how = "new network namespace (root)";
     } else {
-        std::fprintf(stderr,
-                     "styx_seccomp_exec: network namespace: unavailable (%s); "
-                     "the seccomp filter still applies\n",
-                     std::strerror(e));
+        std::cerr << "styx_seccomp_exec: network namespace: unavailable ("
+                  << std::generic_category().message(e) << "); the seccomp filter still applies\n";
         return;
     }
     std::string names;
-    // `struct`: if_nameindex is also the name of the function.
+    // `struct`: if_nameindex is also the name of the function. This tool is
+    // single-threaded, so the call's static state is not shared.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
     if (struct if_nameindex* const list = ::if_nameindex(); list != nullptr) {
+        // The C API returns an array ended by a zero entry.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         for (struct if_nameindex const* p = list; p->if_index != 0; ++p) {
             names += names.empty() ? "" : ",";
             names += p->if_name;
         }
         ::if_freenameindex(list);
     }
-    std::fprintf(stderr, "styx_seccomp_exec: network namespace: %s, interfaces: %s\n", how,
-                 names.c_str());
+    std::cerr << "styx_seccomp_exec: network namespace: " << how << ", interfaces: " << names
+              << '\n';
 }
 
 } // namespace
@@ -134,7 +140,7 @@ int main(int argc, char** argv)
 {
     std::span<char*> const args(argv, static_cast<std::size_t>(argc));
     if (args.size() < 2) {
-        std::fprintf(stderr, "usage: styx_seccomp_exec PROGRAM [ARGS...]\n");
+        std::cerr << "usage: styx_seccomp_exec PROGRAM [ARGS...]\n";
         return 125;
     }
     enter_empty_netns();
@@ -146,9 +152,13 @@ int main(int argc, char** argv)
         return 125;
     }
     if (child == 0) {
-        sock_fprog prog{static_cast<unsigned short>(filter.size()), filter.data()};
-        if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
-            ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) {
+        sock_fprog prog{.len = static_cast<unsigned short>(filter.size()), .filter = filter.data()};
+        // prctl(2) is variadic by definition.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg)
+        bool const filtered = ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+                              ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) == 0;
+        // NOLINTEND(cppcoreguidelines-pro-type-vararg)
+        if (!filtered) {
             std::perror("styx_seccomp_exec: seccomp");
             ::_exit(125);
         }
@@ -165,8 +175,8 @@ int main(int argc, char** argv)
     }
     if (WIFSIGNALED(status)) {
         int const sig = WTERMSIG(status);
-        std::fprintf(stderr, "styx_seccomp_exec: killed by signal %d%s\n", sig,
-                     sig == SIGSYS ? " (SIGSYS: a forbidden system call)" : "");
+        std::cerr << "styx_seccomp_exec: killed by signal " << sig
+                  << (sig == SIGSYS ? " (SIGSYS: a forbidden system call)" : "") << '\n';
         return 128 + sig;
     }
     return WEXITSTATUS(status);

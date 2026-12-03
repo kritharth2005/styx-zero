@@ -1,5 +1,6 @@
 #include "styx/os/flock.hpp"
 
+#include <stdlib.h> // NOLINT(modernize-deprecated-headers): mkdtemp is POSIX
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -26,12 +27,15 @@ protected:
         ::rmdir((dir_ + "/sub").c_str());
         ::rmdir(dir_.c_str());
     }
+    [[nodiscard]] std::string const& dir() const { return dir_; }
+
+private:
     std::string dir_;
 };
 
 TEST_F(FlockTest, SecondLockOnTheSameFileFails)
 {
-    std::string const path = dir_ + "/engine.lock";
+    std::string const path = dir() + "/engine.lock";
     auto first = lock_exclusive(path.c_str());
     ASSERT_TRUE(first.has_value());
     // A second open file description conflicts, as a second engine would.
@@ -43,7 +47,7 @@ TEST_F(FlockTest, SecondLockOnTheSameFileFails)
 
 TEST_F(FlockTest, LockIsReleasedWithTheFd)
 {
-    std::string const path = dir_ + "/engine.lock";
+    std::string const path = dir() + "/engine.lock";
     {
         auto first = lock_exclusive(path.c_str());
         ASSERT_TRUE(first.has_value());
@@ -53,7 +57,7 @@ TEST_F(FlockTest, LockIsReleasedWithTheFd)
 
 TEST_F(FlockTest, LockFileIsPrivate)
 {
-    std::string const path = dir_ + "/engine.lock";
+    std::string const path = dir() + "/engine.lock";
     ASSERT_TRUE(lock_exclusive(path.c_str()).has_value());
     struct stat st{};
     ASSERT_EQ(::stat(path.c_str(), &st), 0);
@@ -62,7 +66,7 @@ TEST_F(FlockTest, LockFileIsPrivate)
 
 TEST_F(FlockTest, MissingDirectoryIsAnOpenError)
 {
-    std::string const path = dir_ + "/missing/engine.lock";
+    std::string const path = dir() + "/missing/engine.lock";
     auto r = lock_exclusive(path.c_str());
     ASSERT_FALSE(r.has_value());
     EXPECT_STREQ(r.error().call, "open");
@@ -71,7 +75,7 @@ TEST_F(FlockTest, MissingDirectoryIsAnOpenError)
 
 TEST_F(FlockTest, EnsureDirectoryIsIdempotent)
 {
-    std::string const sub = dir_ + "/sub";
+    std::string const sub = dir() + "/sub";
     ASSERT_TRUE(ensure_directory(sub.c_str()).has_value());
     ASSERT_TRUE(ensure_directory(sub.c_str()).has_value());
     struct stat st{};
