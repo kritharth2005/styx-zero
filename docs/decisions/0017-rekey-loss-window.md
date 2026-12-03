@@ -1,8 +1,8 @@
 # 0017: The rekey test judges loss around the switch against the background
 
-**Status:** decided by the owner, 2026-12-03 (the two test changes), after
-the first CI run of the netns job. Amends decision 0016's "Calibration, then
-80%".
+**Status:** accepted by the owner, 2026-12-03, with the strict mode below.
+Follows the first CI run of the netns job. Amends decision 0016's
+"Calibration, then 80%".
 **Date:** 2026-12-03
 
 ## Context
@@ -159,9 +159,32 @@ Diagnostics added for the next failure:
 - `rekey_window.py` has unit tests (`NetnsTools.RekeyWindow`, no root, every
   preset).
 
+## Strict where the machine is quiet (owner decision 2026-12-03)
+
+The windowed rule is for shared CI runners. On a quiet machine, §10.4
+stays as written. `STYX_REKEY_STRICT` (read by `tests/netns/run.sh`)
+chooses:
+
+- **`1`, the default:** zero loss anywhere in the main stream, as before
+  this decision. Local runs (`tools/ci/run-local.sh netns`, or `ctest
+  --preset netns` by hand) get it without setting anything. The window
+  analysis still runs and is logged, and duplicates and Styx keypair
+  drops still fail. Only the verdict on loss differs.
+- **`0`:** the windowed rule above. CI's `netns` job sets it on its
+  `ctest` line (`.github/workflows/ci.yml`). The variable crosses `sudo`
+  as an argument to `env`, because `sudo` drops the caller's environment.
+- **Any other value** stops the test with exit 2. A typo never picks a
+  rule silently.
+
+Both modes stream at half the calibrated rate. The default lives in
+`run.sh`, not in the `netns` CMake preset: a preset's `environment` would
+override CI's `STYX_REKEY_STRICT=0`, and presets have no "unless already
+set". The log names the rule in force (`loss rule: strict …` or
+`windowed …`).
+
 ## What §10.4 now means
 
-§10.4 asks for "zero packet loss across the switch". These tests now show:
+§10.4 asks for "zero packet loss across the switch". In CI (`STYX_REKEY_STRICT=0`) these tests now show:
 
 - zero keypair-caused drops at Styx;
 - no loss around the switch beyond what the same stream loses anywhere
@@ -169,7 +192,8 @@ Diagnostics added for the next failure:
 - strict zero loss whenever the stream is otherwise clean.
 
 They do not show zero loss on the wire when the runner itself loses
-packets. They still do not run at true saturation (decision 0016).
+packets. Locally (the strict default) they show zero loss anywhere in the
+stream, as before. Neither mode runs at true saturation (decision 0016).
 
 ## Local runs
 

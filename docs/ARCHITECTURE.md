@@ -478,9 +478,10 @@ feature 2, re-checked in 9):
 - **Memlock:** above 1,498 peers the engine needs `CAP_IPC_LOCK` or a
   higher `LimitMEMLOCK` (D0015).
 - **Interop coverage:** kernel WireGuard cannot be pinned (7.2.14 locally);
-  zero-loss rekey is shown at half a calibrated rate, not at saturation,
-  and on a lossy runner only as "no worse around the switch than elsewhere"
-  plus zero keypair-caused drops (D0016, D0017); mobile WireGuard apps are compatible by construction (F1 A1)
-  but untested.
+  zero-loss rekey is shown at half a calibrated rate, not at saturation.
+  Locally the rule is strict (no loss anywhere). In CI it is only "no worse
+  around the switch than elsewhere" plus zero keypair-caused drops
+  (`STYX_REKEY_STRICT`; D0016, D0017). Mobile WireGuard apps are compatible
+  by construction (F1 A1) but untested.
 - **Path MTU extension:** no decision record yet, and F1 §1.6 forbids
   negotiation in v1 (§6 above).

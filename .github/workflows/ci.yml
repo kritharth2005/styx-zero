@@ -158,8 +158,11 @@ jobs:
       - run: cmake --preset netns
       - run: cmake --build --preset netns
       # On failure, run.sh prints the Styx log, wireguard-go's log and
-      # `wg show` into ctest's output.
-      - run: sudo --preserve-env=PATH env "PATH=$PATH" ctest --preset netns
+      # `wg show` into ctest's output. A shared 2-vCPU runner loses packets
+      # with no rekey involved, so the rekey cases judge loss only around
+      # the rekey against the stream's background; local runs keep the
+      # strict default (decision 0017).
+      - run: sudo --preserve-env=PATH env "PATH=$PATH" STYX_REKEY_STRICT=0 ctest --preset netns
       # Every test's work directory, kept by run.sh under STYX_NETNS_LOGS, on
       # success too: flakes are investigated from their logs (decision
       # 0016), and passing runs record the runner's kernel and loss figures.

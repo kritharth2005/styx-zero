@@ -12,13 +12,18 @@
 # Environment: STYX_NETNS_PEER, STYX_NETNS_STREAM, STYX_NETNS_FLOOD,
 #   STYX_NETNS_CAPTURE (paths), STYX_PYTHON (for transcript),
 #   WIREGUARD_GO (path, for IMPL=wggo), STYX_NETNS_LOGS (optional directory
-#   to keep logs in).
+#   to keep logs in), STYX_REKEY_STRICT (rekey only: 1, the default, fails on
+#   any loss anywhere in the stream, §10.4 as written, for quiet machines;
+#   0 judges loss only around the rekey against the stream's background, for
+#   shared CI runners. Decision 0017).
 #
 # Layout:  ns A: veth 192.0.2.1 (+ .3 for the flood), TUN 10.77.0.1/24, Styx
 #          ns B: veth 192.0.2.2, wg 10.77.0.2/24, stock WireGuard
 set -euo pipefail
 
 scenario=${1:?scenario} impl=${2:?impl} role=${3:-styx}
+strict=${STYX_REKEY_STRICT:-1}
+case $strict in 0 | 1) ;; *) echo "STYX_REKEY_STRICT must be 0 or 1, not '$strict'" >&2; exit 2 ;; esac
 : "${STYX_NETNS_PEER:?}" "${STYX_NETNS_STREAM:?}" "${STYX_NETNS_FLOOD:?}"
 
 id=$(printf '%04x' $(($$ % 65536)))
@@ -309,6 +314,7 @@ rekey() {
         if stream_both_ways "$r" 3 "cal$r"; then best=$r; else break; fi
     done
     ((best > 0)) || fail "no loss-free rate, even 1000 pps"
+    log "loss rule: $( ((strict == 1)) && echo "strict (no loss anywhere)" || echo "windowed (around the rekey, against the background)")"
     local rate=$((best / 2))
     # Run until the first keypair is 150 s old: past REKEY_AFTER_TIME (120 s),
     # through the new handshake and the switch to the new keypair.
@@ -319,7 +325,8 @@ rekey() {
     log "calibrated: best=$best pps, streaming $rate pps both ways for ${secs}s"
     local before
     before=$(count_of ' established| responded')
-    stream_both_ways "$rate" "$secs" main || log "main stream lost packets; checking where"
+    local main_lost=0
+    stream_both_ways "$rate" "$secs" main || { main_lost=1; log "main stream lost packets; checking where"; }
     local after
     after=$(count_of ' established| responded')
     ((after > before)) || fail "no rekey happened during the stream ($before -> $after handshakes)"
@@ -327,6 +334,11 @@ rekey() {
         (($(count_of ' promoted') >= 2)) || fail "the new keypair was never promoted"
     fi
     rekey_window "$rate"
+    # Strict mode (the default): §10.4 as written, no loss anywhere. The
+    # window analysis above still ran, for the log.
+    if ((strict == 1 && main_lost == 1)); then
+        fail "loss in the stream (STYX_REKEY_STRICT=1: no loss allowed anywhere)"
+    fi
 }
 
 # rekey_window RATE: where the main stream's loss fell relative to the rekey.
