@@ -404,7 +404,9 @@ Baselines from Feature 1: receive about 200 cycles over the AEAD, send 3 to 12 c
 | Timer start or cancel | < 50 ns |
 | Pool alloc + free, local, batched | < 10 ns per buffer |
 | SPSC push + pop, uncontended | < 20 ns |
-| MPSC push, 4 producers | < 100 ns |
+| MPSC push, 4 producers back to back, aggregate (wall time over all their pushes) | < 100 ns per push (≥ 10 M pushes/s) |
+
+The MPSC target is the ring's throughput under 4-way contention, not the latency of one producer's push: with 4 producers each push waits on the others, so per producer it costs about 4 times the aggregate figure. Pushes spaced as a worker spaces handshake messages are measured too (`rt/mpsc-gap*` in `bench/`), without a target; decision 0020 has the numbers and the fallback if a profile shows contention on this ring.
 
 Report median and interquartile range over repeated runs, with CPU model, compiler, flags and frequency-scaling state (Hoefler and Belli, *Scientific Benchmarking of Parallel Computing Systems*, SC 2015). A profile that shows an allocation, a lock or a per-packet atomic read-modify-write on a worker is a bug in this feature.
 

@@ -1,8 +1,9 @@
 # 0020: Feature 2 M1, rings, doorbells, seqlock and buffer pool
 
-**Status:** in progress for M1. The seqlock form and the pool's populate
-order are owner decisions (2026-12-03).
-**Date:** 2026-12-03
+**Status:** accepted for M1. The seqlock form and the pool's populate
+order are owner decisions (2026-12-03), and so is reading the MPSC
+target as aggregate throughput (2026-12-04).
+**Date:** 2026-12-03, updated 2026-12-04
 
 ## Context
 
@@ -106,58 +107,87 @@ that case.
 
 ## Benchmarks (§14)
 
-Run: `build/release/bench/styx_bench --cpu 2`, 2026-12-03. Intel Core
+Run: `build/release/bench/styx_bench --cpu 2`, 2026-12-04. Intel Core
 i7-12700H, measuring thread on P-core 2, other threads on P-cores 0, 4,
 6, 8. Governor `powersave` with turbo on (`no_turbo` 0; 400 to 4,600
 MHz), not pinned. GCC 16.2.1, Release, `-O3 -DNDEBUG -ffunction-sections
 -fdata-sections`, pool checks off. Median [Q1, Q3] over 31 repetitions
-(124 for the MPSC push cases). Cycles are user-mode core cycles from
-perf_event_open.
+(124 for the multi-producer MPSC cases). Cycles are user-mode core cycles
+from perf_event_open. The frequency is not fixed, so single-thread
+medians move by up to 2x between runs (`rt/spsc` was 1.5 ns on
+2026-12-03, 1.0 ns here) while the cycle counts stay put.
 
 | Case | Median ns [IQR] | Cycles | §14 target |
 |---|---|---|---|
-| SPSC push + pop, one thread (`rt/spsc`) | 1.5 [1.5, 1.6] | 5 | < 20 ns: met |
-| SPSC notify push + pop (`rt/spsc-notify`) | 12.0 [12.0, 12.4] | 38 | n/a |
-| SPSC, producer and consumer on two cores (`rt/spsc-2core`) | 4.2 [4.1, 4.2] per item | n/a | n/a |
-| MPSC 256 B notify push + pop, one thread (`rt/mpsc-256B`) | 19.4 [19.0, 20.7] | 78 | n/a |
-| MPSC 256 B notify push, 1 producer, consumer draining | 24.9 [23.7, 26.0] | n/a | n/a |
-| MPSC 256 B notify push, 2 producers | 149 [141, 154] | n/a | n/a |
-| MPSC 256 B notify push, 4 producers (`rt/mpsc-push-4p`) | 389 [362, 402] | n/a | < 100 ns: **not met** |
-| Pool alloc + free, local, batches of 32 (`rt/pool`) | 1.6 [1.6, 1.7] per buffer | 6 | < 10 ns: met |
-| Endpoint seqlock load | 5.7 [5.7, 5.7] | 21 | n/a |
-| Endpoint seqlock store | 10.8 [10.8, 10.8] | 40 | n/a |
+| SPSC push + pop, one thread (`rt/spsc`) | 1.0 [1.0, 1.0] | 5 | < 20 ns: met |
+| SPSC notify push + pop (`rt/spsc-notify`) | 8.3 [8.3, 8.7] | 38 | n/a |
+| SPSC, producer and consumer on two cores (`rt/spsc-2core`) | 2.0 [2.0, 2.0] per item | n/a | n/a |
+| MPSC 256 B notify push + pop, one thread (`rt/mpsc-256B`) | 19.1 [18.2, 20.3] | 86 | n/a |
+| Pool alloc + free, local, batches of 32 (`rt/pool`) | 1.4 [1.4, 1.4] per buffer | 6 | < 10 ns: met |
+| Endpoint seqlock load | 4.8 [4.8, 4.8] | 21 | n/a |
+| Endpoint seqlock store | 8.7 [8.7, 9.2] | 40 | n/a |
+
+The multi-producer MPSC cases push 256-byte jobs with notify into a ring
+of 4,096 that never fills, while a consumer on its own core drains it.
+
+| Case | P = 1 | P = 2 | P = 4 |
+|---|---|---|---|
+| Back to back, ns per push as each producer sees it (`rt/mpsc-push-Pp`) | 23.9 [22.1, 25.2] | 137 [131, 143] | 342 [330, 350] |
+| Back to back, ns per push for all producers together (`rt/mpsc-agg-Pp`) | 23.9 [22.1, 25.2] | 69.2 [67.1, 72.5] | **88.6 [85.9, 90.3]**: < 100 ns, met |
+| 500 ns between a producer's pushes (`rt/mpsc-gap500-Pp`) | 109 [106, 111] | n/a | 184 [175, 189] |
+| 2,000 ns between a producer's pushes (`rt/mpsc-gap2000-Pp`) | 112 [110, 114] | n/a | 157 [150, 169] |
 
 Every single-thread `rt/` row made zero heap allocations.
 
-### The 4-producer MPSC push misses §14
+### The MPSC target is aggregate throughput (owner decision, 2026-12-04)
 
-In `rt/mpsc-push-4p`, four producers push back to back into a ring that
-never fills while a consumer drains it. Each producer times its own
-pushes. The cost grows with the number of producers (25, 149, 389 ns for
-1, 2, 4), and a variant with no consumer at all was no faster. So the
-consumer is not the cause: the producers contend with each other for the
-enqueue index's cache line, and a failed CAS retries.
+§14 asked for an MPSC push under 100 ns with 4 producers, and each
+producer's back-to-back push costs 342 ns. Under back-to-back 4-way
+contention the producers queue on the enqueue index's cache line: on
+this machine a bare `compare_exchange_weak` increment of one shared
+counter by 4 threads costs 102 ns per operation and `fetch_add` 42 ns, so
+no "one CAS per push" design reaches 100 ns per producer there.
 
-For scale, on this machine a bare `compare_exchange_weak` increment of
-one shared counter by 4 threads costs 102 ns per operation, and
-`fetch_add` costs 42 ns. That is the floor for any "one CAS per push"
-design under back-to-back 4-way contention, before copying the 256-byte
-job and reading the cell's sequence number. The ring adds about 3.8x on
-top.
+The owner chose option 1 of three (the others: claim slots with
+`fetch_add`, or one SPSC ring per worker). §2's design stays, and §14 now
+states the target as the ring's throughput: wall time over all pushes of
+4 producers pushing back to back, < 100 ns per push (at least 10 M
+pushes per second). That is 88.6 ns here, met, though with a margin of
+only about 11%.
 
-This is left for the owner. Options:
+The gap rows show what a push costs when producers space their pushes,
+as workers do: a worker pushes one job per handshake message, between
+the other packets of its `recvmmsg` batch. With 500 ns gaps (a worker at
+2 M packets per second, every packet a handshake message) a push costs
+184 ns with 4 producers and 109 ns with one. The one-producer figure is
+the cost of a push whose lines were last written by another core: the
+enqueue index (written by the previous producer), and the cell's
+sequence number and the job's four 64-byte lines (last written or read
+by the consumer). It does not depend on the gap (112 ns at 2,000 ns).
+Contention adds the rest, 45 to 75 ns. For scale, a handshake costs the
+handshake thread about 847k cycles (§1), so a worker's push is not what
+limits the handshake rate.
 
-1. Keep §2's design and read the target as aggregate throughput: 389 ns
-   per producer over 4 producers is 97 ns per push in total (10.3 M jobs
-   per second). Workers push handshake messages between `recvmmsg`
-   batches, not back to back, so real contention is lower.
-2. Claim the slot with `fetch_add` instead of a CAS loop, keeping the
-   drop-when-full rule with a margin of W slots. The bare-counter floor
-   falls from 102 to 42 ns. This departs from §2's "one CAS per push".
-3. Give each worker its own SPSC ring to the handshake thread, which
-   polls W rings. A push is then uncontended (12 ns with notify), at the
-   cost of the handshake thread scanning W rings and needing per-worker
-   fairness. This departs from §2's single MPSC ring.
+### Fallback: one SPSC ring per worker
+
+If a profile of the engine shows workers stalled on the handshake ring's
+enqueue index (CAS retries, or cycles in `MpscRing::claim`), replace the
+MPSC ring with one SPSC ring per worker to the handshake thread (option
+3). A push then contends with no other producer: 8.3 ns for a notify
+push and pop on one thread, and still a cold-line cost when the consumer
+has touched the cells, which the 1-producer gap rows put at about 110
+ns. It removes only the contention part, 45 to 75 ns per push in the gap
+rows. It costs:
+
+- the handshake thread polls W rings and needs round-robin fairness
+  between workers, so one flooded worker cannot starve the others;
+- §2's "drop and count" and the under-load rule (depth >= 512) become
+  per-worker counts or a sum over W rings;
+- W rings of 4,096 x 256 B (1 MiB each) instead of one.
+
+Code that pushes handshake jobs goes through `MpscRing::try_push_notify`
+and the consumer through `pop_batch` and `empty_before_sleep`. Keeping
+that surface lets either ring sit behind it.
 
 The M1 gate (the TSan and ASan stress and death tests) does not depend
-on this choice.
+on this.
