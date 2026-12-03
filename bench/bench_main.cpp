@@ -154,6 +154,29 @@ void* operator new[](std::size_t n, std::align_val_t a)
 {
     return ::operator new(n, a);
 }
+// The nothrow forms too (the rt rings and pool allocate with them). Left to
+// the library, they bypass the count, and under ASan they come from ASan's
+// allocator and reach release_memory's free(): alloc-dealloc-mismatch.
+void* operator new(std::size_t n, std::nothrow_t const& /*tag*/) noexcept
+{
+    g_allocations.fetch_add(1, std::memory_order_relaxed);
+    return take_memory(n == 0 ? 1 : n);
+}
+void* operator new[](std::size_t n, std::nothrow_t const& tag) noexcept
+{
+    return ::operator new(n, tag);
+}
+void* operator new(std::size_t n, std::align_val_t a, std::nothrow_t const& /*tag*/) noexcept
+{
+    g_allocations.fetch_add(1, std::memory_order_relaxed);
+    auto const align = static_cast<std::size_t>(a);
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): operator new's own storage
+    return std::aligned_alloc(align, ((n + align - 1) / align) * align);
+}
+void* operator new[](std::size_t n, std::align_val_t a, std::nothrow_t const& tag) noexcept
+{
+    return ::operator new(n, a, tag);
+}
 void operator delete(void* p) noexcept
 {
     release_memory(p);
@@ -183,6 +206,22 @@ void operator delete(void* p, std::size_t /*size*/, std::align_val_t /*align*/) 
     release_memory(p);
 }
 void operator delete[](void* p, std::size_t /*size*/, std::align_val_t /*align*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete(void* p, std::nothrow_t const& /*tag*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete[](void* p, std::nothrow_t const& /*tag*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete(void* p, std::align_val_t /*align*/, std::nothrow_t const& /*tag*/) noexcept
+{
+    release_memory(p);
+}
+void operator delete[](void* p, std::align_val_t /*align*/, std::nothrow_t const& /*tag*/) noexcept
 {
     release_memory(p);
 }
