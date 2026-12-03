@@ -137,6 +137,11 @@ set_tests_properties(Engine.Process PROPERTIES
     ENVIRONMENT "STYX_ENGINE=$<TARGET_FILE:styx-engine>"
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 
+# Feature 2 §10: test-only engine parts. styx_testing (DeterministicRandom)
+# and, with STYX_NETNS_TEST_HOOKS, the styx-engine-testhooks program.
+add_subdirectory(testing)
+add_subdirectory(engine-testhooks)
+
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).
 add_subdirectory(netns)

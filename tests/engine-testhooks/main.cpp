@@ -1,0 +1,46 @@
+// styx-engine-testhooks: styx-engine plus its test hooks (feature 2 A5,
+// §10). Test-only; never installed, never built in a Release configuration.
+
+#include "hooks.hpp"
+
+#include "styx/engine/engine.hpp"
+
+#include "../netns/netns_util.hpp"
+
+#include <cstdlib>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <span>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+std::string read_line(std::string const& path)
+{
+    std::ifstream in(path);
+    std::string line;
+    if (!std::getline(in, line)) {
+        throw std::runtime_error("cannot read " + path);
+    }
+    return line;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    std::set_terminate([] { std::abort(); });
+    try {
+        auto split = styx::testhooks::split_args(std::span(argv, static_cast<std::size_t>(argc)));
+        styx::testhooks::EphemeralRandom rng;
+        if (split.hooks.ephemeral_file) {
+            rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));
+        }
+        return styx::engine::run(split.engine_argv, rng);
+    } catch (std::exception const& e) {
+        std::cerr << "styx-engine-testhooks: " << e.what() << '\n';
+        return 2;
+    }
+}
