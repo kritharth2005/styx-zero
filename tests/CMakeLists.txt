@@ -83,6 +83,14 @@ styx_add_test_executable(styx_os_test
     os/signals_test.cpp)
 target_link_libraries(styx_os_test PRIVATE styx::os)
 
+# Feature 2: the engine's start path. Argument parsing in-process; the
+# program itself (lock, READY=1, signals, restart after SIGKILL) as a
+# process, with $RUNTIME_DIRECTORY pointing at a private directory so no
+# root is needed.
+styx_add_test_executable(styx_engine_test
+    engine/args_test.cpp)
+target_link_libraries(styx_engine_test PRIVATE styx::engine)
+
 # Feature 1 M1: the Python reference implementation's tests (including the
 # XChaCha draft vectors, K2) and a check that tests/vectors/ matches what
 # tools/refimpl/gen_vectors.py produces. Python 3 with the `cryptography`
@@ -121,6 +129,13 @@ add_test(NAME NetnsPeer.TestHooksOnlyInTests
 add_test(NAME NetnsTools.RekeyWindow
     COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/netns
             -p test_rekey_window.py)
+
+add_test(NAME Engine.Process
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/engine
+            -p test_engine_process.py -v)
+set_tests_properties(Engine.Process PROPERTIES
+    ENVIRONMENT "STYX_ENGINE=$<TARGET_FILE:styx-engine>"
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).

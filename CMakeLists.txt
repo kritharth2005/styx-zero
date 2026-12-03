@@ -32,6 +32,8 @@ add_subdirectory(src/styx/crypto)
 add_subdirectory(src/styx/proto)
 add_subdirectory(src/styx/session)
 add_subdirectory(src/styx/os)
+add_subdirectory(src/styx/engine)
+add_subdirectory(src/styx-engine)
 
 if(STYX_BUILD_TESTS)
     enable_testing()
