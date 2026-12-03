@@ -830,73 +830,171 @@ void pin_to(int cpu)
     (void)sched_setaffinity(0, sizeof one, &one);
 }
 
-// P producers on their own cores push `per` jobs each, at the same moment,
-// with push_notify into one MPSC ring that is large enough never to fill,
-// while one consumer (this thread's core) pops concurrently. Each producer
-// times its own pushes, so the figure is the cost of a push under P-way
-// contention on the enqueue index and the cell lines, not the consumer's
-// drain rate (a saturated ring would measure that instead). Target
-// < 100 ns with P = 4 (§14). Reported: the mean over producers of ns per
-// push, median and IQR over repetitions.
+// One repetition of P producers on their own cores pushing `per` jobs each,
+// with push_notify, into one MPSC ring large enough never to fill, while
+// the calling thread (the consumer's core) pops concurrently.
+//
+// gap_ns == 0: the producers push back to back. Each times its whole push
+// loop, so `per_push` is the cost of a push under P-way contention on the
+// enqueue index and the cell lines (a saturated ring would measure the
+// consumer's drain rate instead). `aggregate` is the wall time from the
+// first producer's start to the last one's end over all P * per pushes:
+// the ring's throughput, which §14 targets.
+//
+// gap_ns > 0: before each push a producer spins until gap_ns after its
+// previous push ended, standing in for a worker's receive processing
+// between handshake messages. Each push is timed alone with two clock
+// reads, and the cost of a clock-read pair, measured by the same thread
+// just before, is subtracted. `aggregate` is not meaningful then.
+struct MpscRep {
+    double per_push = 0;  // mean over producers, ns
+    double aggregate = 0; // ns per push, all producers together
+};
+
+MpscRep mpsc_rep(rt::MpscRing<Job256>& ring, unsigned producers, usize per,
+                 std::chrono::nanoseconds gap)
+{
+    using clock = std::chrono::steady_clock;
+    struct Times {
+        clock::time_point t0;
+        clock::time_point t1;
+        double per_push = 0;
+    };
+    std::barrier sync(static_cast<std::ptrdiff_t>(producers) + 1);
+    std::vector<Times> times(producers);
+    std::vector<std::thread> ts;
+    ts.reserve(producers);
+    for (unsigned t = 0; t < producers; ++t) {
+        ts.emplace_back([&, t] {
+            pin_to(g_cpus[t + 1]);
+            Job256 job{};
+            job.bytes.fill(static_cast<u8>(t));
+            Times& me = times[t];
+            auto push = [&] {
+                if (ring.try_push_notify(job) == rt::PushResult::full) {
+                    std::abort(); // sized so this cannot happen
+                }
+            };
+            if (gap.count() == 0) {
+                sync.arrive_and_wait();
+                me.t0 = clock::now();
+                for (usize i = 0; i < per; ++i) {
+                    push();
+                }
+                me.t1 = clock::now();
+                me.per_push =
+                    static_cast<double>((me.t1 - me.t0).count()) / static_cast<double>(per);
+                return;
+            }
+            // The clock-read pair's own cost on this thread, to subtract.
+            clock::duration pair{};
+            for (usize i = 0; i < per; ++i) {
+                auto const a = clock::now();
+                auto const b = clock::now();
+                pair += b - a;
+            }
+            sync.arrive_and_wait();
+            clock::duration in_push{};
+            me.t0 = clock::now();
+            auto next = me.t0;
+            for (usize i = 0; i < per; ++i) {
+                while (clock::now() < next) {
+                }
+                auto const a = clock::now();
+                push();
+                auto const b = clock::now();
+                in_push += b - a;
+                next = b + gap;
+            }
+            me.t1 = clock::now();
+            me.per_push = static_cast<double>((in_push - pair).count()) / static_cast<double>(per);
+        });
+    }
+    Job256 out{};
+    usize got = 0;
+    sync.arrive_and_wait();
+    while (got < per * producers) {
+        got += ring.try_pop(out) ? 1 : 0;
+    }
+    for (auto& t : ts) {
+        t.join();
+    }
+    MpscRep rep;
+    auto first = times[0].t0;
+    auto last = times[0].t1;
+    for (Times const& t : times) {
+        rep.per_push += t.per_push / producers;
+        first = std::min(first, t.t0);
+        last = std::max(last, t.t1);
+    }
+    rep.aggregate =
+        static_cast<double>((last - first).count()) / static_cast<double>(per * producers);
+    return rep;
+}
+
+// The handshake ring (§2) under P producers. Rows:
+//   rt/mpsc-push-Pp  back to back, ns per push as each producer sees it;
+//   rt/mpsc-agg-Pp   back to back, ns per push for all producers together,
+//                    the §14 target (< 100 ns at P = 4);
+//   rt/mpsc-gapG-Pp  P = 1 or 4 producers, G ns between a producer's pushes.
+// Median and IQR over repetitions.
 void bench_rt_mpsc_mt()
 {
     constexpr usize capacity = 4096; // §2: the handshake ring
+    static_assert(std::chrono::steady_clock::period::num == 1 &&
+                      std::chrono::steady_clock::period::den == 1'000'000'000,
+                  "the ns arithmetic below assumes a nanosecond steady_clock");
+    auto run = [&](unsigned producers, std::chrono::nanoseconds gap) {
+        usize const per = capacity / producers;
+        auto ring = must(rt::MpscRing<Job256>::create(capacity));
+        std::vector<double> push;
+        std::vector<double> agg;
+        for (int r = -1; r < g_reps * 4; ++r) {
+            MpscRep const rep = mpsc_rep(ring, producers, per, gap);
+            if (r >= 0) {
+                push.push_back(rep.per_push);
+                agg.push_back(rep.aggregate);
+            }
+        }
+        return std::pair{stat_of(std::move(push)), stat_of(std::move(agg))};
+    };
     for (unsigned const producers : {1U, 2U, 4U}) {
         if (producers + 1 > g_cpus.size()) {
             continue;
         }
-        usize const per = capacity / producers;
-        auto ring = must(rt::MpscRing<Job256>::create(capacity));
-        std::vector<double> ns;
-        for (int r = -1; r < g_reps * 4; ++r) {
-            std::barrier sync(static_cast<std::ptrdiff_t>(producers) + 1);
-            std::vector<double> mine(producers, 0.0);
-            std::vector<std::thread> ts;
-            ts.reserve(producers);
-            for (unsigned t = 0; t < producers; ++t) {
-                ts.emplace_back([&, t] {
-                    pin_to(g_cpus[t + 1]);
-                    Job256 job{};
-                    job.bytes.fill(static_cast<u8>(t));
-                    sync.arrive_and_wait();
-                    auto const t0 = std::chrono::steady_clock::now();
-                    for (usize i = 0; i < per; ++i) {
-                        if (ring.try_push_notify(job) == rt::PushResult::full) {
-                            std::abort(); // sized so this cannot happen
-                        }
-                    }
-                    auto const t1 = std::chrono::steady_clock::now();
-                    mine[t] =
-                        static_cast<double>(
-                            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) /
-                        static_cast<double>(per);
-                });
-            }
-            Job256 out{};
-            usize got = 0;
-            sync.arrive_and_wait();
-            while (got < per * producers) {
-                got += ring.try_pop(out) ? 1 : 0;
-            }
-            for (auto& t : ts) {
-                t.join();
-            }
-            if (r >= 0) {
-                double sum = 0;
-                for (double const v : mine) {
-                    sum += v;
-                }
-                ns.push_back(sum / producers);
-            }
-        }
+        auto const [push, agg] = run(producers, std::chrono::nanoseconds{0});
         Row row;
-        row.name = "rt/mpsc-push-" + std::to_string(producers) + "p";
+        row.name = std::format("rt/mpsc-push-{}p", producers);
         row.bytes_per_op = 256;
-        row.ns = stat_of(ns);
-        row.note = std::format("ns per push, timed by each producer; {} pushes each, consumer "
-                               "draining",
-                               per);
+        row.ns = push;
+        row.note = std::format("ns per push, timed by each producer; {} pushes each back to "
+                               "back, consumer draining",
+                               capacity / producers);
+        g_rows.push_back(row);
+        row.name = std::format("rt/mpsc-agg-{}p", producers);
+        row.ns = agg;
+        row.note = std::format("ns per push, all {} producers together (wall time / {} pushes)",
+                               producers, capacity);
         g_rows.push_back(std::move(row));
+    }
+    // One producer as well: a push that finds its lines cold, without
+    // contention, so the 4p rows can be told apart from it.
+    for (unsigned const producers : {1U, 4U}) {
+        if (producers + 1 > g_cpus.size()) {
+            continue;
+        }
+        for (long const gap : {500L, 2000L}) {
+            auto const [push, agg] = run(producers, std::chrono::nanoseconds{gap});
+            (void)agg;
+            Row row;
+            row.name = std::format("rt/mpsc-gap{}-{}p", gap, producers);
+            row.bytes_per_op = 256;
+            row.ns = push;
+            row.note = std::format("ns per push, each timed alone, clock-pair cost subtracted; "
+                                   "{} ns between a producer's pushes",
+                                   gap);
+            g_rows.push_back(std::move(row));
+        }
     }
 }
 
