@@ -33,6 +33,7 @@ add_subdirectory(src/styx/crypto)
 add_subdirectory(src/styx/proto)
 add_subdirectory(src/styx/session)
 add_subdirectory(src/styx/os)
+add_subdirectory(src/styx/rt)
 add_subdirectory(src/styx/engine)
 add_subdirectory(src/styx-engine)
 # After every directory has defined its targets.
