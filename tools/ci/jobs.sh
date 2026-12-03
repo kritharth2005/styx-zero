@@ -4,7 +4,7 @@
 #
 # Usage: tools/ci/jobs.sh [job...]
 #   jobs: gcc-13/<preset> clang-19/<preset> (preset: debug release asan tsan),
-#         i386 fuzz clang-tidy format xcheck netns. Default: all but netns
+#         i386 fuzz clang-tidy release-audit format xcheck netns. Default: all but netns
 #         (which needs root: run-local.sh starts a privileged container for it).
 set -uo pipefail
 
@@ -36,13 +36,22 @@ run_job() {
         ;;
     fuzz | clang-tidy)
         rm -rf build/fuzz
-        cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 &&
+        # clang-tidy also lints styx-engine-testhooks, built only with hooks on.
+        local hooks=()
+        [[ $1 == clang-tidy ]] && hooks=(-DSTYX_NETNS_TEST_HOOKS=ON)
+        cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 "${hooks[@]}" &&
             cmake --build --preset fuzz &&
             if [[ $1 == fuzz ]]; then
                 ctest --preset fuzz
             else
                 CLANG_TIDY=clang-tidy-19 tools/lint/run-clang-tidy.sh build/fuzz
             fi
+        ;;
+    release-audit)
+        rm -rf build/release
+        CC=gcc-13 CXX=g++-13 cmake --preset release &&
+            cmake --build --preset release &&
+            ctest --preset release -L release-audit
         ;;
     format) CLANG_FORMAT=clang-format-19 tools/lint/check-format.sh ;;
     xcheck) tools/xcheck/run.sh ;;
@@ -65,7 +74,7 @@ all=()
 for c in gcc-13 clang-19; do
     for p in debug release asan tsan; do all+=("$c/$p"); done
 done
-all+=(i386 fuzz clang-tidy format xcheck)
+all+=(i386 fuzz clang-tidy release-audit format xcheck)
 (($#)) && all=("$@")
 
 failed=0

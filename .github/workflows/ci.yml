@@ -1,7 +1,7 @@
 # Feature 1, M0 gate: every preset on GCC and Clang at the minimum supported
 # versions (CLAUDE.md: GCC 13+, Clang 19+; decisions 0004, 0011), the 32-bit
 # integer-width build (feature 1, A3), the libFuzzer build, clang-tidy and
-# clang-format.
+# clang-format. Feature 2 M0 adds the release-audit job.
 # Tests needing root (label "netns", feature 1 M5) run in their own job.
 name: ci
 
@@ -93,11 +93,34 @@ jobs:
       # The fuzz preset's compile database is the only one that contains every
       # first-party source (tests, the UBSan canary and the fuzz targets). It
       # is built so liburcu's installed headers and HACL*'s config.h exist.
-      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
+      # STYX_NETNS_TEST_HOOKS=ON adds styx-engine-testhooks and its hooks
+      # (tests/engine-testhooks/), which no other lint build compiles.
+      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 -DSTYX_NETNS_TEST_HOOKS=ON
       - run: cmake --build --preset fuzz
       - run: tools/lint/run-clang-tidy.sh build/fuzz
         env:
           CLANG_TIDY: clang-tidy-19
+
+  release-audit:
+    # Feature 2 §10 (CF-1 to CF-3; CLAUDE.md invariant 11): the release
+    # styx-engine refuses --test-ephemeral without opening a socket or TUN
+    # device, contains no test-hook names, and uses only the system random
+    # source. Decision 0019.
+    name: release audit (gcc-13 / release)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-13
+      CXX: g++-13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain
+        # binutils: strings and nm for the denylist scan.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography gcc-13 g++-13 binutils
+      - run: cmake --preset release
+      - run: cmake --build --preset release
+      - run: ctest --preset release -L release-audit
 
   xcheck:
     # The golden handshake vectors against wireguard-go (tools/xcheck,
