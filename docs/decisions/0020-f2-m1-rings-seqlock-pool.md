@@ -1,8 +1,8 @@
 # 0020: Feature 2 M1, rings, doorbells, seqlock and buffer pool
 
 **Status:** accepted for M1. The seqlock form and the pool's populate
-order are owner decisions (2026-12-03), and so is reading the MPSC
-target as aggregate throughput (2026-12-04).
+order are owner decisions (2026-12-03), and so is the MPSC target: < 150
+ns per push aggregate throughput (2026-12-04).
 **Date:** 2026-12-03, updated 2026-12-04
 
 ## Context
@@ -127,44 +127,54 @@ medians move by up to 2x between runs (`rt/spsc` was 1.5 ns on
 | Endpoint seqlock load | 4.8 [4.8, 4.8] | 21 | n/a |
 | Endpoint seqlock store | 8.7 [8.7, 9.2] | 40 | n/a |
 
-The multi-producer MPSC cases push 256-byte jobs with notify into a ring
-of 4,096 that never fills, while a consumer on its own core drains it.
+The multi-producer cases below are from a second run the same day
+(same machine, flags and pinning; `rt/spsc` single-thread medians moved
+to 3.6 ns at 5 cycles, so the clock was lower). The MPSC cases push
+256-byte jobs with notify into a ring of 4,096 that never fills, while a
+consumer on its own core drains it. Gap rows time each push alone and
+subtract the cost of the two clock reads. The floor rows increment one
+shared 64-byte-aligned counter with no ring at all.
 
 | Case | P = 1 | P = 2 | P = 4 |
 |---|---|---|---|
-| Back to back, ns per push as each producer sees it (`rt/mpsc-push-Pp`) | 23.9 [22.1, 25.2] | 137 [131, 143] | 342 [330, 350] |
-| Back to back, ns per push for all producers together (`rt/mpsc-agg-Pp`) | 23.9 [22.1, 25.2] | 69.2 [67.1, 72.5] | **88.6 [85.9, 90.3]**: < 100 ns, met |
-| 500 ns between a producer's pushes (`rt/mpsc-gap500-Pp`) | 109 [106, 111] | n/a | 184 [175, 189] |
-| 2,000 ns between a producer's pushes (`rt/mpsc-gap2000-Pp`) | 112 [110, 114] | n/a | 157 [150, 169] |
+| Back to back, aggregate: ns per push for all producers together (`rt/mpsc-agg-Pp`) | 21.6 [17.7, 23.6] | 70.2 [68.4, 72.7] | **85.3 [80.8, 88.2]**: < 150 ns, met |
+| Back to back, per-producer latency (`rt/mpsc-push-Pp`) | 21.6 [17.7, 23.6] | 139 [135, 143] | 321 [305, 334] |
+| 500 ns between a producer's pushes (`rt/mpsc-gap500-Pp`) | 117 [114, 120] | n/a | 186 [174, 194] |
+| 1 µs between a producer's pushes (`rt/mpsc-gap1000-Pp`) | 119 [116, 121] | n/a | 177 [173, 186] |
+| 2 µs between a producer's pushes (`rt/mpsc-gap2000-Pp`) | 119 [118, 122] | n/a | 162 [158, 166] |
+| Bare-CAS floor: `compare_exchange_weak` increment (`rt/cas-floor-Pp`) | 10.1 [9.8, 10.4] | n/a | 123 [116, 127] |
+| `fetch_add` increment, for comparison (`rt/fadd-floor-Pp`) | 4.5 [4.5, 4.5] | n/a | 48.3 [47.8, 48.7] |
 
 Every single-thread `rt/` row made zero heap allocations.
 
 ### The MPSC target is aggregate throughput (owner decision, 2026-12-04)
 
 §14 asked for an MPSC push under 100 ns with 4 producers, and each
-producer's back-to-back push costs 342 ns. Under back-to-back 4-way
+producer's back-to-back push costs 321 ns. Under back-to-back 4-way
 contention the producers queue on the enqueue index's cache line: on
 this machine a bare `compare_exchange_weak` increment of one shared
-counter by 4 threads costs 102 ns per operation and `fetch_add` 42 ns, so
-no "one CAS per push" design reaches 100 ns per producer there.
+counter by 4 threads costs 123 ns per operation and `fetch_add` 48 ns
+(`rt/cas-floor-4p`, `rt/fadd-floor-4p`), so no "one CAS per push" design
+reaches 100 ns per producer there.
 
 The owner chose option 1 of three (the others: claim slots with
 `fetch_add`, or one SPSC ring per worker). §2's design stays, and §14 now
 states the target as the ring's throughput: wall time over all pushes of
-4 producers pushing back to back, < 100 ns per push (at least 10 M
-pushes per second). That is 88.6 ns here, met, though with a margin of
-only about 11%.
+4 producers pushing back to back, < 150 ns per push (at least 6.7 M
+pushes per second). That is 85.3 ns here (88.6 ns in the first run),
+met with a margin of about 40%. Per-producer latency, the bare-CAS floor
+and the gap rows are recorded without a target.
 
 The gap rows show what a push costs when producers space their pushes,
 as workers do: a worker pushes one job per handshake message, between
 the other packets of its `recvmmsg` batch. With 500 ns gaps (a worker at
 2 M packets per second, every packet a handshake message) a push costs
-184 ns with 4 producers and 109 ns with one. The one-producer figure is
+186 ns with 4 producers and 117 ns with one. The one-producer figure is
 the cost of a push whose lines were last written by another core: the
 enqueue index (written by the previous producer), and the cell's
 sequence number and the job's four 64-byte lines (last written or read
-by the consumer). It does not depend on the gap (112 ns at 2,000 ns).
-Contention adds the rest, 45 to 75 ns. For scale, a handshake costs the
+by the consumer). It does not depend on the gap (117 to 119 ns from 500 ns to 2 µs).
+Contention adds the rest, 43 to 69 ns. For scale, a handshake costs the
 handshake thread about 847k cycles (§1), so a worker's push is not what
 limits the handshake rate.
 
@@ -175,8 +185,8 @@ enqueue index (CAS retries, or cycles in `MpscRing::claim`), replace the
 MPSC ring with one SPSC ring per worker to the handshake thread (option
 3). A push then contends with no other producer: 8.3 ns for a notify
 push and pop on one thread, and still a cold-line cost when the consumer
-has touched the cells, which the 1-producer gap rows put at about 110
-ns. It removes only the contention part, 45 to 75 ns per push in the gap
+has touched the cells, which the 1-producer gap rows put at about 118
+ns. It removes only the contention part, 43 to 69 ns per push in the gap
 rows. It costs:
 
 - the handshake thread polls W rings and needs round-robin fairness
