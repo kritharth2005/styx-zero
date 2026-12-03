@@ -68,7 +68,7 @@ void produce(StressState& st, u32 producer, u32 count, Push& push)
             std::this_thread::yield();
             r = push(producer, Item{.producer = producer, .seq = i});
         }
-        if (r == PushResult::pushed_was_empty) {
+        if (r == PushResult::pushed_wake) {
             st.bell.ring();
             st.wakes.fetch_add(1, std::memory_order_relaxed);
         }

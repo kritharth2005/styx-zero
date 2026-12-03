@@ -2,14 +2,16 @@
 
 // A consumer's doorbell (feature 2 §2): an eventfd the consumer waits on in
 // epoll. Producers ring it only after a push reported
-// PushResult::pushed_was_empty, so a busy consumer costs no system calls.
+// PushResult::pushed_wake, so a busy consumer costs no system calls.
 //
 // Sleeping without losing a wakeup, consumer side:
 //   drain(); pop until empty; if (ring.empty_before_sleep()) wait on fd().
-// empty_before_sleep() and the producer's notify push form a Dekker pair
-// (each does a sequentially consistent store, then a sequentially
-// consistent load of the other side's index), so either the consumer sees
-// the new item or the producer sees the empty ring and rings.
+// empty_before_sleep() announces the consumer's position, then looks for
+// the next element; a notify push publishes its element, then reads the
+// announced position. Each side does a sequentially consistent store and
+// then a sequentially consistent load of the other side's variable (a
+// Dekker pair), so either the consumer sees the new element or the
+// producer sees the announcement and rings.
 
 #include "styx/os/error.hpp"
 #include "styx/os/eventfd.hpp"

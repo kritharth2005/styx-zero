@@ -194,6 +194,18 @@ public:
     // Takes every buffer other threads have returned.
     void reclaim() noexcept;
 
+    // Before the owner sleeps with a source paused for lack of buffers
+    // (§5.3): announces the wait on both return rings, then returns true if
+    // nothing has been returned since the last drain. After it returns
+    // true, the next free_remote of either class reports a wakeup.
+    [[nodiscard]] bool nothing_returned_before_sleep() noexcept
+    {
+        check_owner();
+        bool const small_empty = returns(cls(SizeClass::small)).empty_before_sleep();
+        bool const large_empty = returns(cls(SizeClass::large)).empty_before_sleep();
+        return small_empty && large_empty;
+    }
+
     // Buffers of class `c` on the local stack (not counting returns not
     // yet drained).
     [[nodiscard]] u32 available(SizeClass c) const noexcept { return cls(c).top; }
@@ -201,7 +213,8 @@ public:
     // --- any thread that owns the buffer -------------------------------------
 
     // Frees a buffer from a thread other than the owner. Returns true if
-    // the return ring was empty, so the owner may be paused waiting for
+    // the owner drained its returns and announced it was going to sleep
+    // (nothing_returned_before_sleep), so it may be paused waiting for
     // buffers (§5.3) and its doorbell must be rung.
     [[nodiscard]] bool free_remote(BufId id) noexcept
     {
@@ -211,7 +224,7 @@ public:
         // The ring holds every buffer of the class: full means a double
         // free (or a corrupt id) in a build without generations.
         STYX_ASSERT(r != PushResult::full);
-        return r == PushResult::pushed_was_empty;
+        return r == PushResult::pushed_wake;
     }
 
     // The whole buffer: headroom, payload and tailroom.

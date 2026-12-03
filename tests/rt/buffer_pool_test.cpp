@@ -158,9 +158,19 @@ TEST_F(BufferPoolTest, RemoteFreeReturnsBuffersAndReportsTheWakeup)
     EXPECT_TRUE(wake_a);  // the return ring was empty: ring the owner's doorbell
     EXPECT_FALSE(wake_b); // already non-empty
     // The owner drains the return ring when its own stack is empty.
-    EXPECT_TRUE(pool.alloc(SizeClass::small).has_value());
-    EXPECT_TRUE(pool.alloc(SizeClass::small).has_value());
+    BufId const a2 = take(pool, SizeClass::small);
+    BufId const b2 = take(pool, SizeClass::small);
     EXPECT_FALSE(pool.alloc(SizeClass::small).has_value());
+
+    // Paused on an empty pool, the owner announces it will sleep; the next
+    // remote free (of either class) must report the wakeup.
+    EXPECT_TRUE(pool.nothing_returned_before_sleep());
+    bool wake_a2 = false;
+    std::thread again([&] { wake_a2 = pool.free_remote(a2); });
+    again.join();
+    EXPECT_TRUE(wake_a2);
+    EXPECT_FALSE(pool.nothing_returned_before_sleep()); // a2 is waiting in the ring
+    pool.free(b2);
 }
 
 // Owner and another thread pass 10^6 buffers back and forth: the owner

@@ -7,15 +7,20 @@
 // A push claims a slot with one compare-and-swap on the shared enqueue
 // index (retried only when another producer won the same slot), copies the
 // element in and publishes it with a release store of the cell's sequence
-// number. A pop does no atomic read-modify-write: the consumer owns the
-// dequeue index, checks the cell's sequence number (acquire), copies the
-// element out and hands the cell back with a release store.
+// number. A pop does no atomic read-modify-write and writes no shared index:
+// the consumer keeps its position privately, checks the cell's sequence
+// number (acquire), copies the element out and hands the cell back with a
+// release store.
 //
 // try_push_notify publishes with a sequentially consistent store and then
-// loads the dequeue index, to report whether the consumer was waiting for
-// exactly this cell (doorbell.hpp). If an earlier producer has claimed a
-// slot but not yet published it, the consumer is waiting for that one, and
-// that producer reports the wakeup when it publishes.
+// loads the position the consumer last announced before sleeping
+// (empty_before_sleep), to report whether the consumer is waiting for
+// exactly this cell (doorbell.hpp). The announcement is written only when
+// the consumer is about to sleep, so its cache line stays shared in every
+// producer's cache instead of moving on every pop (measured: one producer's
+// notify push fell from 45 to about 16 ns, decision 0020). If an earlier
+// producer has claimed a slot but not yet published it, the consumer is
+// waiting for that one, and that producer reports the wakeup.
 //
 // Elements are trivially copyable; capacity is a power of two. Storage is
 // allocated once, by create(), at startup.
@@ -82,8 +87,8 @@ public:
         usize const pos = cell->seq.load(std::memory_order_relaxed);
         cell->value = v;
         cell->seq.store(pos + 1, std::memory_order_seq_cst);
-        usize const d = shared_->consumer.dequeue.load(std::memory_order_seq_cst);
-        return d == pos ? PushResult::pushed_was_empty : PushResult::pushed;
+        usize const w = shared_->waiting.pos.load(std::memory_order_seq_cst);
+        return w == pos ? PushResult::pushed_wake : PushResult::pushed;
     }
 
     // --- consumer thread only ---------------------------------------------
@@ -91,14 +96,14 @@ public:
     [[nodiscard]] bool try_pop(T& out) noexcept
     {
         Consumer& c = shared_->consumer;
-        usize const pos = c.dequeue.load(std::memory_order_relaxed);
+        usize const pos = c.dequeue;
         Cell& cell = cells_[pos & mask_];
         if (cell.seq.load(std::memory_order_acquire) != pos + 1) {
             return false; // empty, or the producer of this cell has not published yet
         }
         out = cell.value;
         cell.seq.store(pos + mask_ + 1, std::memory_order_release);
-        c.dequeue.store(pos + 1, std::memory_order_relaxed);
+        c.dequeue = pos + 1;
         return true;
     }
 
@@ -106,7 +111,7 @@ public:
     [[nodiscard]] usize pop_batch(std::span<T> out) noexcept
     {
         Consumer& c = shared_->consumer;
-        usize const start = c.dequeue.load(std::memory_order_relaxed);
+        usize const start = c.dequeue;
         usize n = 0;
         while (n < out.size()) {
             usize const pos = start + n;
@@ -118,21 +123,19 @@ public:
             cell.seq.store(pos + mask_ + 1, std::memory_order_release);
             ++n;
         }
-        if (n > 0) {
-            c.dequeue.store(start + n, std::memory_order_relaxed);
-        }
+        c.dequeue = start + n;
         return n;
     }
 
-    // True if the next cell is not published, checked so that a producer's
-    // concurrent try_push_notify of that cell either is seen here or
-    // reports pushed_was_empty. Call before sleeping; costs one locked
-    // instruction.
+    // Announces that the consumer is about to sleep waiting for its next
+    // cell, then returns true if that cell is still unpublished. A
+    // producer's concurrent try_push_notify of that cell either is seen
+    // here or reports pushed_wake (a Dekker pair of sequentially consistent
+    // stores and loads). Call before sleeping; costs one xchg.
     [[nodiscard]] bool empty_before_sleep() noexcept
     {
-        Consumer& c = shared_->consumer;
-        // An RMW, not a fence: GCC rejects fences under TSan (decision 0020).
-        usize const pos = c.dequeue.fetch_add(0, std::memory_order_seq_cst);
+        usize const pos = shared_->consumer.dequeue;
+        shared_->waiting.pos.store(pos, std::memory_order_seq_cst);
         return cells_[pos & mask_].seq.load(std::memory_order_seq_cst) != pos + 1;
     }
 
@@ -145,11 +148,18 @@ private:
         std::atomic<usize> enqueue{0}; // CAS by any producer
     };
     struct alignas(cache_line) Consumer {
-        std::atomic<usize> dequeue{0}; // written by the consumer, read by notify pushes
+        usize dequeue = 0; // consumer-private
+    };
+    struct alignas(cache_line) Waiting {
+        // The consumer's position when it last prepared to sleep; written by
+        // the consumer only then, read by notify pushes. Starts at 0: a new
+        // ring's consumer counts as waiting for the first element.
+        std::atomic<usize> pos{0};
     };
     struct Shared {
         Producers producers;
         Consumer consumer;
+        Waiting waiting;
     };
 
     MpscRing(std::unique_ptr<Shared> shared,

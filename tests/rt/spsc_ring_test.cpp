@@ -39,10 +39,10 @@ TEST(SpscRingTest, FifoUntilFullThenRefuses)
     EXPECT_FALSE(r.try_pop(v));
 }
 
-TEST(SpscRingTest, ReportsTheEmptyToNonEmptyTransition)
+TEST(SpscRingTest, ReportsTheWakeupWhenTheConsumerWaits)
 {
     auto r = test::must(SpscRing<u32>::create(8));
-    EXPECT_EQ(r.try_push_notify(1), PushResult::pushed_was_empty);
+    EXPECT_EQ(r.try_push_notify(1), PushResult::pushed_wake);
     EXPECT_EQ(r.try_push_notify(2), PushResult::pushed);
     u32 v = 0;
     ASSERT_TRUE(r.try_pop(v));
@@ -50,8 +50,22 @@ TEST(SpscRingTest, ReportsTheEmptyToNonEmptyTransition)
     ASSERT_TRUE(r.try_pop(v));
     ASSERT_TRUE(r.try_pop(v));
     EXPECT_TRUE(r.empty_before_sleep());
-    EXPECT_EQ(r.try_push_notify(4), PushResult::pushed_was_empty);
+    EXPECT_EQ(r.try_push_notify(4), PushResult::pushed_wake);
     EXPECT_FALSE(r.empty_before_sleep());
+}
+
+// A consumer that drained the ring but did not announce a sleep is still
+// running and will look again: no bell, no system call.
+TEST(SpscRingTest, BusyConsumerIsNotRung)
+{
+    auto r = test::must(SpscRing<u32>::create(8));
+    EXPECT_EQ(r.try_push_notify(1), PushResult::pushed_wake); // new ring: consumer waits
+    u32 v = 0;
+    ASSERT_TRUE(r.try_pop(v));
+    EXPECT_EQ(r.try_push_notify(2), PushResult::pushed); // drained, but not asleep
+    ASSERT_TRUE(r.try_pop(v));
+    EXPECT_TRUE(r.empty_before_sleep());
+    EXPECT_EQ(r.try_push_notify(3), PushResult::pushed_wake);
 }
 
 TEST(SpscRingTest, WrapsAroundManyTimes)

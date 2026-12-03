@@ -12,9 +12,12 @@
 // Two pushes:
 //   try_push         a release store of the index. Plain mov on x86-64.
 //   try_push_notify  a sequentially consistent store (xchg on x86-64, about
-//                    20 cycles) and a load of the consumer's index, to report
-//                    whether the ring was empty (doorbell.hpp explains why
-//                    that needs the store-load order).
+//                    20 cycles) and a load of the position the consumer
+//                    announced before it last slept, to report whether the
+//                    consumer is waiting for this element (doorbell.hpp
+//                    explains why that needs the store-load order). The
+//                    announcement is written only before sleeping, so its
+//                    line does not move on every pop.
 // Elements are trivially copyable and copied in and out; capacity is a
 // power of two. Storage is allocated once, by create(), at startup.
 
@@ -76,9 +79,8 @@ public:
         }
         cells_[h & mask_] = v;
         p.head.store(h + 1, std::memory_order_seq_cst);
-        usize const t = shared_->consumer.tail.load(std::memory_order_seq_cst);
-        p.cached_tail = t;
-        return t == h ? PushResult::pushed_was_empty : PushResult::pushed;
+        usize const w = shared_->waiting.pos.load(std::memory_order_seq_cst);
+        return w == h ? PushResult::pushed_wake : PushResult::pushed;
     }
 
     // --- consumer thread only ---------------------------------------------
@@ -117,14 +119,16 @@ public:
         return n;
     }
 
-    // True if the ring is empty, checked so that a producer's concurrent
-    // try_push_notify either is seen here or reports pushed_was_empty.
-    // Call before sleeping; costs one locked instruction.
+    // Announces that the consumer is about to sleep waiting for its next
+    // element, then returns true if the ring is still empty. A producer's
+    // concurrent try_push_notify either is seen here or reports pushed_wake
+    // (a Dekker pair of sequentially consistent stores and loads). Call
+    // before sleeping; costs one xchg.
     [[nodiscard]] bool empty_before_sleep() noexcept
     {
         Consumer& c = shared_->consumer;
-        // An RMW, not a fence: GCC rejects fences under TSan (decision 0020).
-        usize const t = c.tail.fetch_add(0, std::memory_order_seq_cst);
+        usize const t = c.tail.load(std::memory_order_relaxed);
+        shared_->waiting.pos.store(t, std::memory_order_seq_cst);
         c.cached_head = shared_->producer.head.load(std::memory_order_seq_cst);
         return t == c.cached_head;
     }
@@ -139,9 +143,16 @@ private:
         std::atomic<usize> tail{0}; // written by the consumer
         usize cached_head = 0;      // consumer-local
     };
+    struct alignas(cache_line) Waiting {
+        // The consumer's position when it last prepared to sleep; written by
+        // the consumer only then, read by notify pushes. Starts at 0: a new
+        // ring's consumer counts as waiting for the first element.
+        std::atomic<usize> pos{0};
+    };
     struct Shared {
         Producer producer;
         Consumer consumer;
+        Waiting waiting;
     };
 
     SpscRing(std::unique_ptr<Shared> shared,
