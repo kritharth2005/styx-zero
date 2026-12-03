@@ -7,6 +7,9 @@
 # Usage: tools/ci/run-local.sh [job...]   (jobs: see tools/ci/jobs.sh)
 #   TSAN_LAUNCH  optional wrapper for the tsan ctest step (e.g. "setarch -R"),
 #                for hosts whose vm.mmap_rnd_bits cannot be lowered.
+#   CTEST_PARALLEL_LEVEL, CMAKE_BUILD_PARALLEL_LEVEL, JOBS  optional limits on
+#                test, build and clang-tidy parallelism, passed to jobs.sh,
+#                for hosts short of memory.
 #
 # The netns job (run it on its own: tools/ci/run-local.sh netns) starts a
 # --privileged container as root. That changes the HOST kernel: the
@@ -37,6 +40,9 @@ done
 docker run --rm \
     -v "$root:/repo:ro" -v "$root/build/ci-logs:/logs" \
     -e LOGS=/logs -e TSAN_LAUNCH="${TSAN_LAUNCH:-}" \
+    -e CTEST_PARALLEL_LEVEL="${CTEST_PARALLEL_LEVEL:-}" \
+    -e CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-}" \
+    -e JOBS="${JOBS:-}" \
     "${run_as[@]}" -e HOME=/tmp \
     styx-ci:24.04 bash -c '
         git config --global --add safe.directory "*"

@@ -6,11 +6,21 @@
 #   jobs: gcc-13/<preset> clang-19/<preset> (preset: debug release asan tsan),
 #         i386 fuzz clang-tidy release-audit format xcheck netns. Default: all but netns
 #         (which needs root: run-local.sh starts a privileged container for it).
+#   CTEST_PARALLEL_LEVEL  optional: ctest -j, overriding the presets' 8
+#   CMAKE_BUILD_PARALLEL_LEVEL, JOBS  optional: build and clang-tidy jobs
+#   (all three are for hosts short of memory; CI leaves them unset)
 set -uo pipefail
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 logs=${LOGS:-/tmp/styx-ci-logs}
 mkdir -p "$logs"
+# run-local.sh passes these through even when unset on the host; an empty
+# CTEST_PARALLEL_LEVEL means "all CPUs" to CMake 3.29+, so drop empty ones.
+for v in CTEST_PARALLEL_LEVEL CMAKE_BUILD_PARALLEL_LEVEL JOBS; do
+    [[ -z ${!v:-} ]] && unset "$v"
+done
+ctest_j=()
+[[ -n ${CTEST_PARALLEL_LEVEL:-} ]] && ctest_j=(-j "$CTEST_PARALLEL_LEVEL")
 
 preset_job() { # <cc> <cxx> <preset>
     local launch=()
@@ -20,7 +30,7 @@ preset_job() { # <cc> <cxx> <preset>
     rm -rf "build/$3"
     CC=$1 CXX=$2 cmake --preset "$3" &&
         cmake --build --preset "$3" &&
-        "${launch[@]}" ctest --preset "$3"
+        "${launch[@]}" ctest --preset "$3" "${ctest_j[@]}"
 }
 
 run_job() {
@@ -32,7 +42,7 @@ run_job() {
         CC=gcc-13 CXX=g++-13 cmake --preset i386 &&
             cmake --build --preset i386 &&
             file build/i386/tests/styx_core_test | tee /dev/stderr | grep -q 'ELF 32-bit' &&
-            ctest --preset i386
+            ctest --preset i386 "${ctest_j[@]}"
         ;;
     fuzz | clang-tidy)
         rm -rf build/fuzz
@@ -42,7 +52,7 @@ run_job() {
         cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 "${hooks[@]}" &&
             cmake --build --preset fuzz &&
             if [[ $1 == fuzz ]]; then
-                ctest --preset fuzz
+                ctest --preset fuzz "${ctest_j[@]}"
             else
                 CLANG_TIDY=clang-tidy-19 tools/lint/run-clang-tidy.sh build/fuzz
             fi
@@ -51,7 +61,7 @@ run_job() {
         rm -rf build/release
         CC=gcc-13 CXX=g++-13 cmake --preset release &&
             cmake --build --preset release &&
-            ctest --preset release -L release-audit
+            ctest --preset release -L release-audit "${ctest_j[@]}"
         ;;
     format) CLANG_FORMAT=clang-format-19 tools/lint/check-format.sh ;;
     xcheck) tools/xcheck/run.sh ;;
@@ -61,7 +71,7 @@ run_job() {
         rm -rf build/netns
         cmake --preset netns &&
             cmake --build --preset netns &&
-            ctest --preset netns
+            ctest --preset netns "${ctest_j[@]}"
         local rc=$?
         cp -r build/netns/tests/netns/logs "$logs/netns-logs" 2>/dev/null || true
         return $rc
