@@ -31,6 +31,7 @@ add_subdirectory(src/styx/crypto/generated/hacl)
 add_subdirectory(src/styx/crypto)
 add_subdirectory(src/styx/proto)
 add_subdirectory(src/styx/session)
+add_subdirectory(src/styx/os)
 
 if(STYX_BUILD_TESTS)
     enable_testing()

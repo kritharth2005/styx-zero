@@ -75,6 +75,14 @@ if(STYX_SANITIZE MATCHES "undefined")
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endif()
 
+# Feature 2: the engine's system-call layer.
+styx_add_test_executable(styx_os_test
+    os/fd_test.cpp
+    os/flock_test.cpp
+    os/sd_notify_test.cpp
+    os/signals_test.cpp)
+target_link_libraries(styx_os_test PRIVATE styx::os)
+
 # Feature 1 M1: the Python reference implementation's tests (including the
 # XChaCha draft vectors, K2) and a check that tests/vectors/ matches what
 # tools/refimpl/gen_vectors.py produces. Python 3 with the `cryptography`

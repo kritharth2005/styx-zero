@@ -38,8 +38,8 @@ TEST(DispatchTest, InitialisedBeforeMain)
 TEST(DispatchTest, ExplicitInitIsIdempotent)
 {
     auto const flags = [] {
-        return std::array{EverCrypt_AutoConfig2_has_avx(),  EverCrypt_AutoConfig2_has_avx2(),
-                          EverCrypt_AutoConfig2_has_bmi2(), EverCrypt_AutoConfig2_has_adx(),
+        return std::array{EverCrypt_AutoConfig2_has_avx(),    EverCrypt_AutoConfig2_has_avx2(),
+                          EverCrypt_AutoConfig2_has_bmi2(),   EverCrypt_AutoConfig2_has_adx(),
                           EverCrypt_AutoConfig2_has_vec128(), EverCrypt_AutoConfig2_has_vec256()};
     };
     auto const before = flags();
