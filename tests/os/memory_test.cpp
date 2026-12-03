@@ -1,10 +1,15 @@
 #include "styx/os/memory.hpp"
 
+#include "styx/core/types.hpp"
+#include "styx/os/error.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <ios>
+#include <span>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -24,6 +29,7 @@ Smaps smaps_of(void const* addr)
 {
     std::ifstream f("/proc/self/smaps");
     std::ostringstream want;
+    // NOLINTNEXTLINE(*-reinterpret-cast): printing an address, not dereferencing it
     want << std::hex << reinterpret_cast<std::uintptr_t>(addr) << '-';
     Smaps s;
     bool in = false;
@@ -59,9 +65,10 @@ bool thp_possible()
 
 TEST(PacketMemoryTest, RoundsToHugePagesAndAligns)
 {
-    auto m = PacketMemory::map(3 * 1024 * 1024 + 1);
+    auto m = PacketMemory::map((usize{3} * 1024 * 1024) + 1);
     ASSERT_TRUE(m.has_value()) << describe(m.error());
     EXPECT_EQ(m->size(), usize{4} * 1024 * 1024);
+    // NOLINTNEXTLINE(*-reinterpret-cast): checking alignment, not dereferencing
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(m->data()) % PacketMemory::alignment, 0U);
 }
 
@@ -77,8 +84,9 @@ TEST(PacketMemoryTest, IsPopulatedWritableAndExcludedFromCoreDumps)
     if (thp_possible()) {
         EXPECT_NE(before.vm_flags.find(" hg "), std::string::npos) << before.vm_flags;
     }
-    std::memset(m->data(), 0xA5, m->size());
-    EXPECT_EQ(m->data()[m->size() - 1], 0xA5);
+    std::span<u8> const bytes(m->data(), m->size());
+    std::memset(bytes.data(), 0xA5, bytes.size());
+    EXPECT_EQ(bytes.back(), 0xA5);
 }
 
 TEST(PacketMemoryTest, UnmapsOnDestructionAndMoves)
@@ -88,7 +96,7 @@ TEST(PacketMemoryTest, UnmapsOnDestructionAndMoves)
         auto m = PacketMemory::map(PacketMemory::alignment);
         ASSERT_TRUE(m.has_value());
         addr = m->data();
-        PacketMemory moved(std::move(*m));
+        PacketMemory const moved(std::move(*m));
         EXPECT_EQ(moved.data(), addr);
         // NOLINTNEXTLINE(bugprone-use-after-move): checking the moved-from state
         EXPECT_EQ(m->data(), nullptr);

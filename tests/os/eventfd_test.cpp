@@ -1,6 +1,6 @@
 #include "styx/os/eventfd.hpp"
 
-#include <poll.h>
+#include <sys/poll.h>
 
 #include <gtest/gtest.h>
 
@@ -10,6 +10,7 @@
 namespace styx::os {
 namespace {
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at every call
 bool readable(int fd, int timeout_ms)
 {
     pollfd p{.fd = fd, .events = POLLIN, .revents = 0};
@@ -51,7 +52,7 @@ TEST(EventFdTest, MovesKeepTheDescriptor)
     auto ev = EventFd::create();
     ASSERT_TRUE(ev.has_value());
     int const raw = ev->fd();
-    EventFd moved(std::move(*ev));
+    EventFd const moved(std::move(*ev));
     EXPECT_EQ(moved.fd(), raw);
     moved.signal();
     EXPECT_TRUE(moved.drain());
