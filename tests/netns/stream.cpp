@@ -1,16 +1,23 @@
 // styx_netns_stream: a paced, sequence-numbered UDP stream for the interop
 // tests (feature 1 M5, §10.4 "rekey during a saturating transfer, with zero
-// packet loss across the switch"; owner decision 2026-11-30: paced at 80% of
-// a measured loss-free rate, decision 0016). Test code only.
+// packet loss across the switch"; paced at a fraction of a measured
+// loss-free rate, decisions 0016 and 0017). Test code only.
 //
 //   send --dst IP:PORT --rate PPS --seconds S --size BYTES
 //       Sends u64 little-endian sequence numbers 0, 1, 2, ... in datagrams of
-//       BYTES, paced every millisecond. Prints "sent=N".
-//   recv --port PORT --seconds S [--idle S]
+//       BYTES, paced every millisecond: number n is due at start + n / PPS.
+//       Prints "start=T" (CLOCK_MONOTONIC seconds, the clock of
+//       styx_netns_peer's "t=") before the first datagram, then "sent=N
+//       send_errors=E max_late_ms=L", L being how far the pacing ever fell
+//       behind its schedule (so how far a sequence number's send time can be
+//       from start + n / PPS).
+//   recv --port PORT --seconds S [--idle S] [--gaps FILE]
 //       Receives until S seconds have passed, or until IDLE seconds pass with
 //       nothing after the first datagram. Prints "received=N max=M missing=G
 //       duplicates=D", where missing counts sequence numbers below M that
-//       never arrived.
+//       never arrived, and the five longest runs of missing numbers. With
+//       --gaps, writes every run to FILE, one "FIRST LENGTH" line each, in
+//       sequence order (decision 0017: where loss falls relative to a rekey).
 
 #include "styx/core/types.hpp"
 
@@ -25,6 +32,7 @@
 #include <cstdio>
 #include <exception>
 #include <format>
+#include <fstream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -42,6 +50,7 @@ struct Args {
     double seconds = 1;
     double idle = 3;
     usize size = 1392;
+    std::string gaps; // recv: file for every gap run
 };
 
 Args parse(int argc, char** argv)
@@ -65,6 +74,8 @@ Args parse(int argc, char** argv)
             a.seconds = std::stod(v);
         } else if (k == "--idle") {
             a.idle = std::stod(v);
+        } else if (k == "--gaps") {
+            a.gaps = v;
         } else if (k == "--size") {
             a.size = std::stoul(v);
         } else {
@@ -89,7 +100,11 @@ int send_mode(Args const& a)
     auto const total = static_cast<u64>(static_cast<double>(a.rate) * a.seconds);
     u64 seq = 0;
     u64 errors = 0;
+    i64 max_late = 0;
+    say(std::format("start={:.6f}", static_cast<double>(start) / 1e9));
     for (u64 tick = 0; seq < total; ++tick) {
+        // How far behind schedule this millisecond's burst starts.
+        max_late = std::max(max_late, now_ns() - (start + (static_cast<i64>(tick) * 1'000'000)));
         // Packets due by the end of this millisecond.
         u64 const due = std::min(total, ((tick + 1) * a.rate) / 1000);
         for (; seq < due; ++seq) {
@@ -103,18 +118,19 @@ int send_mode(Args const& a)
         }
         sleep_until_ns(start + (static_cast<i64>(tick + 1) * 1'000'000));
     }
-    say(std::format("sent={} send_errors={}", seq, errors));
+    say(std::format("sent={} send_errors={} max_late_ms={:.1f}", seq, errors,
+                    static_cast<double>(max_late) / 1e6));
     return errors == 0 ? 0 : 1;
 }
 
-// Where the losses are: runs of missing sequence numbers, largest first,
-// as "gap_runs=N [first+length] ...", at most five.
-std::string gap_runs(std::vector<u8> const& seen, u64 max)
+struct Run {
+    u64 first;
+    u64 length;
+};
+
+// Runs of missing sequence numbers below `max`, in sequence order.
+std::vector<Run> missing_runs(std::vector<u8> const& seen, u64 max)
 {
-    struct Run {
-        u64 first;
-        u64 length;
-    };
     std::vector<Run> runs;
     for (u64 i = 0; i < max;) {
         if (seen[static_cast<usize>(i)] != 0) {
@@ -128,6 +144,13 @@ std::string gap_runs(std::vector<u8> const& seen, u64 max)
         runs.push_back({.first = i, .length = j - i});
         i = j;
     }
+    return runs;
+}
+
+// Where the losses are, as "gap_runs=N [first+length] ...", the five
+// longest.
+std::string gap_runs(std::vector<Run> runs)
+{
     std::ranges::sort(runs, [](Run const& x, Run const& y) { return x.length > y.length; });
     std::string out = std::format("gap_runs={}", runs.size());
     for (usize i = 0; i < std::min<usize>(runs.size(), 5); ++i) {
@@ -190,7 +213,17 @@ int recv_mode(Args const& a)
     u64 const missing = max - std::min(max, received);
     say(std::format("received={} max={} missing={} duplicates={}", received, max, missing,
                     duplicates));
-    say(gap_runs(seen, max));
+    auto const runs = missing_runs(seen, max);
+    if (!a.gaps.empty()) {
+        std::ofstream out(a.gaps);
+        for (auto const& r : runs) {
+            out << r.first << ' ' << r.length << '\n';
+        }
+        if (!out) {
+            throw std::runtime_error("cannot write " + a.gaps);
+        }
+    }
+    say(gap_runs(runs));
     return 0;
 }
 

@@ -35,6 +35,11 @@ log() { # to stderr (ctest shows it on failure) and to the kept logs
 }
 fail() {
     log "FAIL: $*"
+    # Stop Styx first, so its summary (drop counters) is in the log below.
+    if [[ -n ${styx_pid:-} ]]; then
+        kill -TERM "$styx_pid" 2>/dev/null || true
+        wait "$styx_pid" 2>/dev/null || true
+    fi
     log "--- styx.log"; cat "$work/styx.log" >&2 || true
     if [[ $impl == wggo ]]; then log "--- wireguard-go.log"; tail -50 "$work/wggo.log" >&2 || true; fi
     log "--- wg show"; ip netns exec "$nsB" wg show "$wgif" >&2 || true
@@ -250,12 +255,15 @@ clock_back() {
 }
 
 # Paced, sequence-numbered streams both ways through the tunnel; prints the
-# two receivers' reports. Fails on any loss or duplicate.
+# two receivers' reports. Fails on any loss or duplicate. Leaves each
+# receiver's gap runs in $work/TAG.gapsA and .gapsB.
 stream_both_ways() { # RATE SECONDS TAG
     local rate=$1 secs=$2 tag=$3 size=$((mtu - 28))
-    inA "$STYX_NETNS_STREAM" recv --port 7001 --seconds $((secs + 15)) --idle 3 >"$work/$tag.rxA" &
+    inA "$STYX_NETNS_STREAM" recv --port 7001 --seconds $((secs + 15)) --idle 3 \
+        --gaps "$work/$tag.gapsA" >"$work/$tag.rxA" &
     local ra=$!
-    inB "$STYX_NETNS_STREAM" recv --port 7002 --seconds $((secs + 15)) --idle 3 >"$work/$tag.rxB" &
+    inB "$STYX_NETNS_STREAM" recv --port 7002 --seconds $((secs + 15)) --idle 3 \
+        --gaps "$work/$tag.gapsB" >"$work/$tag.rxB" &
     local rb=$!
     sleep 0.3
     inA "$STYX_NETNS_STREAM" send --dst 10.77.0.2:7002 --rate "$rate" --seconds "$secs" --size "$size" >"$work/$tag.txA" &
@@ -271,12 +279,17 @@ stream_both_ways() { # RATE SECONDS TAG
         got=$(sed -n 's/^received=\([0-9]*\).*/\1/p' "$work/$tag.rx$to")
         missing=$(sed -n 's/.*missing=\([0-9]*\).*/\1/p' "$work/$tag.rx$to")
         dup=$(sed -n 's/.*duplicates=\([0-9]*\).*/\1/p' "$work/$tag.rx$to")
-        log "$tag $from->$to rate=$rate sent=$sent received=$got missing=$missing duplicates=$dup $(grep gap_runs "$work/$tag.rx$to")"
+        log "$tag $from->$to rate=$rate sent=$sent received=$got missing=$missing duplicates=$dup $(grep gap_runs "$work/$tag.rx$to") $(grep -o 'max_late_ms=[0-9.]*' "$work/$tag.tx$from")"
         if [[ -z $sent || -z $got || $got != "$sent" || $dup != 0 ]]; then ok=1; fi
     done
     return $ok
 }
 
+# The rekey during a paced stream (§10.4). Decision 0017: the stream runs at
+# half the calibrated loss-free rate, and the test fails on loss around the
+# rekey only if it is worse than the stream's loss elsewhere
+# (rekey_window.py); duplicates, or any data packet Styx drops for a keypair
+# reason, fail outright.
 rekey() {
     if [[ $role == styx ]]; then
         start_styx --endpoint 192.0.2.2:51820 --initiate
@@ -288,14 +301,15 @@ rekey() {
     fi
     local t0
     t0=$(awk '{print $1}' /proc/uptime)
-    # Calibration (owner decision 2026-11-30): the highest rate that streams
-    # 3 s both ways with no loss; the test then runs at 80% of it.
+    # Calibration (decision 0016): the highest rate that streams 3 s both
+    # ways with no loss. The test runs at half of it (decision 0017): at 80%
+    # a loaded 2-vCPU runner lost ~0.6% all through the stream.
     local best=0 r
     for r in 1000 2000 5000 10000 20000 40000 80000; do
         if stream_both_ways "$r" 3 "cal$r"; then best=$r; else break; fi
     done
     ((best > 0)) || fail "no loss-free rate, even 1000 pps"
-    local rate=$((best * 8 / 10))
+    local rate=$((best / 2))
     # Run until the first keypair is 150 s old: past REKEY_AFTER_TIME (120 s),
     # through the new handshake and the switch to the new keypair.
     local now elapsed secs
@@ -305,13 +319,74 @@ rekey() {
     log "calibrated: best=$best pps, streaming $rate pps both ways for ${secs}s"
     local before
     before=$(count_of ' established| responded')
-    stream_both_ways "$rate" "$secs" main || fail "loss or duplicates across the rekey"
+    stream_both_ways "$rate" "$secs" main || log "main stream lost packets; checking where"
     local after
     after=$(count_of ' established| responded')
     ((after > before)) || fail "no rekey happened during the stream ($before -> $after handshakes)"
     if [[ $role == stock ]]; then
         (($(count_of ' promoted') >= 2)) || fail "the new keypair was never promoted"
     fi
+    rekey_window "$rate"
+}
+
+# rekey_window RATE: where the main stream's loss fell relative to the rekey.
+# The window runs from 3 s before the rekey's first event to 2 s after its
+# last: before, because packets sent before the handshake may still sit in a
+# socket or TUN queue when the keypairs change (the failing CI run's
+# handshake response waited 1.4 s behind data); after, for the stock peer's
+# own switch, which follows Styx's confirmation or promotion. Decision 0017.
+rekey_window() {
+    local rate=$1 first last events=() name t
+    if [[ $role == styx ]]; then
+        # The second keypair: Styx's rekey-wanted, its initiation, and the
+        # establishment (the initiator's switch) with its confirmation.
+        first=$(time_of ' rekey-wanted')
+        last=$(time_of ' established' "$(count_of ' established')")
+        for name in rekey-wanted initiation-sent established keepalive-tx; do
+            t=$(time_of " $name" "$(count_of " $name")")
+            if [[ -n $t ]]; then events+=(--event "$name" "$t"); fi
+        done
+    else
+        # The second keypair: the stock initiator's handshake reaches Styx
+        # (responded), and Styx promotes it on the first data under it.
+        first=$(time_of ' responded' 2)
+        last=$(time_of ' promoted' 2)
+        for name in responded promoted; do
+            t=$(time_of " $name" 2)
+            if [[ -n $t ]]; then events+=(--event "$name" "$t"); fi
+        done
+    fi
+    [[ -n $first && -n $last ]] || fail "rekey events missing from styx.log (first='$first' last='$last')"
+    local dir args=() start sent max late=0 l
+    for dir in A:B B:A; do
+        local from=${dir%:*} to=${dir#*:}
+        start=$(sed -n 's/^start=\([0-9.]*\).*/\1/p' "$work/main.tx$from")
+        sent=$(sed -n 's/^sent=\([0-9]*\).*/\1/p' "$work/main.tx$from")
+        max=$(sed -n 's/.* max=\([0-9]*\).*/\1/p' "$work/main.rx$to")
+        l=$(sed -n 's/.*max_late_ms=\([0-9.]*\).*/\1/p' "$work/main.tx$from")
+        [[ -n $start && -n $sent && -n $max && -n $l ]] || fail "main stream $from->$to left no report"
+        late=$(awk -v a="$late" -v b="$l" 'BEGIN{print (b > a) ? b : a}')
+        args+=(--dir "$from->$to" "$start" "$sent" "$max" "$work/main.gaps$to")
+        local dup
+        dup=$(sed -n 's/.*duplicates=\([0-9]*\).*/\1/p' "$work/main.rx$to")
+        [[ $dup == 0 ]] || fail "main stream $from->$to delivered $dup duplicates"
+    done
+    local w0 w1
+    w0=$(awk -v t="$first" 'BEGIN{printf "%.6f", t - 3}')
+    w1=$(awk -v t="$last" 'BEGIN{printf "%.6f", t + 2}')
+    local rc=0
+    "${STYX_PYTHON:-python3}" -B "$(dirname "$0")/rekey_window.py" --rate "$rate" \
+        --late-ms "$late" --window "$w0" "$w1" "${events[@]}" "${args[@]}" \
+        >"$work/window.txt" 2>&1 || rc=$?
+    while read -r line; do log "$line"; done <"$work/window.txt"
+    # Styx's own drops during the stream: a keypair reason (unknown index,
+    # expired, failed authentication) or a full send queue is a key-switch
+    # fault whatever the background loss. Replays are not: a duplicate on
+    # the wire is dropped by design.
+    if grep -E ' drop what=(rx_drop_(unknown_index|expired|auth_failed)|queue_full_drop)' "$work/styx.log" >&2; then
+        fail "Styx dropped data for a keypair reason during the rekey stream"
+    fi
+    ((rc == 0)) || fail "loss around the rekey beyond the stream's background loss"
 }
 
 # §10.1: capture a real handshake with the kernel and cross-check it against

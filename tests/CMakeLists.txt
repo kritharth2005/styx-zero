@@ -108,6 +108,12 @@ add_test(NAME NetnsPeer.TestHooksOnlyInTests
     COMMAND ${CMAKE_COMMAND} -D SRC=${PROJECT_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/netns/check_hooks_confined.cmake)
 
+# Decision 0017: the rekey scenario's loss verdict (tests/netns/
+# rekey_window.py) is tested without root, in every preset.
+add_test(NAME NetnsTools.RekeyWindow
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/netns
+            -p test_rekey_window.py)
+
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).
 add_subdirectory(netns)

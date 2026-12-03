@@ -391,6 +391,18 @@ public:
 private:
     void count(std::string const& what) { ++counters_[what]; }
 
+    // A packet the loop dropped or failed to move: counted, and the first
+    // three of each kind also logged with their time, so a test can tell
+    // whether they fall around a rekey (decision 0017). The kind only, never
+    // the packet.
+    void drop(std::string const& what)
+    {
+        u64 const n = ++counters_[what];
+        if (n <= 3) {
+            event("drop", "what=" + what + " n=" + std::to_string(n));
+        }
+    }
+
     WallTime wall_now() const
     {
         timespec ts{};
@@ -405,7 +417,7 @@ private:
     {
         ssize_t const n = sendto(udp_, bytes.data(), bytes.size(), 0, sockaddr_ptr(to), sizeof to);
         if (n < 0) {
-            count("udp_send_error");
+            drop("udp_send_error");
         }
     }
 
@@ -531,12 +543,12 @@ private:
         session::RcuReadLock const lock;
         auto const rx = sessions_->decrypt(d, now);
         if (!rx) {
-            count("rx_drop_" + std::string(rx_drop_name(rx.error())));
+            drop("rx_drop_" + std::string(rx_drop_name(rx.error())));
             return;
         }
         auto const c = sessions_->commit(*rx, now);
         if (!c.authenticated) {
-            count("rx_drop_" + std::string(rx_drop_name(c.reason)));
+            drop("rx_drop_" + std::string(rx_drop_name(c.reason)));
             return;
         }
         if (c.endpoint_candidate) {
@@ -557,10 +569,10 @@ private:
             }
             received_since_send_ = true;
             if (write(tun_, c.packet.data(), c.packet.size()) < 0) {
-                count("tun_write_error");
+                drop("tun_write_error");
             }
         } else {
-            count("rx_drop_" + std::string(rx_drop_name(c.reason)));
+            drop("rx_drop_" + std::string(rx_drop_name(c.reason)));
         }
         if (c.rekey_wanted) {
             initiate(now, false);
@@ -583,7 +595,7 @@ private:
                 if (queue_.size() < max_queued) {
                     queue_.emplace_back(inner.begin(), inner.begin() + n);
                 } else {
-                    count("queue_full_drop");
+                    drop("queue_full_drop");
                 }
                 initiate(now, false);
             }

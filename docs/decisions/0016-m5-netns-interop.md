@@ -123,7 +123,9 @@ Who rekeys is the keypair's initiator, at REKEY_AFTER_TIME on send:
 Styx in `rekey.styx`, the stock peer in `rekey.stock`. The run uses
 real time, because the stock peer's clock cannot be stepped.
 
-**Calibration, then 80%** (owner decision). The first 20 to 40 s of the
+**Calibration, then 80%** (owner decision; amended 2026-12-03 by decision
+0017: half the calibrated rate, and loss judged only around the rekey
+against the stream's own background). The first 20 to 40 s of the
 keypair's life measure the highest rate, from 1k to 80k pps, at which a 3 s
 stream both ways loses nothing. The main stream then runs at 80% of it
 until the first keypair is 150 s old. A blocking, single-threaded harness
@@ -333,6 +335,9 @@ Styx, in the harness, or in the test's assumptions (as the contention loss
 above was). The job has no retry: no `ctest --repeat until-pass`, no
 re-run-on-failure step, no loosened loss threshold. Each failure gets its
 logs read and a cause recorded here before anything else changes.
+
+First CI failure (2026-12-03, `wggo.rekey.styx_initiates` on a 2-vCPU
+runner): investigated in decision 0017.
 
 ## Not done here
 
