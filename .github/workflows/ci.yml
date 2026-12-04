@@ -152,10 +152,21 @@ jobs:
   netns:
     # Feature 1 M5 (§10.4): Styx against Linux kernel WireGuard and
     # wireguard-go (tools/xcheck/go.mod pin) in network namespaces. Needs root
-    # for `ip netns`, TUN and WireGuard devices. Decision 0016.
-    name: netns interop (kernel WireGuard, wireguard-go)
+    # for `ip netns`, TUN and WireGuard devices. Decision 0016. The
+    # netns-slow preset runs the label-slow rekey runs (6 of about 3 min,
+    # serialized) on a second runner, so the full engine rekey matrix runs
+    # without doubling this job's time (decision 0024).
+    name: netns interop (kernel WireGuard, wireguard-go) ${{ matrix.preset }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: netns
+            timeout: 30
+          - preset: netns-slow
+            timeout: 40
+    timeout-minutes: ${{ matrix.timeout }}
     env:
       CC: gcc-13
       CXX: g++-13
@@ -185,7 +196,7 @@ jobs:
       # with no rekey involved, so the rekey cases judge loss only around
       # the rekey against the stream's background; local runs keep the
       # strict default (decision 0017).
-      - run: sudo --preserve-env=PATH env "PATH=$PATH" STYX_REKEY_STRICT=0 ctest --preset netns
+      - run: sudo --preserve-env=PATH env "PATH=$PATH" STYX_REKEY_STRICT=0 ctest --preset ${{ matrix.preset }}
       # Every test's work directory, kept by run.sh under STYX_NETNS_LOGS, on
       # success too: flakes are investigated from their logs (decision
       # 0016), and passing runs record the runner's kernel and loss figures.
@@ -196,7 +207,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: netns-logs-attempt-${{ github.run_attempt }}
+          name: ${{ matrix.preset }}-logs-attempt-${{ github.run_attempt }}
           path: |
             build/netns/tests/netns/logs/
             !build/netns/tests/netns/logs/**/*.key

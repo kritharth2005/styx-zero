@@ -16,13 +16,13 @@
 #                test, build and clang-tidy parallelism, passed to jobs.sh,
 #                for hosts short of memory.
 #
-# The netns job (run it on its own: tools/ci/run-local.sh netns) starts a
-# --privileged container as root. That changes the HOST kernel: the
-# container's first WireGuard link and netem qdisc make the kernel load the
-# wireguard and sch_netem modules, which stay loaded after the container
-# exits (unload with `sudo modprobe -r wireguard sch_netem`). The namespaces,
-# links and TUN devices it creates live in the container's network namespace
-# and go away with it. Decision 0016.
+# The netns and netns-slow jobs (run each on its own, e.g.
+# tools/ci/run-local.sh netns) start a --privileged container as root. That
+# changes the HOST kernel: the container's first WireGuard link and netem
+# qdisc make the kernel load the wireguard and sch_netem modules, which stay
+# loaded after the container exits (unload with `sudo modprobe -r wireguard
+# sch_netem`). The namespaces, links and TUN devices it creates live in the
+# container's network namespace and go away with it. Decision 0016.
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -33,9 +33,9 @@ mkdir -p "$root/build/ci-logs"
 # namespaces, TUN and WireGuard devices. Every other job runs as the caller.
 run_as=(--user "$(id -u):$(id -g)")
 for job in "$@"; do
-    if [[ $job == netns ]]; then
+    if [[ $job == netns || $job == netns-slow ]]; then
         if (($# > 1)); then
-            echo "run the netns job on its own: tools/ci/run-local.sh netns" >&2
+            echo "run the $job job on its own: tools/ci/run-local.sh $job" >&2
             exit 2
         fi
         run_as=(--privileged)

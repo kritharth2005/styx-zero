@@ -117,7 +117,15 @@
       "configurePreset": "netns",
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error", "stopOnFailure": false, "jobs": 8 },
-      "filter": { "include": { "label": "netns" } }
+      "filter": { "include": { "label": "netns" }, "exclude": { "label": "^slow$" } }
+    },
+    {
+      "name": "netns-slow",
+      "displayName": "Slow interop runs in network namespaces (root)",
+      "configurePreset": "netns",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false, "jobs": 8 },
+      "filter": { "include": { "label": "^slow$" } }
     }
   ]
 }

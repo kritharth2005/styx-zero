@@ -178,11 +178,15 @@ owner worker.
 - basic, with each side initiating;
 - cookie, with the stock peer initiating to the engine under load;
 - roam;
-- rekey. The rekey cases use the windowed rule of decision 0017 under
-  `STYX_REKEY_STRICT=0`. They run at W = 4 against both implementations and
-  at W = 1 against the kernel, each side initiating once. That is 6 runs of
-  about 3 minutes each, serialized with the existing rekey runs; the full
-  W × implementation × role matrix would be 12.
+- rekey, the full W × implementation × role matrix: 12 runs of about 3
+  minutes each, serialized with the existing rekey runs. In CI they use the
+  windowed rule of decision 0017 (`STYX_REKEY_STRICT=0`). Six (W = 4
+  against both implementations, W = 1 against the kernel) carry label
+  `netns` only. The other six also carry label `slow`. The `netns` test
+  preset leaves label `slow` out, and the `netns-slow` preset runs only
+  that label. CI runs the two presets as two entries of the `netns` job's
+  matrix, on separate runners, so the extra ~18 minutes do not lengthen
+  the `netns` job. Locally: `tools/ci/run-local.sh netns-slow`.
 
 The steering regression test is decision 0022's `SteeringK1.*`. The alloc
 guard (`tools/alloc-guard/`, LD_PRELOAD) arms on the engine's `ready` line
