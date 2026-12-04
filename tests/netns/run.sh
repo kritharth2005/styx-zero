@@ -598,15 +598,27 @@ background_pings() {
 
 # Until DEADLINE (epoch ns): one ping each way, A first (A's packet makes a
 # restarted engine initiate; the stock side then has the new session).
+# 0.2 s timeouts: a ping sent before the new engine holds the TUN device is
+# dropped, and a 1 s timeout would add a second to every measurement.
 tunnel_up_by() {
     local deadline=$1
     while (($(date +%s%N) < deadline)); do
-        if inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 &&
-            inB ping -q -n -c 1 -W 1 10.77.0.1 >/dev/null 2>&1; then
+        if inA ping -q -n -c 1 -W 0.2 10.77.0.2 >/dev/null 2>&1 &&
+            inB ping -q -n -c 1 -W 0.2 10.77.0.1 >/dev/null 2>&1; then
             return 0
         fi
     done
     return 1
+}
+
+# The engine log's count of READY lines reaching N, or fail after 10 s.
+wait_ready_count() {
+    local n=$1 i
+    for ((i = 0; i < 1000; i++)); do
+        (($(count_of ' ready$') >= n)) && return 0
+        sleep 0.01
+    done
+    fail "start $n: no READY within 10 s"
 }
 
 # §12 M4: 100 times, SIGKILL at a random time during traffic, then restart;
@@ -616,20 +628,30 @@ crashloop() {
     start_styx --endpoint 192.0.2.2:51820
     data_both_ways
     background_pings
-    local i worst=0 t0 took
+    local i t0 t_ready ready_ms=() up_ms=()
     for ((i = 1; i <= ${STYX_CRASHLOOP_ITERATIONS:-100}; i++)); do
         sleep "$(printf '0.%03d' $((RANDOM % 1000)))" # 0 to 1 s into the traffic
         kill -KILL "$styx_pid"
         wait "$styx_pid" 2>/dev/null || true
         t0=$(date +%s%N)
         launch_engine
+        wait_ready_count $((i + 1))
+        t_ready=$(date +%s%N)
         tunnel_up_by $((t0 + 10 * 1000000000)) ||
             fail "iteration $i: no traffic both ways within 10 s of the restart"
-        took=$((($(date +%s%N) - t0) / 1000000))
-        ((took > worst)) && worst=$took
+        ready_ms+=($(((t_ready - t0) / 1000000)))
+        up_ms+=($((($(date +%s%N) - t0) / 1000000)))
     done
-    log "crashloop: $((i - 1)) kills; slowest recovery ${worst} ms"
+    # Per restart: to READY, and to one ping answered each way (both from
+    # the restart; the ping step includes the new handshake).
+    log "crashloop: $((i - 1)) kills; restart to READY ms: $(stats_ms "${ready_ms[@]}");" \
+        "restart to traffic both ways ms: $(stats_ms "${up_ms[@]}")"
     (($(count_of ' ready$') == i)) || fail "expected $i starts, saw $(count_of ' ready$')"
+}
+
+stats_ms() { # VALUES...: "p50 X p90 Y max Z"
+    printf '%s\n' "$@" | sort -n | awk '{v[NR] = $1} END {
+        printf "p50 %d p90 %d max %d", v[int((NR + 1) / 2)], v[int((NR * 9 + 9) / 10)], v[NR]}'
 }
 
 # §12 M4: SIGTERM under load exits 0 within 1 s.
