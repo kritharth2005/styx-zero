@@ -29,6 +29,8 @@ else()
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_hooks.cmake)
 endif()
 
+add_subdirectory(engine)
+
 if(NOT STYX_NETNS_TESTS)
     return()
 endif()

@@ -28,6 +28,11 @@
 #       make them classes with invariants. Mixed classes are still checked.
 #   misc-include-cleaner ignores liburcu's headers: its public macros
 #       live in internal sub-headers that users are not meant to include.
+#       It also ignores the kernel's asm/ and asm-generic/ UAPI headers:
+#       SOL_SOCKET, SO_REUSEPORT and the other socket options are defined
+#       there and reach user code through <sys/socket.h>, which is the
+#       header to include (as tests/netns/.clang-tidy already did for the
+#       feature 1 tools; the engine's os layer now sets socket options too).
 Checks: >
   -*,
   bugprone-*,
@@ -52,4 +57,4 @@ CheckOptions:
   readability-magic-numbers.IgnorePowersOf2IntegerValues: true
   cppcoreguidelines-avoid-do-while.IgnoreMacros: true
   readability-function-cognitive-complexity.IgnoreMacros: true
-  misc-include-cleaner.IgnoreHeaders: 'urcu/.*'
+  misc-include-cleaner.IgnoreHeaders: 'urcu/.*;asm/.*;asm-generic/.*'

@@ -1,0 +1,114 @@
+#include "styx/os/udp.hpp"
+
+#include "styx/core/types.hpp"
+#include "styx/os/error.hpp"
+#include "styx/os/fd.hpp"
+
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <expected>
+#include <span>
+
+namespace styx::os {
+namespace {
+
+std::expected<void, Error> set_int(int fd, int level, int name, int value, char const* call)
+{
+    if (::setsockopt(fd, level, name, &value, sizeof value) != 0) {
+        return std::unexpected(Error{.call = call, .code = errno});
+    }
+    return {};
+}
+
+} // namespace
+
+std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
+{
+    Fd fd(::socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+    if (!fd.valid()) {
+        return std::unexpected(Error{.call = "socket", .code = errno});
+    }
+    if (auto r = set_int(fd.get(), IPPROTO_IPV6, IPV6_V6ONLY, 0, "setsockopt IPV6_V6ONLY"); !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = set_int(fd.get(), SOL_SOCKET, SO_REUSEPORT, 1, "setsockopt SO_REUSEPORT"); !r) {
+        return std::unexpected(r.error());
+    }
+    if (opts.buffer_bytes > 0) {
+        for (int const name : {SO_RCVBUF, SO_SNDBUF}) {
+            if (auto r = set_int(fd.get(), SOL_SOCKET, name, opts.buffer_bytes,
+                                 "setsockopt SO_RCVBUF/SO_SNDBUF");
+                !r) {
+                return std::unexpected(r.error());
+            }
+        }
+    }
+    if (opts.fwmark != 0) {
+        if (auto r = set_int(fd.get(), SOL_SOCKET, SO_MARK, static_cast<int>(opts.fwmark),
+                             "setsockopt SO_MARK");
+            !r) {
+            return std::unexpected(r.error());
+        }
+    }
+    sockaddr_in6 a{};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons(opts.port);
+    a.sin6_addr = in6addr_any;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API
+    if (::bind(fd.get(), reinterpret_cast<sockaddr const*>(&a), sizeof a) != 0) {
+        return std::unexpected(Error{.call = "bind", .code = errno});
+    }
+    return fd;
+}
+
+std::expected<usize, Error> recv_batch(int fd, std::span<mmsghdr> msgs) noexcept
+{
+    for (;;) {
+        int const n =
+            ::recvmmsg(fd, msgs.data(), static_cast<unsigned>(msgs.size()), MSG_DONTWAIT, nullptr);
+        if (n >= 0) {
+            return static_cast<usize>(n);
+        }
+        if (errno == EAGAIN) {
+            return 0;
+        }
+        if (errno != EINTR) {
+            return std::unexpected(Error{.call = "recvmmsg", .code = errno});
+        }
+    }
+}
+
+std::expected<usize, Error> send_batch(int fd, std::span<mmsghdr> msgs) noexcept
+{
+    for (;;) {
+        int const n = ::sendmmsg(fd, msgs.data(), static_cast<unsigned>(msgs.size()), MSG_DONTWAIT);
+        if (n >= 0) {
+            return static_cast<usize>(n);
+        }
+        if (errno == EAGAIN) {
+            return 0;
+        }
+        if (errno != EINTR) {
+            return std::unexpected(Error{.call = "sendmmsg", .code = errno});
+        }
+    }
+}
+
+sockaddr_in6 mapped(sockaddr_in const& v4) noexcept
+{
+    // ::ffff:a.b.c.d (RFC 4291 §2.5.5.2): ten zero bytes, two 0xff, then
+    // the IPv4 address.
+    constexpr std::array<u8, 12> prefix = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    sockaddr_in6 a{};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = v4.sin_port;
+    std::memcpy(&a.sin6_addr, prefix.data(), prefix.size());
+    std::memcpy(&a.sin6_addr.s6_addr[prefix.size()], &v4.sin_addr.s_addr, 4);
+    return a;
+}
+
+} // namespace styx::os
