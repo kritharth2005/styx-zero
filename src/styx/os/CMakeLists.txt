@@ -10,7 +10,8 @@ add_library(styx_os STATIC
     memory.cpp
     sd_notify.cpp
     signals.cpp
-    thread.cpp)
+    thread.cpp
+    timerfd.cpp)
 add_library(styx::os ALIAS styx_os)
 styx_engine_target(styx_os)
 target_include_directories(styx_os PUBLIC "${PROJECT_SOURCE_DIR}/src")
