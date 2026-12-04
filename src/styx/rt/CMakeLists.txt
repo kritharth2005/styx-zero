@@ -1,8 +1,10 @@
-# styx::rt (feature 2 §2, §5, §7): the engine's runtime primitives. Rings,
-# doorbells and the seqlock are header-only templates; the buffer pool's
-# cold paths are in buffer_pool.cpp. System calls go through styx::os.
+# styx::rt (feature 2 §2, §4, §5, §7): the engine's runtime primitives.
+# Rings, doorbells and the seqlock are header-only templates; the buffer
+# pool's cold paths and the timer wheel are in .cpp files. System calls go
+# through styx::os.
 add_library(styx_rt STATIC
-    buffer_pool.cpp)
+    buffer_pool.cpp
+    timer_wheel.cpp)
 add_library(styx::rt ALIAS styx_rt)
 styx_engine_target(styx_rt)
 target_include_directories(styx_rt PUBLIC "${PROJECT_SOURCE_DIR}/src")

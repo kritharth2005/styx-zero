@@ -87,14 +87,22 @@ styx_add_test_executable(styx_os_test
     os/timerfd_test.cpp)
 target_link_libraries(styx_os_test PRIVATE styx::os)
 
-# Feature 2 M1: rings, doorbells, seqlock, buffer pool. The stress tests are
-# the M1 gate under TSan (4 producers, 10^7 items; no torn endpoint read).
+# Feature 2 M1 and M2: rings, doorbells, seqlock, buffer pool, timer wheel.
+# The stress tests are the M1 gate under TSan (4 producers, 10^7 items; no
+# torn endpoint read); the wheel's model and jump tests are the M2 gate.
 styx_add_test_executable(styx_rt_test
     rt/buffer_pool_test.cpp
     rt/mpsc_ring_test.cpp
     rt/seqlock_test.cpp
-    rt/spsc_ring_test.cpp)
+    rt/spsc_ring_test.cpp
+    rt/timer_wheel_test.cpp)
 target_link_libraries(styx_rt_test PRIVATE styx::rt)
+# The M2 jump test's 10 ms limit holds in the release preset only (Release,
+# no sanitizer); elsewhere it checks the result without timing it.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
+    set_source_files_properties(rt/timer_wheel_test.cpp
+        PROPERTIES COMPILE_DEFINITIONS STYX_TIMING_GATE=1)
+endif()
 
 # Feature 2: the engine's start path. Argument parsing in-process; the
 # program itself (lock, READY=1, signals, restart after SIGKILL) as a
