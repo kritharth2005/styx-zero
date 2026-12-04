@@ -109,7 +109,8 @@ endif()
 # process, with $RUNTIME_DIRECTORY pointing at a private directory so no
 # root is needed.
 styx_add_test_executable(styx_engine_test
-    engine/args_test.cpp)
+    engine/args_test.cpp
+    engine/config_test.cpp)
 target_link_libraries(styx_engine_test PRIVATE styx::engine)
 
 # Feature 1 M1: the Python reference implementation's tests (including the

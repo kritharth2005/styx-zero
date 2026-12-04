@@ -4,6 +4,7 @@
 add_library(styx_engine STATIC
     args.cpp
     engine.cpp
+    interim_config.cpp
     log.cpp)
 add_library(styx::engine ALIAS styx_engine)
 styx_engine_target(styx_engine)

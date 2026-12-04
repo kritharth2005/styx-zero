@@ -57,3 +57,14 @@ file(MAKE_DIRECTORY "${_corpus}")
 add_test(NAME fuzz_data_receive COMMAND fuzz_data_receive -runs=20000 -max_len=1500 "${_corpus}")
 set_tests_properties(fuzz_data_receive PROPERTIES
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# The interim config parser (feature 2 §9.1). The ctest run is a smoke run;
+# M4's gate runs it for 10 CPU-minutes in CI.
+styx_add_fuzz_target(fuzz_config config_fuzz.cpp)
+target_link_libraries(fuzz_config PRIVATE styx::engine)
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_config")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_config COMMAND fuzz_config -runs=50000 -max_len=4096
+         "${_corpus}" "${CMAKE_CURRENT_SOURCE_DIR}/seeds/config")
+set_tests_properties(fuzz_config PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")

@@ -6,6 +6,7 @@ add_library(styx_os STATIC
     error.cpp
     eventfd.cpp
     fd.cpp
+    file.cpp
     flock.cpp
     io.cpp
     memory.cpp
