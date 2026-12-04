@@ -4,6 +4,7 @@
 #include "styx/core/assert.hpp"
 
 #include <gtest/gtest.h>
+#include <pthread.h>
 
 #include <csignal>
 
@@ -31,6 +32,17 @@ TEST_F(AssertTest, FailingConditionAbortsWithExpressionAndLocation)
     int const x = 1;
     EXPECT_EXIT(STYX_ASSERT(x == 2), ::testing::KilledBySignal(SIGABRT),
                 "STYX_ASSERT failed: x == 2 .*assert_test\\.cpp:[0-9]+");
+}
+
+// Feature 2 §8.3: an abort message names the thread that failed.
+TEST_F(AssertTest, FailureNamesTheThread)
+{
+    EXPECT_EXIT(
+        {
+            (void)::pthread_setname_np(::pthread_self(), "styx-w3");
+            STYX_ASSERT(false);
+        },
+        ::testing::KilledBySignal(SIGABRT), "STYX_ASSERT failed: false .* thread styx-w3");
 }
 
 TEST_F(AssertTest, EvaluatesConditionExactlyOnce)
