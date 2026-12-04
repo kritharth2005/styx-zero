@@ -109,8 +109,17 @@ threads in M3.
   order. In a scratch run, `advance()` took 2.5 ms with the timers sorted
   in memory by deadline and 3.9 ms in random order. So about 25 ns per
   timer is the wheel's own work: about 127,000 occupied slots passed and
-  up to 3 moves per timer. Random memory order adds the rest. The limit
-  holds on a runner up to about 1.9x slower than this machine.
+  up to 3 moves per timer. Random memory order adds the rest.
+
+  The test prints the total and the cost per timer, for example
+  `advance: 5.7 ms total, 57.0 ns per timer (100000 timers)`, and records
+  both as test properties (`advance_us`, `advance_ns_per_timer`). The
+  total is the gate; ns per timer is the figure to compare between
+  machines. The 10 ms limit holds on runners up to about 1.9x slower
+  than this machine. **If it ever flakes on CI, switch the gate to a
+  per-timer bound rather than raising the limit:** a raised total would
+  hide a wheel that got slower per timer, while a per-timer bound keeps
+  the gate tied to the wheel's own cost.
 
 ## Benchmarks (§14)
 

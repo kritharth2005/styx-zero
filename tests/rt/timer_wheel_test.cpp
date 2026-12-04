@@ -8,10 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iomanip>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -412,12 +415,22 @@ TEST(TimerWheelJump, HundredThousandTimersAcrossEightHours)
     auto const t0 = std::chrono::steady_clock::now();
     w.advance(end);
     auto const t1 = std::chrono::steady_clock::now();
-    auto const took = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0);
+    auto const took = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0);
     ASSERT_EQ(log.size(), n);
     EXPECT_EQ(w.armed(), 0U);
-    RecordProperty("advance_us", static_cast<int>(took.count()));
+    // The total is the gate; ns per timer is the figure to compare across
+    // machines (decision 0021). If the gate flakes on a slow runner, bound
+    // the per-timer cost instead of raising the limit.
+    double const per_timer_ns = static_cast<double>(took.count()) / static_cast<double>(n);
+    std::ostringstream report;
+    report << std::fixed << std::setprecision(1) << "advance: "
+           << static_cast<double>(took.count()) / 1e6 << " ms total, " << per_timer_ns
+           << " ns per timer (" << n << " timers)";
+    std::cout << "[ report   ] " << report.str() << '\n';
+    RecordProperty("advance_us", static_cast<int>(took.count() / 1000));
+    RecordProperty("advance_ns_per_timer", static_cast<int>(per_timer_ns + 0.5));
     if (STYX_TIMING_GATE) {
-        EXPECT_LT(took, std::chrono::milliseconds(10)) << took.count() << " us";
+        EXPECT_LT(took, std::chrono::milliseconds(10)) << report.str();
     }
 }
 
