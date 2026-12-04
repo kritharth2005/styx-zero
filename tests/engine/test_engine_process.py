@@ -1,17 +1,17 @@
-"""styx-engine as a process (feature 2 M0): exit codes, the single-instance
-lock, READY=1 over $NOTIFY_SOCKET, signals and restart after a crash.
+"""styx-engine as a process, the parts that need no root (feature 2 M0,
+M3): exit codes, the single-instance lock, and refusing a bad config.
 
-No root needed: $RUNTIME_DIRECTORY points the lock at a private directory.
-The binary comes from $STYX_ENGINE.
+$RUNTIME_DIRECTORY points the lock at a private directory. The binary comes
+from $STYX_ENGINE. A running engine needs root (a TUN device): those tests
+are tests/netns/engine/test_engine_running.py (label "netns").
 """
 
+import fcntl
 import os
-import signal
 import socket
 import stat
 import subprocess
 import tempfile
-import time
 import unittest
 
 ENGINE = os.environ.get("STYX_ENGINE", "")
@@ -25,13 +25,8 @@ class EngineProcessTest(unittest.TestCase):
         self.notify_path = os.path.join(self.tmp.name, "notify")
         self.notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.notify.bind(self.notify_path)
-        self.procs = []
 
     def tearDown(self):
-        for p in self.procs:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
         self.notify.close()
         self.tmp.cleanup()
 
@@ -45,27 +40,14 @@ class EngineProcessTest(unittest.TestCase):
         return subprocess.run([ENGINE, *args], env=self.env(**env), capture_output=True,
                               text=True, timeout=10)
 
-    def start(self):
-        p = subprocess.Popen([ENGINE, "--config", "/nonexistent/engine.conf"], env=self.env(),
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.procs.append(p)
-        return p
-
-    def wait_ready(self, p):
-        self.notify.settimeout(5)
-        try:
-            msg = self.notify.recv(256)
-        except socket.timeout:
-            p.kill()
-            out, err = p.communicate()
-            self.fail(f"no READY=1 within 5 s; stderr: {err}")
-        self.assertEqual(msg, b"READY=1")
-
-    def stop(self, p, sig=signal.SIGTERM):
-        t0 = time.monotonic()
-        p.send_signal(sig)
-        rc = p.wait(timeout=5)
-        return rc, time.monotonic() - t0
+    def config(self, text="", mode=0o600, owner=None):
+        path = os.path.join(self.tmp.name, "engine.conf")
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, mode)
+        if owner is not None:
+            os.chown(path, owner, -1)
+        return path
 
     def test_usage_errors_exit_2(self):
         for args, msg in [((), "--config is required"),
@@ -85,69 +67,50 @@ class EngineProcessTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertRegex(r.stdout, r"^styx-engine \d+\.\d+\.\d+\n$")
 
-    def test_ready_then_sigterm_exits_0(self):
-        p = self.start()
-        self.wait_ready(p)
+    def test_lock_held_exits_2(self):
+        # The lock comes before the config (§8.1 step 3), so no config is
+        # needed to see it refused.
+        os.makedirs(self.rundir, mode=0o700)
+        fd = os.open(os.path.join(self.rundir, "engine.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r = self.run_engine("--config", "/nonexistent/engine.conf")
+        finally:
+            os.close(fd)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("is held by another styx-engine", r.stderr)
+
+    def test_runtime_directory_is_private(self):
+        self.run_engine("--config", "/nonexistent/engine.conf")
         st = os.stat(self.rundir)
         self.assertEqual(stat.S_IMODE(st.st_mode), 0o700)
         st = os.stat(os.path.join(self.rundir, "engine.lock"))
         self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
-        rc, took = self.stop(p)
-        err = p.stderr.read()
-        self.assertEqual(rc, 0, err)
-        self.assertLess(took, 1.0)
-        self.assertIn("ready", err)
-        self.assertIn("stopping on SIGTERM", err)
 
-    def test_sigint_exits_0(self):
-        p = self.start()
-        self.wait_ready(p)
-        rc, _ = self.stop(p, signal.SIGINT)
-        self.assertEqual(rc, 0)
+    def test_missing_config_exits_2(self):
+        r = self.run_engine("--config", os.path.join(self.tmp.name, "absent.conf"))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("config: open:", r.stderr)
 
-    def test_sighup_is_ignored(self):
-        p = self.start()
-        self.wait_ready(p)
-        p.send_signal(signal.SIGHUP)
-        time.sleep(0.2)
-        self.assertIsNone(p.poll(), "SIGHUP stopped the engine")
-        rc, _ = self.stop(p)
-        self.assertEqual(rc, 0)
-        self.assertIn("SIGHUP ignored", p.stderr.read())
+    def test_config_not_owned_by_root_exits_2(self):
+        # §9.1. As root, the file is given to "nobody"; otherwise it is
+        # already owned by a user other than root.
+        path = self.config(owner=65534 if os.geteuid() == 0 else None)
+        r = self.run_engine("--config", path)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("config: the file must be owned by uid 0", r.stderr)
 
-    def test_second_instance_exits_2(self):
-        p = self.start()
-        self.wait_ready(p)
-        r = self.run_engine("--config", "/nonexistent/engine.conf")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("is held by another styx-engine", r.stderr)
-        self.assertIsNone(p.poll())
-        self.stop(p)
+    @unittest.skipUnless(os.geteuid() == 0, "needs a root-owned file")
+    def test_config_readable_by_others_exits_2(self):
+        r = self.run_engine("--config", self.config(mode=0o644))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("must not be readable or writable by group or others", r.stderr)
 
-    def test_restart_after_sigkill(self):
-        # Crash-only (§8.2): a killed engine leaves nothing that stops the
-        # next start; the kernel drops the flock with the process.
-        p = self.start()
-        self.wait_ready(p)
-        p.kill()
-        p.wait()
-        q = self.start()
-        self.wait_ready(q)
-        rc, _ = self.stop(q)
-        self.assertEqual(rc, 0)
-
-    def test_control_thread_is_named(self):
-        p = self.start()
-        self.wait_ready(p)
-        with open(f"/proc/{p.pid}/comm") as f:
-            self.assertEqual(f.read().strip(), "styx-ctl")
-        self.stop(p)
-
-    def test_unreachable_notify_socket_exits_1(self):
-        r = self.run_engine("--config", "x",
-                            NOTIFY_SOCKET=os.path.join(self.tmp.name, "nobody-listens"))
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("notify: sendto:", r.stderr)
+    @unittest.skipUnless(os.geteuid() == 0, "needs a root-owned file")
+    def test_invalid_config_exits_2_and_names_the_line(self):
+        r = self.run_engine("--config", self.config("[Interface]\nBogus = 1\n"))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("config: line 2:", r.stderr)
 
     def test_unusable_runtime_directory_exits_1(self):
         blocker = os.path.join(self.tmp.name, "file")

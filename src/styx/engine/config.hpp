@@ -23,6 +23,8 @@
 
 namespace styx::engine {
 
+inline constexpr u32 default_mtu = 1420; // WireGuard's default
+
 struct PeerConfig {
     crypto::X25519PublicKey public_key{};
     crypto::SecretKey32 psk; // 32 zero bytes when the config has none (WireGuard's rule)
@@ -40,7 +42,7 @@ struct EngineConfig {
 
     // [Styx]
     std::string interface_name = "styx0";
-    u32 mtu = 1420;     // NOLINT(readability-magic-numbers): WireGuard's default MTU
+    u32 mtu = default_mtu;
     u32 workers = 1;    // A3: 1 to 64
     u32 max_peers = 64; // peer arrays are sized from it (§7)
     u32 pool_large = 64;

@@ -2,8 +2,14 @@
 
 #include "styx/crypto/cpu_dispatch.hpp"
 #include "styx/engine/args.hpp"
+#include "styx/engine/config.hpp"
+#include "styx/engine/control.hpp"
 #include "styx/engine/exit_code.hpp"
+#include "styx/engine/interim_config.hpp"
 #include "styx/engine/log.hpp"
+#include "styx/engine/reconcile.hpp"
+#include "styx/engine/runtime.hpp"
+#include "styx/engine/startup.hpp"
 #include "styx/os/error.hpp"
 #include "styx/os/flock.hpp"
 #include "styx/os/io.hpp"
@@ -19,9 +25,14 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace styx::engine {
 namespace {
@@ -43,20 +54,6 @@ std::string runtime_directory()
     return std::string(dir);
 }
 
-std::string_view signal_name(int signo) noexcept
-{
-    switch (signo) {
-    case SIGTERM:
-        return "SIGTERM";
-    case SIGINT:
-        return "SIGINT";
-    case SIGHUP:
-        return "SIGHUP";
-    default:
-        return "signal";
-    }
-}
-
 void print(int fd, std::string_view text) noexcept
 {
     [[maybe_unused]] auto const r = os::write_all(fd, std::span(text.data(), text.size()));
@@ -64,10 +61,7 @@ void print(int fd, std::string_view text) noexcept
 
 } // namespace
 
-int run(std::span<char* const> argv,
-        // The handshake thread takes the random source when it is built
-        // (M3); M0 only fixes which source each program passes in.
-        [[maybe_unused]] session::RandomSource& rng) noexcept
+int run(std::span<char* const> argv, session::RandomSource& rng) noexcept
 {
     // Step 1: signals. Every thread started later inherits the mask; the
     // control thread (this one) reads SIGTERM, SIGINT and SIGHUP from a
@@ -123,15 +117,27 @@ int run(std::span<char* const> argv,
         return exit_failure;
     }
 
-    // Step 4: config. The interim config file (§9.1) is read from M3;
-    // until then --config is required but not read.
+    // Step 4: config (§9.1). Invalid, or not owned by root, or readable by
+    // others: exit 2. The parse buffer is zeroized by the source.
+    std::optional<EngineConfig> cfg;
+    {
+        InterimConfigFile source{std::string(args->config_path)};
+        auto loaded = source.load();
+        if (!loaded) {
+            if (loaded.error().line != 0) {
+                log({"config: line ", Num(loaded.error().line), ": ", loaded.error().message});
+            } else {
+                log({"config: ", loaded.error().message});
+            }
+            return exit_usage;
+        }
+        cfg.emplace(std::move(*loaded));
+    }
 
     // Step 5: one-time global init, before any other thread exists
     // (decision 0018), and this thread's liburcu registration.
     crypto::init_cpu_dispatch();
     session::RcuThread const rcu;
-
-    // Steps 6 to 9 (allocation, I/O, reconcile, threads) arrive in M1 to M4.
 
     auto const signals = os::SignalFd::create({SIGTERM, SIGINT, SIGHUP});
     if (!signals) {
@@ -139,29 +145,46 @@ int run(std::span<char* const> argv,
         return exit_failure;
     }
 
+    // Steps 6 and 7: allocation and I/O. The config's secrets are in locked
+    // memory afterwards; the config itself is destroyed.
+    std::unique_ptr<Runtime> rt = build_runtime(*cfg, rng);
+    cfg.reset();
+    if (!rt) {
+        return exit_failure;
+    }
+
+    // Step 8: reconcile.
+    if (!reconcile(*rt)) {
+        return exit_failure;
+    }
+
+    // The control loop's own state, before READY like everything else.
+    ControlPtr control = make_control(*rt, *signals);
+    if (!control) {
+        return exit_failure;
+    }
+
+    // Step 9: threads.
+    std::vector<std::thread> threads;
+    if (!start_threads(*rt, threads)) {
+        stop_threads(*rt, threads);
+        return exit_failure;
+    }
+
     // Step 10: tell systemd, then run the control loop.
     if (auto const sock = os::notify_socket_from_env(); !sock.empty()) {
         if (auto r = os::sd_notify(sock, "READY=1"); !r) {
             log_error("notify", r.error());
+            stop_threads(*rt, threads);
             return exit_failure;
         }
     }
     log({"ready"});
 
-    for (;;) {
-        auto const signo = signals->wait();
-        if (!signo) {
-            log_error("signals", signo.error());
-            return exit_failure;
-        }
-        if (*signo == SIGHUP) {
-            // Reload belongs to a later feature (§8.2).
-            log({"SIGHUP ignored"});
-            continue;
-        }
-        log({"stopping on ", signal_name(*signo)});
-        return exit_ok;
-    }
+    int const code = run_control(*rt, *control);
+    stop_threads(*rt, threads);
+    log_summary(*rt);
+    return code;
 }
 
 } // namespace styx::engine

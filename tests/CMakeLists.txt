@@ -110,8 +110,9 @@ endif()
 # root is needed.
 styx_add_test_executable(styx_engine_test
     engine/args_test.cpp
-    engine/config_test.cpp)
-target_link_libraries(styx_engine_test PRIVATE styx::engine)
+    engine/config_test.cpp
+    engine/shared_test.cpp)
+target_link_libraries(styx_engine_test PRIVATE styx::engine styx::testing)
 
 # Feature 1 M1: the Python reference implementation's tests (including the
 # XChaCha draft vectors, K2) and a check that tests/vectors/ matches what
