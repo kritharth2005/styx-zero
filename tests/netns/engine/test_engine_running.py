@@ -8,8 +8,10 @@ its sockets. ctest label "netns". The binary comes from $STYX_ENGINE; the
 fault-injection test runs $STYX_ENGINE_TESTHOOKS (decision 0025).
 """
 
+import ctypes
 import os
 import re
+import resource
 import signal
 import socket
 import subprocess
@@ -230,6 +232,34 @@ class EngineRunningTest(unittest.TestCase):
                      "setsockopt SO_ATTACH_REUSEPORT_CBPF", "eventfd", "epoll_create1",
                      "epoll_ctl ADD", "timerfd_create", "pthread_create", "sendto"):
             self.assertIn(call, failed)
+
+    def test_memlock_limit_below_need_exits_1(self):
+        # Feature 1 §4.3 under the M3 start path: secrets live only in
+        # locked memory, with no fallback. Below its RLIMIT_MEMLOCK need
+        # (372736 bytes at the default 64 peers) the engine exits 1 at
+        # step 6 with a message naming locked memory and the limit to set.
+        # Root with CAP_IPC_LOCK ignores the limit, so the child drops that
+        # capability from its bounding set before exec: after exec, root's
+        # capabilities are the bounding set.
+        cap_ipc_lock, pr_capbset_drop = 14, 24
+        limit = 64 * 1024
+
+        def lower():
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.prctl(pr_capbset_drop, cap_ipc_lock, 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "prctl(PR_CAPBSET_DROP)")
+            resource.setrlimit(resource.RLIMIT_MEMLOCK, (limit, limit))
+
+        r = subprocess.run(self.cmd(), env=self.env(), capture_output=True, text=True,
+                           timeout=10, preexec_fn=lower)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertRegex(r.stderr, r"(?m)^styx-engine: allocate: .*mlock.*RLIMIT_MEMLOCK is 65536 bytes")
+        self.assertIn("raise RLIMIT_MEMLOCK to at least", r.stderr)
+        # Crash-only: the next start, with the limit restored, succeeds.
+        p = self.start()
+        self.wait_ready(p)
+        rc, _ = self.stop(p)
+        self.assertEqual(rc, 0)
 
     def test_unreachable_notify_socket_exits_1(self):
         r = subprocess.run(self.cmd(),
