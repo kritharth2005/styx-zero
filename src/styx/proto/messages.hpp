@@ -245,9 +245,11 @@ namespace layout {
 inline constexpr usize ipv4_header_size = 20;
 inline constexpr usize ipv4_total_length = 2;
 inline constexpr usize ipv4_source = 12;
+inline constexpr usize ipv4_destination = 16;
 inline constexpr usize ipv6_header_size = 40;
 inline constexpr usize ipv6_payload_length = 4;
 inline constexpr usize ipv6_source = 8;
+inline constexpr usize ipv6_destination = 24;
 } // namespace layout
 
 class InnerPacketView {
@@ -263,6 +265,13 @@ public:
     {
         return family_ == IpFamily::v4 ? b_.subspan(layout::ipv4_source, 4)
                                        : b_.subspan(layout::ipv6_source, 16);
+    }
+    // 4 bytes for IPv4, 16 for IPv6 (feature 2: the send path's allowed-IPs
+    // lookup of a packet read from the TUN device).
+    [[nodiscard]] std::span<u8 const> destination() const noexcept
+    {
+        return family_ == IpFamily::v4 ? b_.subspan(layout::ipv4_destination, 4)
+                                       : b_.subspan(layout::ipv6_destination, 16);
     }
 
 private:

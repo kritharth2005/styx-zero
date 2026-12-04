@@ -6,6 +6,7 @@
 
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 
 #include <array>
 #include <cerrno>
@@ -94,6 +95,21 @@ std::expected<usize, Error> send_batch(int fd, std::span<mmsghdr> msgs) noexcept
         }
         if (errno != EINTR) {
             return std::unexpected(Error{.call = "sendmmsg", .code = errno});
+        }
+    }
+}
+
+bool send_one(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcept
+{
+    for (;;) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API
+        auto const* addr = reinterpret_cast<sockaddr const*>(&to);
+        ssize_t const n = ::sendto(fd, bytes.data(), bytes.size(), MSG_DONTWAIT, addr, sizeof to);
+        if (n >= 0) {
+            return true;
+        }
+        if (errno != EINTR) {
+            return false;
         }
     }
 }

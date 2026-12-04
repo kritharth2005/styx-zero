@@ -43,6 +43,11 @@ struct UdpOptions {
 // as a drop of that message.
 [[nodiscard]] std::expected<usize, Error> send_batch(int fd, std::span<mmsghdr> msgs) noexcept;
 
+// sendto(2) of one datagram, non-blocking: true if it was sent. The
+// handshake and control threads send their rare messages this way, through
+// a worker's socket (decision 0024).
+[[nodiscard]] bool send_one(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcept;
+
 // The address in IPv4-mapped form for an IPv4 address, unchanged for an
 // IPv6 one.
 [[nodiscard]] sockaddr_in6 mapped(sockaddr_in const& v4) noexcept;

@@ -39,6 +39,11 @@ public:
     static_assert(std::atomic<u32>::is_always_lock_free);
 
     explicit SeqLock(T const& initial) noexcept { put(initial); }
+    // Holds a value-initialized T (an array of seqlocks is built this way).
+    SeqLock() noexcept
+        : SeqLock(T{})
+    {
+    }
 
     // Writer thread only (one writer at a time).
     void store(T const& v) noexcept

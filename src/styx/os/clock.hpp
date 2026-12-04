@@ -25,4 +25,25 @@ namespace styx::os {
     return MonoTime{(static_cast<i64>(ts.tv_sec) * ns_per_s) + static_cast<i64>(ts.tv_nsec)};
 }
 
+// CLOCK_MONOTONIC, for the time stamps of the engine's event log lines
+// only: the test tools pace and report on this clock.
+[[nodiscard]] inline MonoTime monotonic_now() noexcept
+{
+    timespec ts{};
+    int const rc = ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    STYX_ASSERT(rc == 0);
+    return MonoTime{(static_cast<i64>(ts.tv_sec) * ns_per_s) + static_cast<i64>(ts.tv_nsec)};
+}
+
+// CLOCK_REALTIME, for TAI64N timestamps only (feature 1 §2.3). Called
+// once per initiation on the handshake thread.
+[[nodiscard]] inline WallTime realtime_now() noexcept
+{
+    timespec ts{};
+    int const rc = ::clock_gettime(CLOCK_REALTIME, &ts); // NOLINT(misc-include-cleaner): as above
+    STYX_ASSERT(rc == 0);
+    return WallTime{.unix_seconds = static_cast<i64>(ts.tv_sec),
+                    .nanoseconds = static_cast<u32>(ts.tv_nsec)};
+}
+
 } // namespace styx::os
