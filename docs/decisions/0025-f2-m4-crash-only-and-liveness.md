@@ -66,7 +66,8 @@ and writes, `epoll_wait`, the doorbells and the clocks.
 - **Feature 1's locked memory.** It makes its own `mmap`, `madvise` and
   `mlock` calls, and the crypto layer does not depend on `styx::os`. Its
   failure path, MemlockError naming the whole budget, has Feature 1's
-  tests.
+  tests, and the engine-level test under "Too little locked memory"
+  below.
 - **liburcu's own threads.** liburcu creates them itself.
 
 **The hook.** `styx-engine-testhooks --test-fail-call N` fails the Nth
@@ -133,10 +134,47 @@ that value then. It ends when the heartbeat moves or the pending work goes
 away. A stall of 5 s (A7) aborts with
 `liveness: styx-w<i> has had pending work and no progress for 5 s`.
 
-Wedged between samples c0 and c1, a thread is caught at c1 + 5 s: at
-most 6 s after the wedge, plus however late the samples run. Each sample
-re-arms the next for 1 s later, so the spacing drifts slightly past 1 s.
-Measured locally: 6.02 s from the wedge to the exit. The gate allows 7 s.
+**How long a wedge takes to abort, and the margin to the 7 s gate.**
+
+1. **When the samples run.** The stats timer re-arms itself for 1 s after
+   it runs, so sample k+1 runs at c(k+1) = c(k) + 1 s + d(k). Here d(k) is
+   how late that sample ran: under one wheel tick (2^22 ns = 4.19 ms,
+   decision 0021), plus however long control is busy or descheduled.
+2. **The wedge.** A worker under traffic iterates thousands of times a
+   second, and wedges at a time t, with c0 < t <= c1.
+3. **c1** still sees a heartbeat that moved since c0, because the worker
+   ran between c0 and t.
+4. **c2** sees no movement and pending work, so the stall is dated from
+   c1.
+5. **The abort** comes at the first sample at least 5 s after c1. That is
+   c6, five intervals later, since each interval is at least 1 s.
+6. **The delay.** From the wedge to the abort:
+
+   c6 - t = (c1 - t) + 5 s + d(1) + ... + d(5)
+          <= (c1 - c0) + 5 s + d(1) + ... + d(5)
+           = 6 s + d(0) + ... + d(5).
+
+   With only the tick as lateness, that is at most 6 s + 6 x 4.19 ms =
+   6.025 s.
+7. **The exit.** Then `abort()`, then process exit: milliseconds.
+
+Two cases end sooner, and one never ends:
+
+- A worker that wedges before running any iteration after c0 is dated
+  from c0 and caught at c5, about 5 s.
+- A worker that wedges with no pending work is never caught, which is
+  correct: it is failing no work.
+
+**Measured** (`NetnsEngine.w2.kernel.wedge`, three runs): 6.022 s, 5.963 s
+and 5.96 s, from the hook's "wedging" line, which the test polls every
+50 ms, to the exit.
+
+**The margin to the 7 s gate is about 1 s, roughly 0.98 s measured.** For
+the gate to fail, control's six samples would together have to run about
+1 s late, roughly 160 ms each, for example on an overloaded CI runner. If
+that ever happens, the fix is to sample twice a second, which brings the
+bound to 5.5 s plus lateness. It is not to raise the limit: A7's 5 s and
+the gate's 7 s are the owner's numbers.
 
 An idle thread woken by new work is not stuck: its stall starts at the
 first sample that saw the work, and it ends at the next one.
@@ -199,8 +237,55 @@ each. It then repeats 100 times:
 The kernel peer keeps its old session until then, and the engine drops
 that session's packets as unknown indices.
 
-The scenario runs once, at W = 2 against the kernel. The gate names no
-matrix, and 100 restarts take a few minutes.
+The test times each restart twice, both from the restart:
+
+- **To READY**, by watching the log.
+- **To traffic both ways.** Pings retry with 0.2 s timeouts. The TUN
+  device outlives the engine, so a ping sent before the new engine holds
+  it is dropped; with 1 s timeouts, every measurement in a first version
+  of the test rounded up to about 1 s.
+
+The registered test (`NetnsEngine.w2.kernel.crashloop`) runs at W = 2
+against the kernel. At the owner's request, the same scenario also ran
+once at W = 1 and once at W = 20, this machine's CPU count, with 20 kills
+each (`STYX_CRASHLOOP_ITERATIONS=20`). Results, 2026-12-05, debug build,
+privileged container on the development host (Linux 7.2.14):
+
+| W | kills | restart to READY, ms (p50 / p90 / max) | restart to traffic both ways, ms (p50 / p90 / max) |
+|---|---|---|---|
+| 1 | 20 | 20 / 20 / 21 | 34 / 37 / 39 |
+| 2 | 100 | 20 / 21 / 21 | 34 / 36 / 40 |
+| 20 | 20 | 49 / 50 / 51 | 63 / 65 / 66 |
+
+Two things follow from the table:
+
+- **Startup grows with W** by about 1.5 ms per worker: each worker brings
+  its own TUN queue, socket, pool mapping and thread.
+- **The handshake and first pings take about 14 ms** after READY,
+  whatever W is.
+
+Every restart is at least 150 times faster than the gate's 10 s. On every
+run, the alloc guard saw no allocation on a worker or the handshake
+thread after READY.
+
+## Too little locked memory
+
+`Engine.Running`'s `test_memlock_limit_below_need_exits_1` starts the
+engine with RLIMIT_MEMLOCK at 64 KiB and without CAP_IPC_LOCK. The engine
+is root, and root with CAP_IPC_LOCK ignores the limit, so the child drops
+the capability from its bounding set before exec. At the default 64
+peers the engine needs 372,736 bytes.
+
+The test requires exit 1 and the step-6 message:
+
+`allocate: mlock of 348160 bytes failed (ENOMEM 12): RLIMIT_MEMLOCK is
+65536 bytes, 0 already locked; for 64 peers the engine locks 372736 bytes
+at startup (keypair slab 348160, handshake secrets 24576): raise
+RLIMIT_MEMLOCK to at least 372736 bytes (LimitMEMLOCK= under systemd) or
+grant CAP_IPC_LOCK`
+
+A normal start must then succeed. This is the locked-memory failure
+that startup fault injection cannot reach (above).
 
 ## systemd unit (§8.4)
 
