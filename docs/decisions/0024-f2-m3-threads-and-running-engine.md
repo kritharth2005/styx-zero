@@ -107,6 +107,41 @@ newest such packet when the check first sees it, so it runs up to 1 s late.
 That costs one timer event per peer per second while the peer has keys.
 Feature 3 replaces the policy.
 
+## Key expiry is enforced per packet, not by the check timer
+
+Checked before M4, at the owner's request. Neither limit relies on the
+check timer or any other control-thread timer:
+
+- **REJECT_AFTER_TIME (180 s), send.** `SessionTable::encrypt`
+  (`src/styx/session/sessions.cpp`) refuses the batch when the current
+  keypair's age is 180 s or more. Workers call it for every outgoing batch,
+  and control calls it for each keepalive.
+- **REJECT_AFTER_TIME, receive.** `SessionTable::decrypt` drops with
+  `expired` before the replay check or the AEAD, for every datagram.
+- **REJECT_AFTER_MESSAGES, send.** `encrypt` takes the batch's counters
+  with one `fetch_add` and refuses the batch unless all of them are below
+  the limit.
+- **REJECT_AFTER_MESSAGES, receive.** The replay window
+  (`src/styx/session/replay.hpp`) rejects a counter at or above the limit,
+  both in `may_accept` and in `check_and_set`.
+
+The time that the age is measured against is the worker's `now_`,
+read from CLOCK_BOOTTIME once per epoll wakeup, before the wakeup's
+packets are handled. A wakeup handles at most `worker_batch` (64)
+packets in each direction. So the check can be late only by the time one
+wakeup takes to run, microseconds, not seconds. Control's keepalive reads
+the clock just before it encrypts. The handshake thread never encrypts
+data.
+
+The check timer only drives WireGuard's activity rules (keepalives, the
+15 s no-reply handshake), and the 540 s zero-keys timer only frees memory
+of keys that `encrypt` and `decrypt` already refuse. If either is late,
+no packet is sent or accepted under an expired key. Tests:
+`SessionsTest.KeypairOlderThanRejectAfterTimeIsUnusable` (both
+directions), `SessionsTest.BatchUsesConsecutiveCountersAndRespectsTheLimit`
+(send counter) and `tests/session/replay_test.cpp` (receive counter).
+Nothing needed fixing, so no test was added.
+
 ## Events and the test harness
 
 The engine logs lifecycle events on the control thread, on stderr, as
