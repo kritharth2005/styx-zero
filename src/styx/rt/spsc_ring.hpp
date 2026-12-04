@@ -56,6 +56,17 @@ public:
 
     [[nodiscard]] usize capacity() const noexcept { return mask_ + 1; }
 
+    // --- any thread ---------------------------------------------------------
+
+    // A snapshot: true if an element was pushed and not yet popped when the
+    // two indices were read. For observers such as the liveness check
+    // (feature 2 §8.3); it orders nothing.
+    [[nodiscard]] bool has_pending() const noexcept
+    {
+        usize const t = shared_->consumer.tail.load(std::memory_order_relaxed);
+        return shared_->producer.head.load(std::memory_order_relaxed) != t;
+    }
+
     // --- producer thread only ---------------------------------------------
 
     [[nodiscard]] bool try_push(T const& v) noexcept

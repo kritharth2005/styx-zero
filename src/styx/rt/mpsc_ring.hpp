@@ -64,6 +64,15 @@ public:
 
     [[nodiscard]] usize capacity() const noexcept { return mask_ + 1; }
 
+    // Any thread. A snapshot: true if the consumer's next cell was
+    // published and not yet popped when it was read. For observers such as
+    // the liveness check (feature 2 §8.3); it orders nothing.
+    [[nodiscard]] bool has_pending() const noexcept
+    {
+        usize const pos = shared_->consumer.dequeue.load(std::memory_order_relaxed);
+        return cells_[pos & mask_].seq.load(std::memory_order_relaxed) == pos + 1;
+    }
+
     // --- any thread --------------------------------------------------------
 
     [[nodiscard]] bool try_push(T const& v) noexcept
@@ -96,14 +105,14 @@ public:
     [[nodiscard]] bool try_pop(T& out) noexcept
     {
         Consumer& c = shared_->consumer;
-        usize const pos = c.dequeue;
+        usize const pos = c.dequeue.load(std::memory_order_relaxed);
         Cell& cell = cells_[pos & mask_];
         if (cell.seq.load(std::memory_order_acquire) != pos + 1) {
             return false; // empty, or the producer of this cell has not published yet
         }
         out = cell.value;
         cell.seq.store(pos + mask_ + 1, std::memory_order_release);
-        c.dequeue = pos + 1;
+        c.dequeue.store(pos + 1, std::memory_order_relaxed);
         return true;
     }
 
@@ -111,7 +120,7 @@ public:
     [[nodiscard]] usize pop_batch(std::span<T> out) noexcept
     {
         Consumer& c = shared_->consumer;
-        usize const start = c.dequeue;
+        usize const start = c.dequeue.load(std::memory_order_relaxed);
         usize n = 0;
         while (n < out.size()) {
             usize const pos = start + n;
@@ -123,7 +132,7 @@ public:
             cell.seq.store(pos + mask_ + 1, std::memory_order_release);
             ++n;
         }
-        c.dequeue = start + n;
+        c.dequeue.store(start + n, std::memory_order_relaxed);
         return n;
     }
 
@@ -134,7 +143,7 @@ public:
     // stores and loads). Call before sleeping; costs one xchg.
     [[nodiscard]] bool empty_before_sleep() noexcept
     {
-        usize const pos = shared_->consumer.dequeue;
+        usize const pos = shared_->consumer.dequeue.load(std::memory_order_relaxed);
         shared_->waiting.pos.store(pos, std::memory_order_seq_cst);
         return cells_[pos & mask_].seq.load(std::memory_order_seq_cst) != pos + 1;
     }
@@ -148,7 +157,9 @@ private:
         std::atomic<usize> enqueue{0}; // CAS by any producer
     };
     struct alignas(cache_line) Consumer {
-        usize dequeue = 0; // consumer-private
+        // Written by the consumer only; atomic so that has_pending() may
+        // read it from another thread (relaxed: a plain load and store).
+        std::atomic<usize> dequeue{0};
     };
     struct alignas(cache_line) Waiting {
         // The consumer's position when it last prepared to sleep; written by

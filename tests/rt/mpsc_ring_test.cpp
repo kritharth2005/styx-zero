@@ -6,6 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include <thread>
+
+#include <atomic>
+
 #include <array>
 #include <span>
 #include <utility>
@@ -35,6 +39,55 @@ TEST(MpscRingTest, FifoUntilFullThenRefuses)
         EXPECT_EQ(v, i);
     }
     EXPECT_FALSE(r.try_pop(v));
+}
+
+// Feature 2 §8.3: the liveness check asks, from another thread, whether
+// a consumer has work waiting.
+TEST(MpscRingTest, HasPendingFollowsPushesAndPops)
+{
+    auto r = test::must(MpscRing<u32>::create(4));
+    EXPECT_FALSE(r.has_pending());
+    ASSERT_TRUE(r.try_push(1));
+    EXPECT_TRUE(r.has_pending());
+    ASSERT_TRUE(r.try_push(2));
+    u32 v = 0;
+    ASSERT_TRUE(r.try_pop(v));
+    EXPECT_TRUE(r.has_pending());
+    ASSERT_TRUE(r.try_pop(v));
+    EXPECT_FALSE(r.has_pending());
+    for (u32 i = 0; i < 4; ++i) { // full, after wrapping
+        ASSERT_TRUE(r.try_push(i));
+    }
+    EXPECT_TRUE(r.has_pending());
+}
+
+// An observer thread may call has_pending while both ends run (TSan).
+TEST(MpscRingTest, HasPendingIsSafeFromAThirdThread)
+{
+    auto r = test::must(MpscRing<u32>::create(64));
+    constexpr u32 n = 100'000;
+    std::atomic<bool> done{false};
+    std::thread observer([&] {
+        while (!done.load(std::memory_order_relaxed)) {
+            (void)r.has_pending();
+        }
+    });
+    std::thread producer([&] {
+        for (u32 i = 0; i < n;) {
+            i += r.try_push(i) ? 1 : 0;
+        }
+    });
+    u32 v = 0;
+    for (u32 got = 0; got < n;) {
+        if (r.try_pop(v)) {
+            EXPECT_EQ(v, got);
+            ++got;
+        }
+    }
+    producer.join();
+    done.store(true, std::memory_order_relaxed);
+    observer.join();
+    EXPECT_FALSE(r.has_pending());
 }
 
 TEST(MpscRingTest, ReportsTheWakeupWhenTheConsumerWaits)
