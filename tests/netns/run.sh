@@ -5,7 +5,8 @@
 # CAP_SYS_ADMIN for `ip netns`); ctest label "netns". Decision 0016.
 #
 # Usage: run.sh SCENARIO IMPL ROLE
-#   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript
+#   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
+#             engine mode only: roam | crashloop | sigterm | wedge
 #   IMPL      kernel | wggo
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -23,8 +24,11 @@
 # dummy peer before the stock one, so the stock peer is PeerId 1 and its
 # owner worker is 1 % W. STYX_ALLOC_GUARD (the alloc-guard library) is
 # preloaded; after the engine stops, any allocation on a styx-w* or styx-hs
-# thread after READY fails the test. Engine-only scenario: roam. Engine
-# mode runs basic, cookie (stock initiates), rekey and roam.
+# thread after READY fails the test. Engine-only scenarios: roam, and the
+# M4 ones (decision 0025): crashloop, sigterm and wedge. wedge runs
+# STYX_NETNS_TESTHOOKS (styx-engine-testhooks) in place of the engine.
+# Engine mode runs basic, cookie (stock initiates), rekey, roam and the M4
+# scenarios.
 #
 # Layout:  ns A: veth 192.0.2.1 (+ .3 for the flood), TUN 10.77.0.1/24, Styx
 #          ns B: veth 192.0.2.2, wg 10.77.0.2/24, stock WireGuard
@@ -156,12 +160,13 @@ setup() {
 # staged packet); --under-load floods the engine's handshake thread for real
 # (§12 M3: "responder forced under load").
 start_engine() {
-    local endpoint="" initiate=0 under_load=0
+    local endpoint="" initiate=0 under_load=0 extra=()
     while (($#)); do
         case $1 in
         --endpoint) endpoint=$2; shift 2 ;;
         --initiate) initiate=1; shift ;;
         --under-load) under_load=1; shift ;;
+        --extra) extra+=("$2"); shift 2 ;; # passed to the program as is
         *) fail "start_engine: unsupported option $1" ;;
         esac
     done
@@ -182,11 +187,7 @@ start_engine() {
         flood_pid=$!
         pids+=("$flood_pid")
     fi
-    ip netns exec "$nsA" env RUNTIME_DIRECTORY="$work/run" \
-        STYX_ALLOC_GUARD_OUT="$work/alloc.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
-        "$engine" --config "$work/engine.conf" >"$work/styx.log" 2>&1 &
-    styx_pid=$!
-    pids+=("$styx_pid")
+    launch_engine "${extra[@]}"
     wait_for ' ready$' 10
     if ((under_load)); then
         local i
@@ -199,6 +200,16 @@ start_engine() {
     if ((initiate)); then
         inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 &
     fi
+}
+
+# Starts the engine on the config start_engine wrote, appending to the log
+# (a restart keeps the earlier runs' lines).
+launch_engine() {
+    ip netns exec "$nsA" env RUNTIME_DIRECTORY="$work/run" \
+        STYX_ALLOC_GUARD_OUT="$work/alloc.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
+        "$engine" --config "$work/engine.conf" "$@" >>"$work/styx.log" 2>&1 &
+    styx_pid=$!
+    pids+=("$styx_pid")
 }
 
 # Engine mode, after the engine stopped: the alloc guard's report, and the
@@ -575,6 +586,110 @@ roam() {
         fail "the owner worker $owner received no data"
 }
 
+# Background pings both ways, 50 per second each, for the M4 scenarios'
+# "during traffic"; replies are not checked.
+background_pings() {
+    inA ping -q -n -i 0.02 -W 1 10.77.0.2 >/dev/null 2>&1 &
+    pids+=($!)
+    inB ping -q -n -i 0.02 -W 1 10.77.0.1 >/dev/null 2>&1 &
+    pids+=($!)
+}
+
+# Until DEADLINE (epoch ns): one ping each way, A first (A's packet makes a
+# restarted engine initiate; the stock side then has the new session).
+tunnel_up_by() {
+    local deadline=$1
+    while (($(date +%s%N) < deadline)); do
+        if inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 &&
+            inB ping -q -n -c 1 -W 1 10.77.0.1 >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# §12 M4: 100 times, SIGKILL at a random time during traffic, then restart;
+# the tunnel carries traffic both ways again within 10 s each time.
+crashloop() {
+    [[ -n $engine ]] || fail "crashloop runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820
+    data_both_ways
+    background_pings
+    local i worst=0 t0 took
+    for ((i = 1; i <= ${STYX_CRASHLOOP_ITERATIONS:-100}; i++)); do
+        sleep "$(printf '0.%03d' $((RANDOM % 1000)))" # 0 to 1 s into the traffic
+        kill -KILL "$styx_pid"
+        wait "$styx_pid" 2>/dev/null || true
+        t0=$(date +%s%N)
+        launch_engine
+        tunnel_up_by $((t0 + 10 * 1000000000)) ||
+            fail "iteration $i: no traffic both ways within 10 s of the restart"
+        took=$((($(date +%s%N) - t0) / 1000000))
+        ((took > worst)) && worst=$took
+    done
+    log "crashloop: $((i - 1)) kills; slowest recovery ${worst} ms"
+    (($(count_of ' ready$') == i)) || fail "expected $i starts, saw $(count_of ' ready$')"
+}
+
+# §12 M4: SIGTERM under load exits 0 within 1 s.
+sigterm() {
+    [[ -n $engine ]] || fail "sigterm runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820
+    data_both_ways
+    local size=$((mtu - 28))
+    inA "$STYX_NETNS_STREAM" recv --port 7001 --seconds 15 --idle 15 >/dev/null &
+    pids+=($!)
+    inB "$STYX_NETNS_STREAM" recv --port 7002 --seconds 15 --idle 15 >/dev/null &
+    pids+=($!)
+    sleep 0.3
+    inA "$STYX_NETNS_STREAM" send --dst 10.77.0.2:7002 --rate 20000 --seconds 10 --size "$size" >/dev/null &
+    pids+=($!)
+    inB "$STYX_NETNS_STREAM" send --dst 10.77.0.1:7001 --rate 20000 --seconds 10 --size "$size" >/dev/null &
+    pids+=($!)
+    sleep 3
+    local t0 rc=0 took
+    t0=$(date +%s%N)
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || rc=$?
+    took=$((($(date +%s%N) - t0) / 1000000))
+    log "SIGTERM under load: exit $rc after ${took} ms"
+    ((rc == 0)) || fail "SIGTERM under load: exit status $rc"
+    ((took <= 1000)) || fail "SIGTERM under load took ${took} ms (limit 1000)"
+    grep -q ' stopping on SIGTERM' "$work/styx.log" || fail "no 'stopping on SIGTERM'"
+}
+
+# §12 M4: a testhooks-only hook wedges the peer's owner worker during
+# traffic; the liveness check (§8.3) aborts the engine within 7 s.
+wedge() {
+    [[ -n $engine ]] || fail "wedge runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    local owner=$((1 % workers))
+    start_styx --endpoint 192.0.2.2:51820 \
+        --extra --test-wedge-worker --extra "$owner" --extra --test-wedge-after-ms --extra 6000
+    # Up both ways well inside the 6 s before the wedge, then traffic.
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    background_pings
+    local i t_wedge="" t_exit rc=0
+    for ((i = 0; i < 200; i++)); do
+        if grep -q "fault: wedging worker $owner" "$work/styx.log"; then
+            t_wedge=$(date +%s%N)
+            break
+        fi
+        sleep 0.05
+    done
+    [[ -n $t_wedge ]] || fail "the hook never wedged worker $owner"
+    wait "$styx_pid" || rc=$?
+    t_exit=$(date +%s%N)
+    local took=$(((t_exit - t_wedge) / 1000000))
+    log "wedged worker $owner: exit status $rc after ${took} ms"
+    ((rc == 134)) || fail "expected SIGABRT (status 134), got $rc"
+    grep -q " liveness: styx-w$owner has had pending work and no progress for 5 s" "$work/styx.log" ||
+        fail "no liveness message naming styx-w$owner"
+    ((took <= 7000)) || fail "the abort came ${took} ms after the wedge (limit 7000)"
+    engine_stopped=1
+}
+
 # --- main -----------------------------------------------------------------
 log "kernel $(uname -r); $(wg --version 2>&1 | head -1)"
 if [[ $impl == wggo ]]; then log "wireguard-go $("$WIREGUARD_GO" --version 2>&1 | head -1)"; fi
@@ -587,11 +702,15 @@ clock-back) clock_back ;;
 rekey) rekey ;;
 transcript) transcript ;;
 roam) roam ;;
+crashloop) crashloop ;;
+sigterm) sigterm ;;
+wedge) wedge ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true
 wait "$styx_pid" 2>/dev/null || true
-check_engine
+# A wedged engine aborted: no summary and no alloc report to check.
+[[ -n ${engine_stopped:-} ]] || check_engine
 grep ' summary' "$work/styx.log" >&2 || true
 if grep -q 'rx_drop_auth_failed\|rx_drop_replay' "$work/styx.log"; then
     # Replays of in-flight duplicates are harmless; auth failures are not.

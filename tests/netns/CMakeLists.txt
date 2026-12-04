@@ -127,3 +127,17 @@ foreach(workers 1 2 4)
         endforeach()
     endforeach()
 endforeach()
+
+# Feature 2 M4 (§12; decision 0025), at W = 2 against the kernel:
+# crashloop: 100 x SIGKILL at a random time during traffic, then restart;
+# traffic flows both ways within 10 s each time. sigterm: SIGTERM under
+# load exits 0 within 1 s. wedge: styx-engine-testhooks wedges the peer's
+# owner worker; the liveness check aborts within 7 s.
+foreach(scenario crashloop sigterm wedge)
+    set(name NetnsEngine.w2.kernel.${scenario})
+    add_test(NAME ${name}
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ${scenario} kernel styx)
+    set_tests_properties(${name} PROPERTIES
+        LABELS netns TIMEOUT 600 RESOURCE_LOCK styx_netns_stream
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+endforeach()
