@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -428,7 +429,7 @@ TEST(TimerWheelJump, HundredThousandTimersAcrossEightHours)
            << per_timer_ns << " ns per timer (" << n << " timers)";
     std::cout << "[ report   ] " << report.str() << '\n';
     RecordProperty("advance_us", static_cast<int>(took.count() / 1000));
-    RecordProperty("advance_ns_per_timer", static_cast<int>(per_timer_ns + 0.5));
+    RecordProperty("advance_ns_per_timer", static_cast<int>(std::lround(per_timer_ns)));
     if (STYX_TIMING_GATE) {
         EXPECT_LT(took, std::chrono::milliseconds(10)) << report.str();
     }
