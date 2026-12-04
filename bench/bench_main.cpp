@@ -34,6 +34,7 @@
 #include "styx/rt/push_result.hpp"
 #include "styx/rt/seqlock.hpp"
 #include "styx/rt/spsc_ring.hpp"
+#include "styx/rt/timer_wheel.hpp"
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/cookie.hpp"
 #include "styx/session/handshake.hpp"
@@ -50,6 +51,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <time.h> // NOLINT(modernize-deprecated-headers): clock_gettime
 #include <unistd.h>
 
 #include <algorithm>
@@ -860,6 +862,86 @@ void bench_rt_seqlock(Cycles const& cyc)
         cyc));
 }
 
+// Check K2 (decision 0021): a CLOCK_BOOTTIME read through the vDSO, with
+// CLOCK_MONOTONIC beside it. Workers read the clock once per wakeup.
+void bench_rt_clock(Cycles const& cyc)
+{
+    constexpr usize ops = 4096;
+    // Tidy attributes these to <linux/time.h>, which clashes with <time.h>.
+    // NOLINTBEGIN(misc-include-cleaner)
+    for (auto const& clock : {std::pair{"rt/clock-boottime", CLOCK_BOOTTIME},
+                              std::pair{"rt/clock-monotonic", CLOCK_MONOTONIC}}) {
+        clockid_t const id = clock.second;
+        // NOLINTEND(misc-include-cleaner)
+        g_rows.push_back(measure(
+            clock.first, ops, 0,
+            [&] {
+                for (usize i = 0; i < ops; ++i) {
+                    timespec ts{};
+                    (void)::clock_gettime(id, &ts);
+                    asm volatile("" : : "r"(&ts) : "memory");
+                }
+            },
+            cyc));
+    }
+}
+
+// The timer wheel's start and cancel (§14: < 50 ns each). 4,096 timers with
+// deadlines spread from now to 2 hours ahead, so all levels in use are hit.
+//   rt/timer-start-cancel  ns per start + cancel pair of an unarmed timer;
+//   rt/timer-restart       ns per start of an armed timer (it moves).
+void bench_rt_timer(Cycles const& cyc)
+{
+    constexpr usize n = 4096;
+    constexpr i64 span = i64{2} * 3600 * ns_per_s;
+    MonoTime const start{ns_per_s};
+    rt::TimerWheel wheel(start);
+    auto const nothing = [](void* /*ctx*/, MonoTime /*at*/) noexcept {
+    };
+    std::vector<std::unique_ptr<rt::Timer>> timers;
+    std::vector<MonoTime> first(n);
+    std::vector<MonoTime> second(n);
+    u64 x = 0x9E3779B97F4A7C15ULL;
+    auto const next = [&] { // xorshift64: deterministic deadlines
+        x ^= x << 13U;
+        x ^= x >> 7U;
+        x ^= x << 17U;
+        return static_cast<i64>(x % static_cast<u64>(span));
+    };
+    timers.reserve(n);
+    for (usize i = 0; i < n; ++i) {
+        timers.push_back(std::make_unique<rt::Timer>(nothing, nullptr));
+        first[i] = start + next();
+        second[i] = start + next();
+    }
+    g_rows.push_back(measure(
+        "rt/timer-start-cancel", n, 0,
+        [&] {
+            for (usize i = 0; i < n; ++i) {
+                wheel.start(*timers[i], first[i]);
+                wheel.cancel(*timers[i]);
+            }
+        },
+        cyc));
+    for (usize i = 0; i < n; ++i) {
+        wheel.start(*timers[i], first[i]);
+    }
+    bool flip = false;
+    g_rows.push_back(measure(
+        "rt/timer-restart", n, 0,
+        [&] {
+            std::vector<MonoTime> const& to = flip ? first : second;
+            flip = !flip;
+            for (usize i = 0; i < n; ++i) {
+                wheel.start(*timers[i], to[i]);
+            }
+        },
+        cyc));
+    for (auto& t : timers) {
+        wheel.cancel(*t);
+    }
+}
+
 // Pins the calling thread to one CPU (best effort).
 void pin_to(int cpu)
 {
@@ -1292,6 +1374,8 @@ int run(std::span<char* const> args)
     bench_rt_mpsc(cyc);
     bench_rt_pool(cyc);
     bench_rt_seqlock(cyc);
+    bench_rt_clock(cyc);
+    bench_rt_timer(cyc);
     bench_tx_mt(); // from here on: cases that start other threads
     bench_rt_spsc_mt();
     bench_rt_mpsc_mt();
