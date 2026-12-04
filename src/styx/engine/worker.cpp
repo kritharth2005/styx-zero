@@ -188,8 +188,10 @@ public:
 
     [[nodiscard]] bool add_sources() noexcept
     {
-        return epoll_.add(slot_.udp.get(), EPOLLIN, tag_udp).has_value() &&
-               epoll_.add(slot_.tun.get(), EPOLLIN, tag_tun).has_value() &&
+        slot_.heartbeat.udp_interest.store(udp_events_, std::memory_order_relaxed);
+        slot_.heartbeat.tun_interest.store(tun_events_, std::memory_order_relaxed);
+        return epoll_.add(slot_.udp.get(), udp_events_, tag_udp).has_value() &&
+               epoll_.add(slot_.tun.get(), tun_events_, tag_tun).has_value() &&
                epoll_.add(slot_.doorbell.fd(), EPOLLIN, tag_bell).has_value();
     }
 
@@ -716,6 +718,7 @@ private:
                 done = 1;
             } else if (*sent == 0) {
                 want_writable_ = true; // §5.3: keep the tail, wait for EPOLLOUT
+                counters().send_blocked.add();
                 return;
             } else {
                 done = *sent;
@@ -793,12 +796,14 @@ private:
         if (udp_events != udp_events_) {
             STYX_ASSERT(epoll_.modify(slot_.udp.get(), udp_events, tag_udp).has_value());
             udp_events_ = udp_events;
+            slot_.heartbeat.udp_interest.store(udp_events, std::memory_order_relaxed);
         }
         // TUN is not read while a send tail waits (§5.3) or while paused.
         u32 const tun_events = tun_paused_ || want_writable_ ? 0U : u32{EPOLLIN};
         if (tun_events != tun_events_) {
             STYX_ASSERT(epoll_.modify(slot_.tun.get(), tun_events, tag_tun).has_value());
             tun_events_ = tun_events;
+            slot_.heartbeat.tun_interest.store(tun_events, std::memory_order_relaxed);
         }
 #if STYX_POOL_CHECKS
         // §5.3: in debug builds a source paused for 1 s with no buffer

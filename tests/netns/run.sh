@@ -6,7 +6,8 @@
 #
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
-#             engine mode only: roam | crashloop | sigterm | wedge
+#             engine mode only: roam | crashloop | sigterm | wedge |
+#             backpressure
 #   IMPL      kernel | wggo
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -690,6 +691,40 @@ wedge() {
     engine_stopped=1
 }
 
+# §8.3, the other side of wedge: a worker held back by a full UDP send
+# buffer (it waits for EPOLLOUT and leaves TUN unread, §5.3) is not stuck.
+# A token bucket at 8 kbit/s on the engine's link keeps the socket full for
+# 12 s while A keeps sending into the tunnel (tbf, not netem: netem orphans
+# queued packets, so the socket's buffer never fills). The engine must not
+# abort, a worker must have waited for room, and the tunnel works both ways
+# once the link is freed.
+backpressure() {
+    [[ -n $engine ]] || fail "backpressure runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    inA tc qdisc add dev "$vA" root tbf rate 8kbit burst 2000 limit 100000000
+    inA "$STYX_NETNS_STREAM" send --dst 10.77.0.2:7002 --rate 20000 --seconds 12 --size $((mtu - 28)) >/dev/null &
+    local sa=$!
+    pids+=("$sa")
+    local i
+    for ((i = 0; i < 12; i += 3)); do
+        sleep 3
+        log "t+$((i + 3))s engine sockets: $(inA ss -u -a -n -m 'sport = :51820' | grep -o 'skmem:([^)]*)' | tr '\n' ' ')"
+    done
+    wait "$sa" || true
+    sleep 1
+    kill -0 "$styx_pid" 2>/dev/null || fail "the engine died while its send buffer was full"
+    if grep -E ' liveness: ' "$work/styx.log" >&2; then fail "the liveness check fired under backpressure"; fi
+    inA tc qdisc del dev "$vA" root
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    kill -TERM "$styx_pid" 2>/dev/null || true
+    wait "$styx_pid" 2>/dev/null || true
+    grep -E ' worker-summary .* send_blocked=[1-9]' "$work/styx.log" >&2 ||
+        fail "no worker ever waited for room in its send buffer: the test did not apply backpressure"
+}
+
 # --- main -----------------------------------------------------------------
 log "kernel $(uname -r); $(wg --version 2>&1 | head -1)"
 if [[ $impl == wggo ]]; then log "wireguard-go $("$WIREGUARD_GO" --version 2>&1 | head -1)"; fi
@@ -705,6 +740,7 @@ roam) roam ;;
 crashloop) crashloop ;;
 sigterm) sigterm ;;
 wedge) wedge ;;
+backpressure) backpressure ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true

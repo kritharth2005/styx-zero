@@ -351,12 +351,20 @@ private:
         samples_[0] = ThreadSample{
             .beats = rt_.handshake_heartbeat.beats.get(),
             .pending = rt_.handshake_jobs->has_pending() || rt_.requests->has_pending() ||
-                       os::any_readable(std::array{rt_.handshake_bell->fd()})};
+                       os::any_ready(std::array{
+                           os::Watch{.fd = rt_.handshake_bell->fd(), .events = EPOLLIN}})};
         for (u32 i = 0; i < rt_.workers; ++i) {
+            // A worker's pending work is what it waits for: the doorbell,
+            // and its sources' current interest (§5.3 pauses set some aside).
             WorkerSlot const& w = rt_.worker(i);
-            samples_[1 + i] = ThreadSample{
-                .beats = w.heartbeat.beats.get(),
-                .pending = os::any_readable(std::array{w.udp.get(), w.tun.get(), w.doorbell.fd()})};
+            std::array const watches{
+                os::Watch{.fd = w.udp.get(),
+                          .events = w.heartbeat.udp_interest.load(std::memory_order_relaxed)},
+                os::Watch{.fd = w.tun.get(),
+                          .events = w.heartbeat.tun_interest.load(std::memory_order_relaxed)},
+                os::Watch{.fd = w.doorbell.fd(), .events = EPOLLIN}};
+            samples_[1 + i] =
+                ThreadSample{.beats = w.heartbeat.beats.get(), .pending = os::any_ready(watches)};
         }
         if (auto const stuck = liveness_.check(now, samples_)) {
             if (*stuck == 0) {
@@ -471,7 +479,8 @@ void log_summary(Runtime const& rt) noexcept
                   {"worker=", Num(w->id), " rx_data=", Num(c.rx_data.get()),
                    " rx_keepalive=", Num(c.rx_keepalive.get()), " tx_data=", Num(c.tx_data.get()),
                    " handshake_jobs=", Num(c.handshake_jobs.get()),
-                   " misrouted=", Num(c.misrouted.get()), " staged=", Num(c.staged.get())});
+                   " misrouted=", Num(c.misrouted.get()), " staged=", Num(c.staged.get()),
+                   " send_blocked=", Num(c.send_blocked.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

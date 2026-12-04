@@ -258,6 +258,7 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter udp_send_error;
     Counter tun_write_drop;
     Counter pool_exhausted;
+    Counter send_blocked; // a send batch found the UDP buffer full: wait for EPOLLOUT
     Counter events_dropped;
 };
 
@@ -265,6 +266,12 @@ struct alignas(rt::cache_line) WorkerCounters {
 struct alignas(rt::cache_line) Heartbeat {
     Counter beats;                   // +1 per loop iteration
     std::atomic<bool> exited{false}; // set as the thread function returns
+    // Workers only: the epoll events the worker waits for on its UDP socket
+    // and its TUN queue, updated when they change. A source the worker has
+    // set aside (paused for buffers, or TUN while a send waits for room) is
+    // not work it is failing to do.
+    std::atomic<u32> udp_interest{0};
+    std::atomic<u32> tun_interest{0};
 };
 
 // --- the send path's allowed-IPs lookup -------------------------------------
