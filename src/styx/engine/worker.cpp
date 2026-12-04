@@ -843,7 +843,9 @@ private:
 
     bool udp_paused_ = false;
     bool tun_paused_ = false;
-    i64 paused_since_ns_ = 0;
+#if STYX_POOL_CHECKS
+    i64 paused_since_ns_ = 0; // the §5.3 leak check, checked builds only
+#endif
     u32 udp_events_ = EPOLLIN;
     u32 tun_events_ = EPOLLIN;
 };
