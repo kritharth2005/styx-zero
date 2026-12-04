@@ -1,0 +1,10 @@
+# The interposer defines libc's own allocation functions and formats its
+# report with snprintf at exit, when nothing else may allocate.
+#   readability-inconsistent-declaration-parameter-name: the names must not
+#     be glibc's reserved __names, which <stdlib.h> declares.
+#   cppcoreguidelines-pro-type-vararg: snprintf and prctl, as the library's
+#     whole purpose is the C allocation interface.
+InheritParentConfig: true
+Checks: >
+  -readability-inconsistent-declaration-parameter-name,
+  -cppcoreguidelines-pro-type-vararg

@@ -17,11 +17,22 @@
 #   0 judges loss only around the rekey against the stream's background, for
 #   shared CI runners. Decision 0017).
 #
+# Engine mode (feature 2 M3; decision 0024): with STYX_NETNS_ENGINE set to
+# a styx-engine binary, Styx is the engine instead of the test peer, run
+# from a config file with STYX_ENGINE_WORKERS workers (default 1) and a
+# dummy peer before the stock one, so the stock peer is PeerId 1 and its
+# owner worker is 1 % W. STYX_ALLOC_GUARD (the alloc-guard library) is
+# preloaded; after the engine stops, any allocation on a styx-w* or styx-hs
+# thread after READY fails the test. Engine-only scenario: roam. Engine
+# mode runs basic, cookie (stock initiates), rekey and roam.
+#
 # Layout:  ns A: veth 192.0.2.1 (+ .3 for the flood), TUN 10.77.0.1/24, Styx
 #          ns B: veth 192.0.2.2, wg 10.77.0.2/24, stock WireGuard
 set -euo pipefail
 
 scenario=${1:?scenario} impl=${2:?impl} role=${3:-styx}
+engine=${STYX_NETNS_ENGINE:-}
+workers=${STYX_ENGINE_WORKERS:-1}
 strict=${STYX_REKEY_STRICT:-1}
 case $strict in 0 | 1) ;; *) echo "STYX_REKEY_STRICT must be 0 or 1, not '$strict'" >&2; exit 2 ;; esac
 : "${STYX_NETNS_PEER:?}" "${STYX_NETNS_STREAM:?}" "${STYX_NETNS_FLOOD:?}"
@@ -30,12 +41,12 @@ id=$(printf '%04x' $(($$ % 65536)))
 nsA=styxA$id nsB=styxB$id
 vA=vA$id vB=vB$id
 tun=styx$id wgif=wg$id
-work=$(mktemp -d "/tmp/styx-netns-$scenario-$impl-$role.XXXXXX")
+work=$(mktemp -d "/tmp/styx-netns-$scenario-$impl-$role${engine:+-w$workers}.XXXXXX")
 mtu=1420
 pids=()
 
 log() { # to stderr (ctest shows it on failure) and to the kept logs
-    printf '[%s %s/%s/%s] %s\n' "$(date +%T)" "$scenario" "$impl" "$role" "$*" |
+    printf '[%s %s/%s/%s%s] %s\n' "$(date +%T)" "$scenario" "$impl" "$role" "${engine:+/engine-w$workers}" "$*" |
         tee -a "$work/run.log" >&2
 }
 fail() {
@@ -80,7 +91,8 @@ wait_for() {
     fail "timed out after ${timeout}s waiting for $count x '$pattern'"
 }
 count_of() { grep -c -E -- "$1" "$work/styx.log" || true; }
-time_of() { grep -E -- "$1" "$work/styx.log" | sed -n "${2:-1}p" | sed 's/^t=\([0-9.]*\).*/\1/'; }
+# The engine prefixes its lines with "styx-engine: ".
+time_of() { grep -E -- "$1" "$work/styx.log" | sed -n "${2:-1}p" | sed 's/^\(styx-engine: \)\{0,1\}t=\([0-9.]*\).*/\2/'; }
 
 # --- topology -------------------------------------------------------------
 setup() {
@@ -105,7 +117,12 @@ setup() {
     # first packet after a handshake is one the test sent.
     inA sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
     inB sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
-    inA ip tuntap add dev "$tun" mode tun
+    if [[ -n $engine ]]; then
+        # The engine attaches one queue per worker (§3.4).
+        inA ip tuntap add dev "$tun" mode tun multi_queue
+    else
+        inA ip tuntap add dev "$tun" mode tun
+    fi
     inA ip addr add 10.77.0.1/24 dev "$tun"
     inA ip link set "$tun" mtu "$mtu" txqueuelen 10000 up
 
@@ -133,7 +150,80 @@ setup() {
     inB ip link set "$wgif" mtu "$mtu" txqueuelen 10000 up
 }
 
+# Engine mode: the test peer's options mapped onto an engine config.
+# --endpoint E goes into the config; --initiate sends a packet into the
+# tunnel once the engine is ready, which starts its handshake (§9.3: a
+# staged packet); --under-load floods the engine's handshake thread for real
+# (§12 M3: "responder forced under load").
+start_engine() {
+    local endpoint="" initiate=0 under_load=0
+    while (($#)); do
+        case $1 in
+        --endpoint) endpoint=$2; shift 2 ;;
+        --initiate) initiate=1; shift ;;
+        --under-load) under_load=1; shift ;;
+        *) fail "start_engine: unsupported option $1" ;;
+        esac
+    done
+    local dummy_pub
+    dummy_pub=$(wg genkey | wg pubkey)
+    {
+        printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n' "$styx_key"
+        printf '[Peer]\nPublicKey = %s\nAllowedIPs = 10.99.0.1/32\n\n' "$dummy_pub"
+        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.2/32\n' "$stock_pub" "$psk"
+        if [[ -n $endpoint ]]; then printf 'Endpoint = %s\n' "$endpoint"; fi
+        printf '\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\nMaxPeers = 4\n' "$tun" "$mtu" "$workers"
+    } >"$work/engine.conf"
+    chmod 600 "$work/engine.conf"
+    if ((under_load)); then
+        inB ip addr add 192.0.2.4/24 dev "$vB"
+        ip netns exec "$nsB" "$STYX_NETNS_FLOOD" --target 192.0.2.1:51820 \
+            --public "$styx_pub" --source 192.0.2.4 --seconds 60 >"$work/flood.log" 2>&1 &
+        flood_pid=$!
+        pids+=("$flood_pid")
+    fi
+    ip netns exec "$nsA" env RUNTIME_DIRECTORY="$work/run" \
+        STYX_ALLOC_GUARD_OUT="$work/alloc.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
+        "$engine" --config "$work/engine.conf" >"$work/styx.log" 2>&1 &
+    styx_pid=$!
+    pids+=("$styx_pid")
+    wait_for ' ready$' 10
+    if ((under_load)); then
+        local i
+        for ((i = 0; i < 100; i++)); do
+            grep -q 'replies=[1-9]' "$work/flood.log" && break
+            sleep 0.1
+        done
+        grep -q 'replies=[1-9]' "$work/flood.log" || fail "the flood never put the engine under load"
+    fi
+    if ((initiate)); then
+        inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 &
+    fi
+}
+
+# Engine mode, after the engine stopped: the alloc guard's report, and the
+# per-worker counters.
+check_engine() {
+    [[ -n $engine ]] || return 0
+    grep -E ' (worker-)?summary' "$work/styx.log" >&2 || fail "the engine left no summary"
+    if grep -E ' worker-summary .* misrouted=[1-9]' "$work/styx.log" >&2; then
+        fail "data packets arrived on a worker that does not own their peer"
+    fi
+    if [[ -n ${STYX_ALLOC_GUARD:-} ]]; then
+        [[ -f $work/alloc.txt ]] || fail "the alloc guard wrote no report"
+        log "alloc guard: $(tr '\n' ' ' <"$work/alloc.txt")"
+        grep -q '^armed=1' "$work/alloc.txt" || fail "the alloc guard never saw READY"
+        if grep -E '^thread=styx-(w[0-9]+|hs) allocations=[1-9]' "$work/alloc.txt" >&2; then
+            fail "a worker or the handshake thread allocated after READY"
+        fi
+    fi
+}
+
 start_styx() { # extra peer options
+    if [[ -n $engine ]]; then
+        start_engine "$@"
+        return
+    fi
     # `ip netns exec` execs the program, so $! is the peer itself and
     # signals reach it (a backgrounded shell function would be a subshell).
     ip netns exec "$nsA" "$STYX_NETNS_PEER" --tun "$tun" --private-key "$styx_key" \
@@ -242,6 +332,11 @@ cookie() {
         wait_for ' cookie-reply-sent' 5
         wait_for ' responded' 20
         wait_for ' promoted' 10
+        if [[ -n ${flood_pid:-} ]]; then
+            kill "$flood_pid" 2>/dev/null || true
+            log "flood: $(tail -1 "$work/flood.log")"
+            sleep 1
+        fi
     fi
     data_both_ways
 }
@@ -430,6 +525,56 @@ transcript() {
     while read -r line; do log "$line"; done <"$work/check.txt"
 }
 
+# Engine mode (§12 M3): the stock peer changes its source address in the
+# middle of a transfer. The engine's owner worker for the peer takes the new
+# endpoint (the roaming rule runs in commit(), on the owner only), the
+# tunnel keeps working both ways, and every data packet from the peer is
+# received on its owner worker (check_engine: misrouted=0, and the
+# per-worker counters below).
+roam() {
+    [[ -n $engine ]] || fail "roam runs in engine mode"
+    local owner=$((1 % workers))
+    start_styx
+    inB ping -q -n -c 1 -W 5 10.77.0.1 >/dev/null || fail "first ping from the stock initiator"
+    wait_for ' promoted'
+    wait_for " endpoint-changed peer=1 worker=$owner" 5
+    local size=$((mtu - 28))
+    inA "$STYX_NETNS_STREAM" recv --port 7001 --seconds 20 --idle 3 >"$work/roam.rxA" &
+    local ra=$!
+    inB "$STYX_NETNS_STREAM" recv --port 7002 --seconds 20 --idle 3 >"$work/roam.rxB" &
+    local rb=$!
+    sleep 0.3
+    inA "$STYX_NETNS_STREAM" send --dst 10.77.0.2:7002 --rate 2000 --seconds 8 --size "$size" >"$work/roam.txA" &
+    local sa=$!
+    inB "$STYX_NETNS_STREAM" send --dst 10.77.0.1:7001 --rate 2000 --seconds 8 --size "$size" >"$work/roam.txB" &
+    local sb=$!
+    sleep 3
+    # New source address: add .4, drop .2 (the route keeps .4 as source).
+    inB sysctl -q -w "net.ipv4.conf.$vB.promote_secondaries=1"
+    inB ip addr add 192.0.2.4/24 dev "$vB"
+    inB ip addr del 192.0.2.2/24 dev "$vB"
+    log "stock peer moved from 192.0.2.2 to 192.0.2.4"
+    wait_for " endpoint-changed peer=1 worker=$owner" 10 2
+    wait "$sa" "$sb" "$ra" "$rb" || true
+    log "roam A->B: $(cat "$work/roam.rxB" | tr '\n' ' ')"
+    log "roam B->A: $(cat "$work/roam.rxA" | tr '\n' ' ')"
+    if grep -E ' endpoint-changed peer=1 worker=' "$work/styx.log" | grep -v "worker=$owner" >&2; then
+        fail "a worker other than the owner ($owner) changed the peer's endpoint"
+    fi
+    data_both_ways
+    kill -TERM "$styx_pid" 2>/dev/null || true
+    wait "$styx_pid" 2>/dev/null || true
+    local w
+    for ((w = 0; w < workers; w++)); do
+        ((w == owner)) && continue
+        if grep -E " worker-summary worker=$w rx_data=[1-9]" "$work/styx.log" >&2; then
+            fail "worker $w received the peer's data; its owner is worker $owner"
+        fi
+    done
+    grep -E " worker-summary worker=$owner rx_data=[1-9]" "$work/styx.log" >/dev/null ||
+        fail "the owner worker $owner received no data"
+}
+
 # --- main -----------------------------------------------------------------
 log "kernel $(uname -r); $(wg --version 2>&1 | head -1)"
 if [[ $impl == wggo ]]; then log "wireguard-go $("$WIREGUARD_GO" --version 2>&1 | head -1)"; fi
@@ -441,10 +586,12 @@ cookie) cookie ;;
 clock-back) clock_back ;;
 rekey) rekey ;;
 transcript) transcript ;;
+roam) roam ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true
 wait "$styx_pid" 2>/dev/null || true
+check_engine
 grep ' summary' "$work/styx.log" >&2 || true
 if grep -q 'rx_drop_auth_failed\|rx_drop_replay' "$work/styx.log"; then
     # Replays of in-flight duplicates are harmless; auth failures are not.

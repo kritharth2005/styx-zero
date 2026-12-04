@@ -88,3 +88,38 @@ foreach(impl kernel wggo)
         endif()
     endforeach()
 endforeach()
+
+# Feature 2 M3 (§12): the engine in the same scenarios (run.sh engine mode,
+# decision 0024), at W = 1, 2 and 4, against both stock implementations,
+# with the alloc guard preloaded. basic: each side initiates once. cookie:
+# the stock peer initiates to the engine under a real flood. roam: the
+# stock peer moves mid-transfer. rekey: at W = 4 against both, and at W = 1
+# against the kernel, each side initiating once (each run is about 3 min).
+set(_engine_env ${_env}
+    STYX_NETNS_ENGINE=$<TARGET_FILE:styx-engine>
+    STYX_ALLOC_GUARD=$<TARGET_FILE:styx_alloc_guard>)
+foreach(workers 1 2 4)
+    foreach(impl kernel wggo)
+        set(cases "basic styx" "basic stock" "cookie stock" "roam stock")
+        if(workers EQUAL 4 OR (workers EQUAL 1 AND impl STREQUAL "kernel"))
+            list(APPEND cases "rekey styx" "rekey stock")
+        endif()
+        foreach(case IN LISTS cases)
+            separate_arguments(args UNIX_COMMAND "${case}")
+            list(GET args 0 scenario)
+            list(GET args 1 role)
+            set(name NetnsEngine.w${workers}.${impl}.${scenario}.${role}_initiates)
+            add_test(NAME ${name}
+                COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ${scenario} ${impl} ${role})
+            set_tests_properties(${name} PROPERTIES
+                LABELS netns TIMEOUT 120
+                ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=${workers}")
+            if(scenario STREQUAL "rekey")
+                set_tests_properties(${name} PROPERTIES
+                    TIMEOUT 300 RESOURCE_LOCK styx_netns_stream)
+            elseif(scenario STREQUAL "roam")
+                set_tests_properties(${name} PROPERTIES RESOURCE_LOCK styx_netns_stream)
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
