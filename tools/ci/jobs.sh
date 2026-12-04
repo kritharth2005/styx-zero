@@ -52,7 +52,8 @@ run_job() {
         cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 "${hooks[@]}" &&
             cmake --build --preset fuzz &&
             if [[ $1 == fuzz ]]; then
-                ctest --preset fuzz "${ctest_j[@]}"
+                ctest --preset fuzz "${ctest_j[@]}" &&
+                    ctest --preset fuzz-slow
             else
                 CLANG_TIDY=clang-tidy-19 tools/lint/run-clang-tidy.sh build/fuzz
             fi

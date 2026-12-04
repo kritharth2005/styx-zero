@@ -82,7 +82,7 @@
       "hidden": true,
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error", "stopOnFailure": false },
-      "filter": { "exclude": { "label": "netns" } }
+      "filter": { "exclude": { "label": "netns|^slow$" } }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },
@@ -109,6 +109,18 @@
         "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
         "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1:suppressions=${sourceDir}/tests/sanitizers/ubsan-liburcu.supp"
       }
+    },
+    {
+      "name": "fuzz-slow",
+      "displayName": "Fuzz campaigns (label slow)",
+      "configurePreset": "fuzz",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false },
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1:suppressions=${sourceDir}/tests/sanitizers/ubsan-liburcu.supp"
+      },
+      "filter": { "include": { "label": "^slow$" } }
     },
     { "name": "i386", "inherits": "base", "configurePreset": "i386" },
     {

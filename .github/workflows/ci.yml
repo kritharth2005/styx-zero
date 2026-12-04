@@ -80,6 +80,9 @@ jobs:
       - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
       - run: cmake --build --preset fuzz
       - run: ctest --preset fuzz
+      # Feature 2 M4: the interim config parser, 10 CPU-minutes (decision
+      # 0025). Label "slow", which the presets leave out.
+      - run: ctest --preset fuzz-slow
 
   clang-tidy:
     name: clang-tidy-19

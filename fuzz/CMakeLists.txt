@@ -68,3 +68,11 @@ add_test(NAME fuzz_config COMMAND fuzz_config -runs=50000 -max_len=4096
          "${_corpus}" "${CMAKE_CURRENT_SOURCE_DIR}/seeds/config")
 set_tests_properties(fuzz_config PROPERTIES
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+# M4's gate: 10 CPU-minutes (one process, -max_total_time=600). Label
+# "slow": the test presets leave it out; CI's fuzz job runs it as its own
+# step (decision 0025).
+add_test(NAME fuzz_config_10min COMMAND fuzz_config -max_total_time=600 -max_len=4096
+         -print_final_stats=1 "${_corpus}" "${CMAKE_CURRENT_SOURCE_DIR}/seeds/config")
+set_tests_properties(fuzz_config_10min PROPERTIES
+    LABELS slow TIMEOUT 900
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
