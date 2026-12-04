@@ -292,10 +292,17 @@ TEST(ReconnectTest, IndexPolicyHoldsForInitiatorAndResponder)
             // They initiate: message 2's sender index is ours.
             auto const r1 = remotes[i]->initiate(rng, static_cast<u32>(0x6000'0000 + i));
             auto const resp = engine.on_initiation(r1, src, false, now + (30 * ns_per_ms));
-            ASSERT_EQ(resp.kind, Outcome::Kind::send_response);
+            ASSERT_EQ(resp.kind, Outcome::Kind::send_response)
+                << "drop reason " << static_cast<int>(resp.reason) << ", round " << round
+                << ", peer " << i;
             EXPECT_TRUE(owner_accepts(&workers, p, sender_index(resp.response)));
             EXPECT_EQ(resp.keypair->local_index, sender_index(resp.response));
         }
+        // Each round retires up to two keypairs per peer through call_rcu.
+        // The slab is sized for rekeys minutes apart, not rounds
+        // microseconds apart: let the retired ones be reclaimed first (fast
+        // builds outran the call_rcu thread and found the slab full).
+        sessions.wait_until_reclaimed();
     }
 }
 
