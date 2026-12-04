@@ -17,6 +17,11 @@ namespace {
 // With at most a quarter of the slots in use, 200 rejected draws in a row has
 // probability below 4^-200: only a broken random source gets there.
 constexpr int max_draws = 200;
+// Draws a filter may refuse before the table gives up. The engine's filter
+// accepts at least 1 low byte in 64 (W <= 64, feature 2 A3), so 2^16 refusals
+// in a row have probability below (63/64)^65536 < 2^-1490: only a broken
+// random source or a filter that accepts nothing gets there.
+constexpr int max_filtered = 1 << 16;
 
 } // namespace
 
@@ -31,7 +36,7 @@ IndexTable::IndexTable(usize max_live, RandomSource& rng)
     STYX_ASSERT(mask_ <= u32{0xFFFFFFFF}); // the slot comes from 32 index bits
 }
 
-std::optional<u32> IndexTable::allocate() noexcept
+std::optional<u32> IndexTable::allocate(Filter filter) noexcept
 {
     // Count first, so concurrent allocators can never exceed max_live and
     // the table never runs above a quarter full.
@@ -39,10 +44,17 @@ std::optional<u32> IndexTable::allocate() noexcept
         live_->count.fetch_sub(1, std::memory_order_relaxed);
         return std::nullopt;
     }
-    for (int i = 0; i < max_draws; ++i) {
+    int refused = 0;
+    for (int i = 0; i < max_draws;) {
         std::array<u8, 4> b{};
         rng_->fill(b);
         u32 const index = u32{b[0]} | (u32{b[1]} << 8U) | (u32{b[2]} << 16U) | (u32{b[3]} << 24U);
+        if (filter.accepts != nullptr && !filter.accepts(filter.ctx, index)) {
+            ++refused;
+            STYX_ASSERT(refused < max_filtered);
+            continue;
+        }
+        ++i;
         u64 expected = 0;
         if (slots_[index & mask_].compare_exchange_strong(expected, word(index, tag_reserved, 0),
                                                           std::memory_order_relaxed)) {

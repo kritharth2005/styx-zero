@@ -35,6 +35,14 @@
 
 namespace styx::session {
 
+// Which indices a caller may take (feature 2 §3.3: the engine accepts only
+// indices whose low byte names the peer's owner worker, so the kernel steers
+// the peer's data to that worker). No function: any index.
+struct IndexFilter {
+    bool (*accepts)(void const* ctx, u32 index) noexcept = nullptr;
+    void const* ctx = nullptr;
+};
+
 class IndexTable {
 public:
     enum class Kind : u8 {
@@ -55,10 +63,14 @@ public:
     // the table.
     IndexTable(usize max_live, RandomSource& rng);
 
-    // A fresh random index, reserved: `find` reports it as none until it is
-    // bound. Empty when `max_live` indices are already allocated; the
-    // handshake then fails cleanly (§4.3).
-    [[nodiscard]] std::optional<u32> allocate() noexcept;
+    using Filter = IndexFilter;
+
+    // A fresh random index that `filter` accepts, reserved: `find` reports
+    // it as none until it is bound. Draws the filter refuses are drawn
+    // again (expected 1/p draws for an acceptance probability p). Empty
+    // when `max_live` indices are already allocated; the handshake then
+    // fails cleanly (§4.3).
+    [[nodiscard]] std::optional<u32> allocate(Filter filter = {}) noexcept;
 
     void bind_handshake(u32 index, PeerId peer) noexcept;
     void bind_keypair(u32 index, u32 slab_slot) noexcept;

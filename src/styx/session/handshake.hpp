@@ -39,6 +39,7 @@
 
 #include <array>
 #include <expected>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -81,8 +82,17 @@ struct Outcome {
     bool needs_confirmation = false;
 };
 
+// Which local indices a peer's handshakes (and so its keypairs) may use
+// (feature 2 §3.3: the engine accepts an index only if its low byte steers
+// the peer's data to the peer's owner worker). No function: any index.
+struct IndexPolicy {
+    bool (*accepts)(void const* ctx, PeerId peer, u32 index) noexcept = nullptr;
+    void const* ctx = nullptr; // not owned; outlives the engine
+};
+
 struct HandshakeConfig {
     RateLimiterConfig rate_limit{};
+    IndexPolicy index_policy{};
 };
 
 class HandshakeEngine {
@@ -208,11 +218,16 @@ private:
     // The peer whose handshake owns `local_index`, if any.
     [[nodiscard]] Peer* handshake_owner(u32 local_index) noexcept;
 
+    // A fresh local index for `peer`'s handshake that the index policy
+    // accepts.
+    [[nodiscard]] std::optional<u32> allocate_index(PeerId peer) noexcept;
+
     crypto::LockedArray<Secrets> secrets_;          // exactly one element
     crypto::LockedArray<PeerSecrets> peer_secrets_; // parallel to peers_
     RandomSource* rng_;                             // not owned; outlives the engine
     IndexTable* indices_;                           // not owned; outlives the engine
     SessionTable* sessions_;                        // not owned; outlives the engine
+    IndexPolicy index_policy_;
     RateLimiter limiter_;
     std::vector<Peer> peers_; // fixed after configuration; PeerId is the position
     std::unordered_map<crypto::X25519PublicKey, PeerId, KeyHash> by_static_;
