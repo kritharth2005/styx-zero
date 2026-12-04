@@ -63,6 +63,26 @@ closes one worker's socket while the others run.** It does not: sockets
 live as long as the process (crash-only, §8.2), and a worker whose thread
 ends while the engine is running aborts the process (§1).
 
+## Invariant: the steering group is built and closed whole
+
+Recorded at the owner's request before M4:
+
+- **No worker socket in the reuseport group is ever closed while any other
+  worker runs.** Closing one moves the last socket into its index (above),
+  so every packet steered by `index % W` would land on the wrong worker,
+  which breaks §3's single-owner rule for `commit()` and the endpoint.
+  Today the sockets live in `WorkerSlot` (`src/styx/engine/runtime.hpp`) and
+  close only when the `Runtime` is destroyed, after `stop_threads` has
+  joined every thread; a worker thread that ends while the engine runs
+  aborts the process.
+- **An M4 restart rebuilds the whole group.** Crash-only restart (§8.2) is
+  a new process: it binds all W sockets afresh, in worker order, and
+  attaches the program to member 0, as the first start does. No restart
+  path may reopen, replace or re-bind a single member, or keep some
+  members across a restart. A future change that needs one worker back
+  without the others would have to close and rebuild all W sockets with
+  every worker stopped, and it needs the owner's approval.
+
 ## Notes
 
 - The program is attached to member 0 only; the group shares it.
