@@ -34,6 +34,7 @@ int main(int argc, char** argv)
     std::set_terminate([] { std::abort(); });
     try {
         auto split = styx::testhooks::split_args(std::span(argv, static_cast<std::size_t>(argc)));
+        styx::testhooks::arm_faults(split.hooks);
         styx::testhooks::EphemeralRandom rng;
         if (split.hooks.ephemeral_file) {
             rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));

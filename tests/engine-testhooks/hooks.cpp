@@ -4,10 +4,13 @@
 #include "styx/crypto/secret.hpp"
 
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace styx::testhooks {
@@ -17,11 +20,39 @@ SplitArgs split_args(std::span<char* const> argv)
     SplitArgs out;
     for (usize i = 0; i < argv.size(); ++i) {
         std::string_view const a = argv[i];
-        if (i > 0 && a == "--test-ephemeral") {
+        if (i == 0) {
+            out.engine_argv.push_back(argv[i]);
+            continue;
+        }
+        auto const value = [&](std::string_view what) -> std::string_view {
             if (i + 1 >= argv.size()) {
-                throw std::runtime_error("--test-ephemeral needs a file");
+                throw std::runtime_error(std::string(a) + " needs " + std::string(what));
             }
-            out.hooks.ephemeral_file = argv[++i];
+            return argv[++i];
+        };
+        auto const number = [&](std::string_view what) -> u64 {
+            std::string_view const v = value(what);
+            u64 n = 0;
+            auto const [end, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
+            if (ec != std::errc{} || end != v.data() + v.size()) {
+                throw std::runtime_error(std::string(a) + " needs " + std::string(what));
+            }
+            return n;
+        };
+        if (a == "--test-ephemeral") {
+            out.hooks.ephemeral_file = std::string(value("a file"));
+            continue;
+        }
+        if (a == "--test-fail-call") {
+            out.hooks.fail_call = number("a call number");
+            continue;
+        }
+        if (a == "--test-wedge-worker") {
+            out.hooks.wedge_worker = static_cast<u32>(number("a worker number"));
+            continue;
+        }
+        if (a == "--test-wedge-after-ms") {
+            out.hooks.wedge_after_ms = number("milliseconds");
             continue;
         }
         out.engine_argv.push_back(argv[i]);

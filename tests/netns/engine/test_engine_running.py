@@ -1,12 +1,15 @@
-"""styx-engine running (feature 2 M0 behaviour, M3 start path): READY=1,
-signals, restart after SIGKILL, thread names, and the notify failure.
+"""styx-engine running (feature 2 M0 behaviour, M3 start path, M4): READY=1,
+WATCHDOG=1, signals, restart after SIGKILL, thread names, the notify
+failure, and startup fault injection.
 
 Needs root: each test runs the engine with a real config in a network
 namespace of its own (`ip netns`), where it creates its TUN device and binds
-its sockets. ctest label "netns". The binary comes from $STYX_ENGINE.
+its sockets. ctest label "netns". The binary comes from $STYX_ENGINE; the
+fault-injection test runs $STYX_ENGINE_TESTHOOKS (decision 0025).
 """
 
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -15,6 +18,13 @@ import time
 import unittest
 
 ENGINE = os.environ.get("STYX_ENGINE", "")
+TESTHOOKS = os.environ.get("STYX_ENGINE_TESTHOOKS", "")
+
+# §8.1: a failed start names its step. The I/O step (7) names its part:
+# tun, udp or steering; "control" is the control loop's own timer and epoll,
+# made just before the threads start.
+STEP = re.compile(r"^styx-engine: (signals|thread name|lock|config|allocate|tun|udp|steering|"
+                  r"reconcile|control|threads|notify): ", re.M)
 
 
 def wg_key():
@@ -66,12 +76,12 @@ class EngineRunningTest(unittest.TestCase):
         env.update(extra)
         return env
 
-    def cmd(self):
-        return ["ip", "netns", "exec", self.ns, ENGINE, "--config", self.conf]
+    def cmd(self, binary=None, extra=()):
+        return ["ip", "netns", "exec", self.ns, binary or ENGINE, "--config", self.conf, *extra]
 
-    def start(self):
+    def start(self, binary=None, extra=()):
         # `ip netns exec` execs the engine: the pid is the engine's.
-        p = subprocess.Popen(self.cmd(), env=self.env(), stdout=subprocess.PIPE,
+        p = subprocess.Popen(self.cmd(binary, extra), env=self.env(), stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
         return p
@@ -153,6 +163,73 @@ class EngineRunningTest(unittest.TestCase):
         for i in range(self.WORKERS):
             self.assertIn(f"styx-w{i}", names)
         self.stop(p)
+
+    def test_watchdog_once_a_second(self):
+        # §8.3: WATCHDOG=1 after each passing liveness check, once a second.
+        p = self.start()
+        self.wait_ready(p)
+        self.notify.settimeout(0.2)
+        got = []
+        end = time.monotonic() + 3.5
+        while time.monotonic() < end:
+            try:
+                got.append(self.notify.recv(256))
+            except socket.timeout:
+                pass
+        self.assertIn(len(got), (3, 4), got)
+        self.assertTrue(all(m == b"WATCHDOG=1" for m in got), got)
+        rc, _ = self.stop(p)
+        self.assertEqual(rc, 0)
+
+    def ready_or_exit(self, p, seconds=10):
+        """True once READY=1 arrives; False if the process exits first."""
+        self.notify.settimeout(0.05)
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if self.notify.recv(256) == b"READY=1":
+                    return True
+            except socket.timeout:
+                pass
+            if p.poll() is not None:
+                return False
+        p.kill()
+        self.fail("neither READY=1 nor an exit within 10 s")
+
+    def test_each_startup_call_failed_in_turn(self):
+        # §12 M4: each system call of the start path, failed in turn, gives
+        # exit code 1 or 2 and a message naming the step, and the next
+        # normal start succeeds. Call N of the fault-point build fails with
+        # EIO; the first N that reaches READY is past the start path.
+        self.assertTrue(TESTHOOKS, "STYX_ENGINE_TESTHOOKS is not set")
+        failed = []
+        for n in range(1, 1000):
+            p = self.start(TESTHOOKS, ("--test-fail-call", str(n)))
+            if self.ready_or_exit(p):
+                rc, _ = self.stop(p)
+                self.assertEqual(rc, 0, f"call {n}: {p.stderr.read()}")
+                break
+            err = p.stderr.read()
+            m = re.search(rf"^styx-engine: fault: failing call {n} \((.*)\)$", err, re.M)
+            self.assertIsNotNone(m, f"call {n} was not failed: {err}")
+            self.assertIn(p.returncode, (1, 2), f"call {n} ({m.group(1)}): {err}")
+            after = err[m.end():]
+            self.assertRegex(after, STEP, f"call {n} ({m.group(1)}): no step named: {err}")
+            failed.append(m.group(1))
+            q = self.start()
+            self.wait_ready(q)
+            rc, _ = self.stop(q)
+            self.assertEqual(rc, 0, f"normal start after failing call {n}")
+        else:
+            self.fail("the start path never reached READY")
+        print(f"\n{len(failed)} startup calls failed in turn: {' '.join(sorted(set(failed)))}")
+        # Every kind of startup call the engine makes was among them.
+        for call in ("pthread_sigmask", "sigaction", "pthread_setname_np", "mkdir", "flock",
+                     "open", "fstat", "signalfd", "mmap", "open /dev/net/tun", "ioctl TUNSETIFF",
+                     "ioctl SIOCSIFMTU", "socket", "bind", "setsockopt SO_REUSEPORT",
+                     "setsockopt SO_ATTACH_REUSEPORT_CBPF", "eventfd", "epoll_create1",
+                     "epoll_ctl ADD", "timerfd_create", "pthread_create", "sendto"):
+            self.assertIn(call, failed)
 
     def test_unreachable_notify_socket_exits_1(self):
         r = subprocess.run(self.cmd(),

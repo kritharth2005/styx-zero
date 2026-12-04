@@ -1,4 +1,5 @@
 #include "styx/os/timerfd.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/assert.hpp"
 #include "styx/core/time.hpp"
@@ -35,8 +36,11 @@ std::expected<TimerFd, Error> TimerFd::create() noexcept
 {
     // Tidy attributes CLOCK_BOOTTIME to <linux/time.h>, which clashes with
     // <time.h>; <sys/timerfd.h> provides it here.
-    // NOLINTNEXTLINE(misc-include-cleaner)
-    int const fd = ::timerfd_create(CLOCK_BOOTTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+    // NOLINTBEGIN(misc-include-cleaner)
+    int const fd = injected("timerfd_create")
+                       ? -1
+                       : ::timerfd_create(CLOCK_BOOTTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+    // NOLINTEND(misc-include-cleaner)
     if (fd < 0) {
         return std::unexpected(Error{.call = "timerfd_create", .code = errno});
     }

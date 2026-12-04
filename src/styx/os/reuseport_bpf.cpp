@@ -1,4 +1,5 @@
 #include "styx/os/reuseport_bpf.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/assert.hpp"
 #include "styx/core/types.hpp"
@@ -51,7 +52,8 @@ std::expected<void, Error> attach_reuseport_cbpf(int fd,
         // The kernel only reads it; the struct's field is not const.
         .filter = const_cast<sock_filter*>(program.data()), // NOLINT(*-const-cast)
     };
-    if (::setsockopt(fd, SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, &prog, sizeof prog) != 0) {
+    if (injected("setsockopt SO_ATTACH_REUSEPORT_CBPF") ||
+        ::setsockopt(fd, SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, &prog, sizeof prog) != 0) {
         return std::unexpected(Error{.call = "setsockopt SO_ATTACH_REUSEPORT_CBPF", .code = errno});
     }
     return {};

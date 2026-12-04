@@ -8,6 +8,7 @@ add_library(styx_engine STATIC
     handshake_thread.cpp
     interim_lifecycle.cpp
     interim_config.cpp
+    liveness.cpp
     log.cpp
     shared.cpp
     startup.cpp

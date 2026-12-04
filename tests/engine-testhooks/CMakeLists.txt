@@ -24,13 +24,43 @@ if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         "it is not allowed in a ${CMAKE_BUILD_TYPE} build (CLAUDE.md invariant 11).")
 endif()
 
-add_library(styx_test_hooks STATIC hooks.cpp)
+# The fault-point build (feature 2 §11, M4; decision 0025): styx::os, and
+# the two libraries that call into it, compiled again from the same sources
+# with STYX_FAULT_POINTS=1. In this copy every startup system call asks
+# os::fault_point whether to fail, and each worker wakeup calls
+# engine::worker_fault_point; faults.cpp defines both. styx-engine links the
+# originals, in which neither exists.
+function(styx_fault_point_copy target copy)
+    get_target_property(dir ${target} SOURCE_DIR)
+    get_target_property(sources ${target} SOURCES)
+    list(TRANSFORM sources PREPEND "${dir}/")
+    add_library(${copy} STATIC ${sources})
+    styx_engine_target(${copy})
+    target_include_directories(${copy} PUBLIC "${PROJECT_SOURCE_DIR}/src")
+    foreach(prop COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
+        get_target_property(defs ${target} ${prop})
+        if(defs)
+            set_property(TARGET ${copy} PROPERTY ${prop} ${defs})
+        endif()
+    endforeach()
+    target_compile_definitions(${copy} PUBLIC STYX_FAULT_POINTS=1)
+    get_target_property(links ${target} LINK_LIBRARIES)
+    list(TRANSFORM links REPLACE "^styx::os$" styx_os_faults)
+    list(TRANSFORM links REPLACE "^styx::rt$" styx_rt_faults)
+    target_link_libraries(${copy} PUBLIC ${links})
+endfunction()
+styx_fault_point_copy(styx_os styx_os_faults)
+styx_fault_point_copy(styx_rt styx_rt_faults)
+styx_fault_point_copy(styx_engine styx_engine_faults)
+
+add_library(styx_test_hooks STATIC hooks.cpp faults.cpp)
 styx_target_defaults(styx_test_hooks)
-target_link_libraries(styx_test_hooks PUBLIC styx::session styx::crypto)
+target_link_libraries(styx_test_hooks PUBLIC styx::session styx::crypto styx_engine_faults)
 
 add_executable(styx-engine-testhooks main.cpp)
 styx_target_defaults(styx-engine-testhooks)
-target_link_libraries(styx-engine-testhooks PRIVATE styx_test_hooks styx::engine)
+target_link_libraries(styx-engine-testhooks PRIVATE styx_test_hooks styx_engine_faults)
+
 
 # The hook program accepts the option styx-engine refuses (the release-audit
 # tests check the refusal); and it is still the engine: same usage, same

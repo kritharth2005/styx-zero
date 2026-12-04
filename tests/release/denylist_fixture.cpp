@@ -23,7 +23,8 @@ int main(int argc, char** /*argv*/)
     static constexpr std::array entries{
         "test-ephemeral",      "test_ephemeral", "fix_next_ephemeral", "STYX_NETNS_TEST_HOOKS",
         "TestRandom",          "testhooks",      "styx_test_hooks",    "EphemeralRandom",
-        "DeterministicRandom", "styx_testing",
+        "DeterministicRandom", "styx_testing",   "fault_point",        "STYX_FAULT_POINTS",
+        "arm_faults",          "test-fail-call", "test-wedge",
     };
     // Print only when asked (never, in the test), so every entry is used.
     if (argc > 5) {

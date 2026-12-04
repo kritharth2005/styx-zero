@@ -30,7 +30,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -165,7 +164,7 @@ int run(std::span<char* const> argv, session::RandomSource& rng) noexcept
     }
 
     // Step 9: threads.
-    std::vector<std::thread> threads;
+    std::vector<os::Thread> threads;
     if (!start_threads(*rt, threads)) {
         stop_threads(*rt, threads);
         return exit_failure;

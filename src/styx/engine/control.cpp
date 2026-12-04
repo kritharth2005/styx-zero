@@ -5,10 +5,13 @@
 #include "styx/core/types.hpp"
 #include "styx/engine/exit_code.hpp"
 #include "styx/engine/interim_lifecycle.hpp"
+#include "styx/engine/liveness.hpp"
 #include "styx/engine/log.hpp"
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/os/epoll.hpp"
+#include "styx/os/poll.hpp"
+#include "styx/os/sd_notify.hpp"
 #include "styx/os/signals.hpp"
 #include "styx/os/timerfd.hpp"
 #include "styx/os/udp.hpp"
@@ -26,12 +29,14 @@
 #include <array>
 #include <atomic>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace styx::engine {
 namespace {
@@ -125,6 +130,9 @@ public:
         , wheel_(now)
         , stats_(&Control::on_stats, this)
         , lifecycle_(*r.peers, wheel_, *this, seed)
+        , liveness_(1 + r.workers)
+        , samples_(1 + r.workers)
+        , notify_socket_(os::notify_socket_from_env())
     {
     }
     ~Control() override { wheel_.cancel(stats_); }
@@ -331,7 +339,40 @@ private:
     {
         auto& self = *static_cast<Control*>(ctx);
         self.poll_counters();
+        self.check_liveness(now);
         self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
+    }
+
+    // §8.3: once a second, every other thread's heartbeat and pending work;
+    // a stuck thread aborts the process. After a passing check, WATCHDOG=1
+    // to systemd: a stuck control thread stops sending it.
+    void check_liveness(MonoTime now) noexcept
+    {
+        samples_[0] = ThreadSample{
+            .beats = rt_.handshake_heartbeat.beats.get(),
+            .pending = rt_.handshake_jobs->has_pending() || rt_.requests->has_pending() ||
+                       os::any_readable(std::array{rt_.handshake_bell->fd()})};
+        for (u32 i = 0; i < rt_.workers; ++i) {
+            WorkerSlot const& w = rt_.worker(i);
+            samples_[1 + i] = ThreadSample{
+                .beats = w.heartbeat.beats.get(),
+                .pending = os::any_readable(std::array{w.udp.get(), w.tun.get(), w.doorbell.fd()})};
+        }
+        if (auto const stuck = liveness_.check(now, samples_)) {
+            if (*stuck == 0) {
+                log({"liveness: styx-hs has had pending work and no progress for 5 s"});
+            } else {
+                log({"liveness: styx-w", Num(*stuck - 1),
+                     " has had pending work and no progress for 5 s"});
+            }
+            std::abort();
+        }
+        if (!notify_socket_.empty()) {
+            if (auto r = os::sd_notify(notify_socket_, "WATCHDOG=1"); !r && !watchdog_failed_) {
+                watchdog_failed_ = true; // logged once; systemd acts on the silence
+                log_error("watchdog", r.error());
+            }
+        }
     }
 
     void poll_counters() noexcept
@@ -378,6 +419,11 @@ private:
     std::array<u64, drop_counters.size()> drops_logged_{};
     std::array<u64, rx_drop_names.size()> rx_drops_seen_{};
     std::array<u64, rx_drop_names.size()> rx_drops_logged_{};
+
+    LivenessMonitor liveness_;
+    std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
+    std::string_view notify_socket_;    // $NOTIFY_SOCKET; empty without systemd
+    bool watchdog_failed_ = false;
 };
 
 void ControlDeleter::operator()(Control* c) const noexcept

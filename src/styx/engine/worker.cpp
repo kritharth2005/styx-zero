@@ -4,6 +4,7 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/config.hpp"
+#include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/os/epoll.hpp"
@@ -213,6 +214,9 @@ public:
             if (rt_.stopping.load(std::memory_order_acquire)) {
                 break;
             }
+#if STYX_FAULT_POINTS
+            worker_fault_point(slot_.id);
+#endif
             now_ = rt::clock_now();
             {
                 session::RcuReadLock const lock;

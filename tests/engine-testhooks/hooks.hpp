@@ -25,6 +25,13 @@ struct HookOptions {
     // initiation, so a transcript can be recomputed by the reference
     // implementation (as tests/netns/peer.cpp does for feature 1 §10.1).
     std::optional<std::string> ephemeral_file;
+    // --test-fail-call N: the Nth system call of the fault-point build (1 =
+    // the first) fails with EIO (M4 startup fault injection; faults.cpp).
+    std::optional<u64> fail_call;
+    // --test-wedge-worker I --test-wedge-after-ms MS: worker I stops for
+    // good MS milliseconds after its first wakeup (M4 liveness).
+    std::optional<u32> wedge_worker;
+    u64 wedge_after_ms = 0;
 };
 
 struct SplitArgs {
@@ -34,6 +41,10 @@ struct SplitArgs {
 
 // Throws std::runtime_error on a hook option without its value.
 SplitArgs split_args(std::span<char* const> argv);
+
+// Arms the fault points of the fault-point build (faults.cpp). Call before
+// engine::run starts any thread.
+void arm_faults(HookOptions const& hooks) noexcept;
 
 // The system's randomness, except that the first 32-byte draw (the first
 // initiation's ephemeral) can be fixed.

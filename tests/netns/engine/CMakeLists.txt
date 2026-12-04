@@ -18,6 +18,6 @@ if(STYX_NETNS_TESTS)
         COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}
                 -p test_engine_running.py -v)
     set_tests_properties(Engine.Running PROPERTIES
-        LABELS netns TIMEOUT 120
-        ENVIRONMENT "STYX_ENGINE=$<TARGET_FILE:styx-engine>")
+        LABELS netns TIMEOUT 300
+        ENVIRONMENT "STYX_ENGINE=$<TARGET_FILE:styx-engine>;STYX_ENGINE_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endif()

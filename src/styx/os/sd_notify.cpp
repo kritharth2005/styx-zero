@@ -1,4 +1,5 @@
 #include "styx/os/sd_notify.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/os/error.hpp"
 #include "styx/os/fd.hpp"
@@ -38,7 +39,7 @@ std::expected<void, Error> sd_notify(std::string_view socket, std::string_view m
     }
     auto const len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + socket.size());
 
-    Fd const fd(::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    Fd const fd(injected("socket") ? -1 : ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
     if (!fd.valid()) {
         return std::unexpected(Error{.call = "socket", .code = errno});
     }
@@ -46,7 +47,9 @@ std::expected<void, Error> sd_notify(std::string_view socket, std::string_view m
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     auto const* const sa = reinterpret_cast<sockaddr const*>(&addr);
     for (;;) {
-        ssize_t const n = ::sendto(fd.get(), message.data(), message.size(), MSG_NOSIGNAL, sa, len);
+        ssize_t const n = injected("sendto") ? -1
+                                             : ::sendto(fd.get(), message.data(), message.size(),
+                                                        MSG_NOSIGNAL, sa, len);
         if (n >= 0) {
             return {};
         }

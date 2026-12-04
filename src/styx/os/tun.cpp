@@ -1,4 +1,5 @@
 #include "styx/os/tun.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/types.hpp"
 #include "styx/os/error.hpp"
@@ -77,8 +78,11 @@ std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue)
     if (!ifr) {
         return std::unexpected(ifr.error());
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) has an optional mode
-    Fd fd(::open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC));
+    // open(2) has an optional mode.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg)
+    Fd fd(injected("open /dev/net/tun") ? -1
+                                        : ::open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC));
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg)
     if (!fd.valid()) {
         return std::unexpected(Error{.call = "open /dev/net/tun", .code = errno});
     }
@@ -88,7 +92,7 @@ std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue)
     }
     ifr->ifr_flags = static_cast<short>(flags); // NOLINT(*-union-access): the ioctl API
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): ioctl(2) is variadic
-    if (::ioctl(fd.get(), TUNSETIFF, &*ifr) != 0) {
+    if (injected("ioctl TUNSETIFF") || ::ioctl(fd.get(), TUNSETIFF, &*ifr) != 0) {
         return std::unexpected(Error{.call = "ioctl TUNSETIFF", .code = errno});
     }
     return fd;
@@ -101,20 +105,20 @@ std::expected<void, Error> set_mtu_and_up(std::string_view name, u32 mtu) noexce
         return std::unexpected(ifr.error());
     }
     // Interface ioctls go through any socket.
-    Fd const sock(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    Fd const sock(injected("socket") ? -1 : ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
     if (!sock.valid()) {
         return std::unexpected(Error{.call = "socket", .code = errno});
     }
     ifr->ifr_mtu = static_cast<int>(mtu); // NOLINT(*-union-access): the ioctl API
     // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): ioctl(2) is variadic
-    if (::ioctl(sock.get(), SIOCSIFMTU, &*ifr) != 0) {
+    if (injected("ioctl SIOCSIFMTU") || ::ioctl(sock.get(), SIOCSIFMTU, &*ifr) != 0) {
         return std::unexpected(Error{.call = "ioctl SIOCSIFMTU", .code = errno});
     }
-    if (::ioctl(sock.get(), SIOCGIFFLAGS, &*ifr) != 0) {
+    if (injected("ioctl SIOCGIFFLAGS") || ::ioctl(sock.get(), SIOCGIFFLAGS, &*ifr) != 0) {
         return std::unexpected(Error{.call = "ioctl SIOCGIFFLAGS", .code = errno});
     }
     ifr->ifr_flags = static_cast<short>(ifr->ifr_flags | IFF_UP); // NOLINT(*-union-access)
-    if (::ioctl(sock.get(), SIOCSIFFLAGS, &*ifr) != 0) {
+    if (injected("ioctl SIOCSIFFLAGS") || ::ioctl(sock.get(), SIOCSIFFLAGS, &*ifr) != 0) {
         return std::unexpected(Error{.call = "ioctl SIOCSIFFLAGS", .code = errno});
     }
     // NOLINTEND(cppcoreguidelines-pro-type-vararg)

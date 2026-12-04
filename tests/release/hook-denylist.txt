@@ -18,3 +18,10 @@ EphemeralRandom
 # Test-only random sources and their library (CF-3)
 DeterministicRandom
 styx_testing
+# The fault-point build (M4, decision 0025): its symbols, the macro and the
+# hook options
+fault_point
+STYX_FAULT_POINTS
+arm_faults
+test-fail-call
+test-wedge

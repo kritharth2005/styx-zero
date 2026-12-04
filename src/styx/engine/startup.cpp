@@ -12,8 +12,10 @@
 #include "styx/engine/worker.hpp"
 #include "styx/os/clock.hpp"
 #include "styx/os/epoll.hpp"
+#include "styx/os/error.hpp"
 #include "styx/os/fd.hpp"
 #include "styx/os/reuseport_bpf.hpp"
+#include "styx/os/thread.hpp"
 #include "styx/os/tun.hpp"
 #include "styx/os/udp.hpp"
 #include "styx/rt/doorbell.hpp"
@@ -27,16 +29,17 @@
 
 #include <sys/epoll.h>
 #include <sys/types.h>
+#include <time.h> // NOLINT(modernize-deprecated-headers): nanosleep is POSIX
 #include <urcu/urcu-memb.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <expected>
 #include <memory>
 #include <span>
 #include <string_view>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -49,6 +52,7 @@ namespace {
 // other source.
 constexpr int udp_buffer_bytes = 4 << 20;
 constexpr i64 latch_deadline_ns = 5 * ns_per_s;
+constexpr i64 stop_deadline_ns = ns_per_s; // §8.2
 
 // §3.3: a peer's indices must steer its data to its owner worker.
 bool owner_accepts(void const* ctx, PeerId peer, u32 index) noexcept
@@ -195,7 +199,23 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
     return rt;
 }
 
-bool start_threads(Runtime& rt, std::vector<std::thread>& threads) noexcept
+namespace {
+
+// Runs a thread's function, then reports its end to control (§8.2's join
+// deadline waits for these).
+template <typename F>
+std::expected<os::Thread, os::Error> start_thread(Runtime& rt, Heartbeat& hb, F f) noexcept
+{
+    return os::Thread::start([&rt, &hb, f] {
+        f();
+        hb.exited.store(true, std::memory_order_release);
+        rt.control_bell->ring();
+    });
+}
+
+} // namespace
+
+bool start_threads(Runtime& rt, std::vector<os::Thread>& threads) noexcept
 {
     // call_rcu from the handshake thread (keypair retirement) would create
     // liburcu's default call_rcu thread, allocating, on first use: create
@@ -208,9 +228,19 @@ bool start_threads(Runtime& rt, std::vector<std::thread>& threads) noexcept
         return false;
     }
     threads.reserve(1 + rt.workers);
-    threads.emplace_back([&rt] { run_handshake_thread(rt); });
+    auto hs = start_thread(rt, rt.handshake_heartbeat, [&rt] { run_handshake_thread(rt); });
+    if (!hs) {
+        log_error("threads", hs.error());
+        return false;
+    }
+    threads.push_back(std::move(*hs));
     for (u32 i = 0; i < rt.workers; ++i) {
-        threads.emplace_back([&rt, i] { run_worker(rt, i); });
+        auto w = start_thread(rt, rt.worker(i).heartbeat, [&rt, i] { run_worker(rt, i); });
+        if (!w) {
+            log_error("threads", w.error());
+            return false;
+        }
+        threads.push_back(std::move(*w));
     }
     u32 const expected = 1 + rt.workers;
     MonoTime const deadline{os::boottime_now().ns + latch_deadline_ns};
@@ -234,11 +264,35 @@ bool start_threads(Runtime& rt, std::vector<std::thread>& threads) noexcept
     return true;
 }
 
-void stop_threads(Runtime& rt, std::vector<std::thread>& threads) noexcept
+void stop_threads(Runtime& rt, std::vector<os::Thread>& threads) noexcept
 {
     rt.stopping.store(true, std::memory_order_release);
     rt.ring_workers();
     rt.handshake_bell->ring();
+    // §8.2: every thread that started must end within 1 s. The threads
+    // started are the handshake thread and then workers 0, 1, ... in order.
+    auto const exited = [&rt, n = threads.size()](usize i) {
+        Heartbeat const& hb =
+            i == 0 ? rt.handshake_heartbeat : rt.worker(static_cast<u32>(i - 1)).heartbeat;
+        return i >= n || hb.exited.load(std::memory_order_acquire);
+    };
+    MonoTime const deadline{os::boottime_now().ns + stop_deadline_ns};
+    for (usize i = 0; i < threads.size(); ++i) {
+        while (!exited(i)) {
+            if (os::boottime_now().ns >= deadline.ns) {
+                if (i == 0) {
+                    log({"stop: styx-hs did not stop within 1 s"});
+                } else {
+                    log({"stop: styx-w", Num(i - 1), " did not stop within 1 s"});
+                }
+                std::abort();
+            }
+            // The exiting thread rings control's doorbell; a short sleep
+            // bounds the wait if the ring is missed.
+            constexpr timespec poll{.tv_sec = 0, .tv_nsec = 1'000'000};
+            (void)::nanosleep(&poll, nullptr);
+        }
+    }
     for (auto& t : threads) {
         t.join();
     }

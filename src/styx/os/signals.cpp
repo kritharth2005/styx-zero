@@ -1,4 +1,5 @@
 #include "styx/os/signals.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/assert.hpp"
 #include "styx/os/error.hpp"
@@ -20,7 +21,7 @@ std::expected<void, Error> block_all_signals() noexcept
     sigset_t all; // NOLINT(misc-include-cleaner): glibc maps it to a bits/ header
     ::sigfillset(&all);
     // pthread_sigmask returns the error number instead of setting errno.
-    int const rc = ::pthread_sigmask(SIG_BLOCK, &all, nullptr);
+    int const rc = injected("pthread_sigmask") ? EIO : ::pthread_sigmask(SIG_BLOCK, &all, nullptr);
     if (rc != 0) {
         return std::unexpected(Error{.call = "pthread_sigmask", .code = rc});
     }
@@ -32,7 +33,7 @@ std::expected<void, Error> ignore_sigpipe() noexcept
     struct sigaction sa{};
     sa.sa_handler = SIG_IGN; // NOLINT(cppcoreguidelines-pro-type-union-access): POSIX API
     ::sigemptyset(&sa.sa_mask);
-    if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+    if (injected("sigaction") || ::sigaction(SIGPIPE, &sa, nullptr) != 0) {
         return std::unexpected(Error{.call = "sigaction", .code = errno});
     }
     return {};
@@ -47,7 +48,7 @@ std::expected<SignalFd, Error> SignalFd::create(std::initializer_list<int> signa
             return std::unexpected(Error{.call = "sigaddset", .code = errno});
         }
     }
-    int const fd = ::signalfd(-1, &set, SFD_CLOEXEC);
+    int const fd = injected("signalfd") ? -1 : ::signalfd(-1, &set, SFD_CLOEXEC);
     if (fd < 0) {
         return std::unexpected(Error{.call = "signalfd", .code = errno});
     }

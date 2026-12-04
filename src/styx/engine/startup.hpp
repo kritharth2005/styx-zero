@@ -5,10 +5,10 @@
 
 #include "styx/engine/config.hpp"
 #include "styx/engine/runtime.hpp"
+#include "styx/os/thread.hpp"
 #include "styx/session/random.hpp"
 
 #include <memory>
-#include <thread>
 #include <vector>
 
 namespace styx::engine {
@@ -23,9 +23,11 @@ namespace styx::engine {
 // Step 9: starts the handshake thread, then the workers, and waits on the
 // startup latch for at most 5 s (a missed deadline aborts). False if a
 // thread reported a failure; the caller then stops the ones that started.
-[[nodiscard]] bool start_threads(Runtime& rt, std::vector<std::thread>& threads) noexcept;
+[[nodiscard]] bool start_threads(Runtime& rt, std::vector<os::Thread>& threads) noexcept;
 
 // §8.2: sets the stop flag, rings every doorbell and joins the threads.
-void stop_threads(Runtime& rt, std::vector<std::thread>& threads) noexcept;
+// A thread that has not returned within 1 s aborts the process, with a
+// message naming it.
+void stop_threads(Runtime& rt, std::vector<os::Thread>& threads) noexcept;
 
 } // namespace styx::engine

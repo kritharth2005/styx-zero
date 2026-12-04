@@ -1,4 +1,5 @@
 #include "styx/os/eventfd.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/assert.hpp"
 #include "styx/core/types.hpp"
@@ -15,7 +16,7 @@ namespace styx::os {
 
 std::expected<EventFd, Error> EventFd::create() noexcept
 {
-    int const fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int const fd = injected("eventfd") ? -1 : ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd < 0) {
         return std::unexpected(Error{.call = "eventfd", .code = errno});
     }

@@ -1,4 +1,5 @@
 #include "styx/os/epoll.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/types.hpp"
 #include "styx/os/error.hpp"
@@ -30,7 +31,7 @@ std::expected<void, Error> control(int epfd, int op, int fd, u32 events, u64 tag
 
 std::expected<Epoll, Error> Epoll::create() noexcept
 {
-    int const fd = ::epoll_create1(EPOLL_CLOEXEC);
+    int const fd = injected("epoll_create1") ? -1 : ::epoll_create1(EPOLL_CLOEXEC);
     if (fd < 0) {
         return std::unexpected(Error{.call = "epoll_create1", .code = errno});
     }
@@ -39,6 +40,9 @@ std::expected<Epoll, Error> Epoll::create() noexcept
 
 std::expected<void, Error> Epoll::add(int fd, u32 events, u64 tag) const noexcept
 {
+    if (injected("epoll_ctl ADD")) {
+        return std::unexpected(Error{.call = "epoll_ctl ADD", .code = errno});
+    }
     return control(fd_.get(), EPOLL_CTL_ADD, fd, events, tag, "epoll_ctl ADD");
 }
 

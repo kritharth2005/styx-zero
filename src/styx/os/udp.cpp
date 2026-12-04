@@ -1,4 +1,5 @@
 #include "styx/os/udp.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/types.hpp"
 #include "styx/os/error.hpp"
@@ -19,7 +20,7 @@ namespace {
 
 std::expected<void, Error> set_int(int fd, int level, int name, int value, char const* call)
 {
-    if (::setsockopt(fd, level, name, &value, sizeof value) != 0) {
+    if (injected(call) || ::setsockopt(fd, level, name, &value, sizeof value) != 0) {
         return std::unexpected(Error{.call = call, .code = errno});
     }
     return {};
@@ -29,7 +30,8 @@ std::expected<void, Error> set_int(int fd, int level, int name, int value, char 
 
 std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
 {
-    Fd fd(::socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+    Fd fd(injected("socket") ? -1
+                             : ::socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
     if (!fd.valid()) {
         return std::unexpected(Error{.call = "socket", .code = errno});
     }
@@ -60,7 +62,8 @@ std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
     a.sin6_port = htons(opts.port);
     a.sin6_addr = in6addr_any;
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API
-    if (::bind(fd.get(), reinterpret_cast<sockaddr const*>(&a), sizeof a) != 0) {
+    auto const* const sa = reinterpret_cast<sockaddr const*>(&a);
+    if (injected("bind") || ::bind(fd.get(), sa, sizeof a) != 0) {
         return std::unexpected(Error{.call = "bind", .code = errno});
     }
     return fd;

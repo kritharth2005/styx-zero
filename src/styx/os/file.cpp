@@ -1,4 +1,5 @@
 #include "styx/os/file.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/types.hpp"
 #include "styx/os/error.hpp"
@@ -20,12 +21,12 @@ std::expected<FileContents, Error> read_file(char const* path, usize max_bytes) 
     // O_NOFOLLOW is not used: /etc/styx/engine.conf may be a link that an
     // administrator manages; the check applies to the file it reaches.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) has an optional mode
-    Fd const fd(::open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY));
+    Fd const fd(injected("open") ? -1 : ::open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY));
     if (!fd.valid()) {
         return std::unexpected(Error{.call = "open", .code = errno});
     }
     struct stat st{};
-    if (::fstat(fd.get(), &st) != 0) {
+    if (injected("fstat") || ::fstat(fd.get(), &st) != 0) {
         return std::unexpected(Error{.call = "fstat", .code = errno});
     }
     if (!S_ISREG(st.st_mode)) {

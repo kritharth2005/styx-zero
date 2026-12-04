@@ -111,6 +111,7 @@ endif()
 styx_add_test_executable(styx_engine_test
     engine/args_test.cpp
     engine/config_test.cpp
+    engine/liveness_test.cpp
     engine/shared_test.cpp
     engine/systemd_unit_test.cpp)
 target_link_libraries(styx_engine_test PRIVATE styx::engine styx::testing)

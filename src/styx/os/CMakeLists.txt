@@ -10,6 +10,7 @@ add_library(styx_os STATIC
     flock.cpp
     io.cpp
     memory.cpp
+    poll.cpp
     reuseport_bpf.cpp
     sd_notify.cpp
     signals.cpp

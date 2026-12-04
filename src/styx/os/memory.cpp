@@ -1,4 +1,5 @@
 #include "styx/os/memory.hpp"
+#include "styx/os/inject.hpp"
 
 #include "styx/core/assert.hpp"
 #include "styx/core/types.hpp"
@@ -45,7 +46,9 @@ std::expected<PacketMemory, Error> PacketMemory::map(usize bytes) noexcept
     // anonymous memory costs nothing, and both trims are startup-only.
     usize const span = size + alignment;
     void* const raw =
-        ::mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        injected("mmap")
+            ? MAP_FAILED // NOLINT(performance-no-int-to-ptr): MAP_FAILED is the ABI's sentinel
+            : ::mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == MAP_FAILED) { // NOLINT(performance-no-int-to-ptr): MAP_FAILED is the ABI's sentinel
         return std::unexpected(Error{.call = "mmap", .code = errno});
     }
@@ -66,10 +69,11 @@ std::expected<PacketMemory, Error> PacketMemory::map(usize bytes) noexcept
     // NOLINTEND(performance-no-int-to-ptr,cppcoreguidelines-pro-type-reinterpret-cast)
     PacketMemory m(data, size);
 
-    if (::madvise(data, size, MADV_HUGEPAGE) != 0 && errno != EINVAL) {
+    if ((injected("madvise(MADV_HUGEPAGE)") || ::madvise(data, size, MADV_HUGEPAGE) != 0) &&
+        errno != EINVAL) {
         return std::unexpected(Error{.call = "madvise(MADV_HUGEPAGE)", .code = errno});
     }
-    if (::madvise(data, size, MADV_DONTDUMP) != 0) {
+    if (injected("madvise(MADV_DONTDUMP)") || ::madvise(data, size, MADV_DONTDUMP) != 0) {
         return std::unexpected(Error{.call = "madvise(MADV_DONTDUMP)", .code = errno});
     }
     if (::madvise(data, size, MADV_POPULATE_WRITE) != 0) {

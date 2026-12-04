@@ -261,8 +261,10 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter events_dropped;
 };
 
+// One thread's liveness (§8.2, §8.3), written by that thread only.
 struct alignas(rt::cache_line) Heartbeat {
-    Counter beats; // +1 per loop iteration of the owning thread (§8.3)
+    Counter beats;                   // +1 per loop iteration
+    std::atomic<bool> exited{false}; // set as the thread function returns
 };
 
 // --- the send path's allowed-IPs lookup -------------------------------------
