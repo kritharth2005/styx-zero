@@ -423,9 +423,9 @@ TEST(TimerWheelJump, HundredThousandTimersAcrossEightHours)
     // the per-timer cost instead of raising the limit.
     double const per_timer_ns = static_cast<double>(took.count()) / static_cast<double>(n);
     std::ostringstream report;
-    report << std::fixed << std::setprecision(1) << "advance: "
-           << static_cast<double>(took.count()) / 1e6 << " ms total, " << per_timer_ns
-           << " ns per timer (" << n << " timers)";
+    report << std::fixed << std::setprecision(1)
+           << "advance: " << static_cast<double>(took.count()) / 1e6 << " ms total, "
+           << per_timer_ns << " ns per timer (" << n << " timers)";
     std::cout << "[ report   ] " << report.str() << '\n';
     RecordProperty("advance_us", static_cast<int>(took.count() / 1000));
     RecordProperty("advance_ns_per_timer", static_cast<int>(per_timer_ns + 0.5));
