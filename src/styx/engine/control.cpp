@@ -480,7 +480,8 @@ void log_summary(Runtime const& rt) noexcept
                    " rx_keepalive=", Num(c.rx_keepalive.get()), " tx_data=", Num(c.tx_data.get()),
                    " handshake_jobs=", Num(c.handshake_jobs.get()),
                    " misrouted=", Num(c.misrouted.get()), " staged=", Num(c.staged.get()),
-                   " send_blocked=", Num(c.send_blocked.get())});
+                   " send_blocked=", Num(c.send_blocked.get()),
+                   " wakeups=", Num(w->heartbeat.beats.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),
