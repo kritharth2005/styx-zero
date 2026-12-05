@@ -53,13 +53,17 @@ constexpr u64 tag_bell = 2;
 constexpr u32 no_peer = ~u32{0};
 constexpr u32 none = ~u32{0}; // end of a staged list
 
-// One datagram waiting in the send batch.
+// One datagram waiting in the send batch: 12 bytes, written once per
+// packet. Every datagram starts at tx_offset in its buffer, and its
+// destination is stored once per peer group in the worker's tx_dest_, so
+// the entry names it by index (decision 0027).
 struct TxEntry {
     BufId buf;
-    u32 offset = 0; // of the datagram in the buffer
     u32 length = 0;
-    sockaddr_in6 to{};
+    u32 dest = 0; // index into tx_dest_
 };
+constexpr u32 tx_offset = rt::headroom - proto::data_header_size;
+constexpr u32 no_dest = ~u32{0};
 
 // Packets held for a peer that has no usable keypair (§5.3): per peer a
 // FIFO of at most max_staged_per_peer, oldest dropped first; per worker at
@@ -583,8 +587,8 @@ private:
 
     [[nodiscard]] TxPacket tx_packet(BufId b, u32 len) noexcept
     {
-        std::span<u8> const buf = pool_.bytes(b).subspan(
-            rt::headroom - proto::data_header_size, session::SessionTable::tx_buffer_size(len));
+        std::span<u8> const buf =
+            pool_.bytes(b).subspan(tx_offset, session::SessionTable::tx_buffer_size(len));
         return TxPacket{.buffer = buf, .inner_len = len, .wire_len = 0};
     }
 
@@ -602,9 +606,11 @@ private:
         store_tick(act.last_tx, tick);
         store_tick(act.last_data_tx, tick);
         counters().tx_data.add(count);
+        u32 dest = no_dest; // added with the first packet that fits
         for (usize k = 0; k < count; ++k) {
             if (tx_n_ == tx_.size()) {
                 flush_sends();
+                dest = no_dest; // a flush that empties tx_ also empties tx_dest_
             }
             if (tx_n_ == tx_.size()) {
                 // The socket is full (§5.3): drop what does not fit; the
@@ -613,15 +619,39 @@ private:
                 pool_.free(buf_of(k));
                 continue;
             }
-            tx_.at(tx_n_++) = TxEntry{.buf = buf_of(k),
-                                      .offset = rt::headroom - proto::data_header_size,
-                                      .length = tx_pkt_.at(k).wire_len,
-                                      .to = to};
+            if (dest == no_dest) {
+                dest = add_dest(to);
+            }
+            tx_.at(tx_n_++) =
+                TxEntry{.buf = buf_of(k), .length = tx_pkt_.at(k).wire_len, .dest = dest};
         }
         if (r.rekey_wanted) {
             want_handshake(peer, WantReason::rekey_on_send);
         }
         return true;
+    }
+
+    // Stores a destination for the entries about to be queued; returns its
+    // index. Each destination has at least one queued entry (it is added
+    // only with one), entries are sent from the front, and each entry's
+    // dest is at least the one before it. So the live destinations are
+    // [tx_[0].dest, tx_dest_n_), no more than tx_n_ of them, and dropping
+    // the dead ones always makes room for another while tx_ has room.
+    [[nodiscard]] u32 add_dest(sockaddr_in6 const& to) noexcept
+    {
+        if (tx_dest_n_ == tx_dest_.size()) {
+            u32 const base = tx_n_ > 0 ? tx_.at(0).dest : static_cast<u32>(tx_dest_n_);
+            for (usize d = base; d < tx_dest_n_; ++d) {
+                tx_dest_.at(d - base) = tx_dest_.at(d);
+            }
+            tx_dest_n_ -= base;
+            for (usize i = 0; i < tx_n_; ++i) {
+                tx_.at(i).dest -= base;
+            }
+            STYX_ASSERT(tx_dest_n_ < tx_dest_.size());
+        }
+        tx_dest_.at(tx_dest_n_) = to;
+        return static_cast<u32>(tx_dest_n_++);
     }
 
     [[nodiscard]] std::optional<sockaddr_in6> endpoint_of(PeerId peer) noexcept
@@ -708,13 +738,13 @@ private:
         while (tx_n_ > 0) {
             for (usize i = 0; i < tx_n_; ++i) {
                 TxEntry& e = tx_.at(i);
-                std::span<u8> const d = pool_.bytes(e.buf).subspan(e.offset, e.length);
+                std::span<u8> const d = pool_.bytes(e.buf).subspan(tx_offset, e.length);
                 tx_iov_.at(i) =
                     iovec{.iov_base = d.data(),
                           .iov_len = d.size()}; // NOLINT(misc-include-cleaner): see the include
                 tx_msg_.at(i) = mmsghdr{};
-                tx_msg_.at(i).msg_hdr.msg_name = &e.to;
-                tx_msg_.at(i).msg_hdr.msg_namelen = sizeof e.to;
+                tx_msg_.at(i).msg_hdr.msg_name = &tx_dest_.at(e.dest);
+                tx_msg_.at(i).msg_hdr.msg_namelen = sizeof(sockaddr_in6);
                 tx_msg_.at(i).msg_hdr.msg_iov = &tx_iov_.at(i);
                 tx_msg_.at(i).msg_hdr.msg_iovlen = 1;
             }
@@ -739,6 +769,7 @@ private:
             }
             tx_n_ -= done;
         }
+        tx_dest_n_ = 0;
         want_writable_ = false;
     }
 
@@ -854,6 +885,8 @@ private:
     std::array<mmsghdr, 2 * batch> tx_msg_{};
     std::array<iovec, 2 * batch> tx_iov_{}; // NOLINT(misc-include-cleaner): see the include
     usize tx_n_ = 0;
+    std::array<sockaddr_in6, 2 * batch> tx_dest_{}; // the destinations tx_ entries name
+    usize tx_dest_n_ = 0;
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
