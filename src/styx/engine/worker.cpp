@@ -589,7 +589,7 @@ private:
         }
         for (usize k = 0; k < count; ++k) {
             usize const i = group_.at(k);
-            tx_pkt_.at(k) = tx_packet(tun_data_.at(i), tun_len_.at(i));
+            tx_pkt_.at(k) = tx_packet(std::span(tun_data_.at(i), rt::small_stride), tun_len_.at(i));
         }
         if (!encrypt_and_queue(peer, *to, count,
                                [&](usize k) { return tun_buf_.at(group_.at(k)); })) {
@@ -600,11 +600,13 @@ private:
         }
     }
 
-    // `base` is the start of the packet's buffer (pool bytes()).
-    [[nodiscard]] static TxPacket tx_packet(u8* base, u32 len) noexcept
+    // `buffer` is the packet's whole buffer (pool bytes()).
+    [[nodiscard]] static TxPacket tx_packet(std::span<u8> buffer, u32 len) noexcept
     {
-        std::span<u8> const buf(base + tx_offset, session::SessionTable::tx_buffer_size(len));
-        return TxPacket{.buffer = buf, .inner_len = len, .wire_len = 0};
+        return TxPacket{.buffer =
+                            buffer.subspan(tx_offset, session::SessionTable::tx_buffer_size(len)),
+                        .inner_len = len,
+                        .wire_len = 0};
     }
 
     // Encrypts tx_pkt_[0, count) for `peer` and moves them to the send
@@ -736,7 +738,7 @@ private:
             auto const count = std::min<usize>({staging_.count(p), batch, tx_.size() - tx_n_});
             for (usize k = 0; k < count; ++k) {
                 Staging::Entry const& e = staging_.at(p, k);
-                tx_pkt_.at(k) = tx_packet(pool_.bytes(e.buf).data(), e.length);
+                tx_pkt_.at(k) = tx_packet(pool_.bytes(e.buf), e.length);
                 staged_buf_.at(k) = e.buf;
             }
             if (!encrypt_and_queue(peer, *to, count, [&](usize k) { return staged_buf_.at(k); })) {
@@ -752,7 +754,7 @@ private:
     {
         while (tx_n_ > 0) {
             for (usize i = 0; i < tx_n_; ++i) {
-                TxEntry& e = tx_.at(i);
+                TxEntry const& e = tx_.at(i);
                 tx_iov_.at(i).iov_base = pool_.bytes(e.buf).data() + tx_offset;
                 tx_iov_.at(i).iov_len = e.length;
                 tx_msg_.at(i).msg_hdr.msg_name = &tx_dest_.at(e.dest);

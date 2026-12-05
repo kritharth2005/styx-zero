@@ -110,14 +110,13 @@ TEST_F(BufferPoolTest, AllocBytesNamesTheSameBufferAsAllocThenBytes)
         BufId const plain = take(pool, c);
         std::span<u8> const plain_bytes = pool.bytes(plain);
         pool.free(plain);
-        auto const a = pool.alloc_bytes(c);
-        ASSERT_TRUE(a.has_value());
-        EXPECT_EQ(a->id.slot(), plain.slot()); // LIFO: the buffer just freed
-        EXPECT_EQ(a->id.size_class(), c);
-        EXPECT_EQ(a->bytes.data(), plain_bytes.data());
-        EXPECT_EQ(a->bytes.size(), stride(c));
-        EXPECT_EQ(pool.bytes(a->id).data(), a->bytes.data());
-        pool.free(a->id);
+        Allocated const a = must(pool.alloc_bytes(c));
+        EXPECT_EQ(a.id.slot(), plain.slot()); // LIFO: the buffer just freed
+        EXPECT_EQ(a.id.size_class(), c);
+        EXPECT_EQ(a.bytes.data(), plain_bytes.data());
+        EXPECT_EQ(a.bytes.size(), stride(c));
+        EXPECT_EQ(pool.bytes(a.id).data(), a.bytes.data());
+        pool.free(a.id);
     }
     BufId const l = take(pool, SizeClass::large);
     EXPECT_FALSE(pool.alloc_bytes(SizeClass::large).has_value());
