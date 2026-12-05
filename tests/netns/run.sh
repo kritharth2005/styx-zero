@@ -7,7 +7,7 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure
+#             backpressure; by hand only: baseline
 #   IMPL      kernel | wggo
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -747,6 +747,107 @@ backpressure() {
         fail "no worker ever waited for room in its send buffer: the test did not apply backpressure"
 }
 
+# --- M5 baselines (run by hand; decision 0026) ------------------------------
+# Not registered with ctest. Needs iperf3, and perf for the worker profile;
+# meaningful only with a Release engine. Writes "baseline ..." lines to the
+# log. Single flows, as §12 M5 asks: Feature 4's "before".
+# STYX_BASELINE_RTT_ONLY=1 measures only the underlay and engine RTT.
+
+report() { python3 "$(dirname "$0")/baseline_report.py" "$@"; }
+
+rtt() { # NAME NS DST: 2000 pings 2 ms apart; p50 and p99 in microseconds
+    local name=$1 ns=$2 dst=$3
+    ip netns exec "$ns" ping -n -c 2000 -i 0.002 -W 1 "$dst" >"$work/rtt-$name.txt" 2>&1 || true
+    log "baseline rtt $name: $(report rtt "$work/rtt-$name.txt")"
+}
+
+iperf() { # LABEL ARGS...: one 10 s single-flow run, A is the client
+    local label=$1
+    shift
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -J "$@" >"$work/iperf-$label.json" 2>"$work/iperf-$label.err" || true
+    log "baseline iperf $label: $(report iperf "$work/iperf-$label.json")"
+}
+
+all_iperf() { # PREFIX
+    iperf "$1 tcp A->B"
+    iperf "$1 tcp B->A" -R
+    iperf "$1 udp A->B" -u -b 0 -l $((mtu - 28))
+    iperf "$1 udp B->A" -u -b 0 -l $((mtu - 28)) -R
+}
+
+# A fresh engine, one saturating single UDP flow, perf on its workers. A->B
+# is the send path (TUN read, encrypt, UDP send); B->A the receive path.
+profile() { # DIR (tx | rx)
+    local dir=$1 rev=()
+    [[ $dir == rx ]] && rev=(-R)
+    kill -TERM "$styx_pid" 2>/dev/null || true
+    wait "$styx_pid" 2>/dev/null || true
+    : >"$work/styx.log"
+    launch_engine
+    wait_for ' ready$' 10
+    ping_ok "$nsA" 10.77.0.2
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    local period=100003
+    perf record -q -e cycles:u -c "$period" -p "$styx_pid" -o "$work/perf-$dir.data" 2>/dev/null &
+    local perf_pid=$!
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -u -b 0 -l $((mtu - 28)) "${rev[@]}" >/dev/null 2>&1 || true
+    kill -INT "$perf_pid"
+    wait "$perf_pid" 2>/dev/null || true
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    local field packets wakeups
+    field=$([[ $dir == tx ]] && echo tx_data || echo rx_data)
+    packets=$(grep -o " worker-summary .*" "$work/styx.log" | sed -n "s/.* $field=\([0-9]*\).*/\1/p" | awk '{s += $1} END {print s + 0}')
+    wakeups=$(grep -o " worker-summary .*" "$work/styx.log" | sed -n 's/.* wakeups=\([0-9]*\).*/\1/p' | awk '{s += $1} END {print s + 0}')
+    grep ' worker-summary' "$work/styx.log" | while read -r line; do log "baseline profile $dir: $line"; done
+    perf script -F comm,ip,sym,dso -i "$work/perf-$dir.data" 2>/dev/null |
+        report profile --period "$period" --packets "$packets" --wakeups "$wakeups" \
+            >"$work/profile-$dir.txt" 2>&1 || true
+    while read -r line; do log "baseline profile $dir: $line"; done <"$work/profile-$dir.txt"
+}
+
+baseline() {
+    [[ -n $engine ]] || fail "baseline runs in engine mode"
+    command -v iperf3 >/dev/null || fail "baseline needs iperf3"
+    start_styx --endpoint 192.0.2.2:51820
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    log "baseline engine W=$workers: $("$engine" --version)"
+    rtt underlay "$nsA" 192.0.2.2
+    rtt "engine W=$workers" "$nsA" 10.77.0.2
+    if [[ ${STYX_BASELINE_RTT_ONLY:-0} == 1 ]]; then
+        engine_stopped=1
+        return
+    fi
+    all_iperf "engine W=$workers"
+    if command -v perf >/dev/null; then
+        profile tx
+        profile rx
+    else
+        log "baseline: no perf, no worker profile"
+    fi
+    # Reference: kernel WireGuard on both sides, same topology and keys.
+    kill -TERM "$styx_pid" 2>/dev/null || true
+    wait "$styx_pid" 2>/dev/null || true
+    inA ip link del "$tun"
+    printf '%s\n' "$styx_key" >"$work/styx.key"
+    inA ip link add "wa$id" type wireguard
+    inA wg set "wa$id" private-key "$work/styx.key" listen-port 51820 \
+        peer "$stock_pub" preshared-key "$work/psk" allowed-ips 10.77.0.2/32 endpoint 192.0.2.2:51820
+    inA ip addr add 10.77.0.1/24 dev "wa$id"
+    inA ip link set "wa$id" mtu "$mtu" up
+    ping_ok "$nsA" 10.77.0.2
+    rtt "kernel-kernel" "$nsA" 10.77.0.2
+    all_iperf "kernel-kernel"
+    engine_stopped=1
+}
+
 # --- main -----------------------------------------------------------------
 log "kernel $(uname -r); $(wg --version 2>&1 | head -1)"
 if [[ $impl == wggo ]]; then log "wireguard-go $("$WIREGUARD_GO" --version 2>&1 | head -1)"; fi
@@ -763,6 +864,7 @@ crashloop) crashloop ;;
 sigterm) sigterm ;;
 wedge) wedge ;;
 backpressure) backpressure ;;
+baseline) baseline ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true
