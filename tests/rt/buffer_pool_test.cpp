@@ -101,6 +101,30 @@ TEST_F(BufferPoolTest, BuffersAreDistinctAndDoNotOverlap)
     }
 }
 
+// alloc_bytes is alloc plus bytes in one lookup (decision 0027): the same
+// buffers, in the same LIFO order, exhausted and counted the same way.
+TEST_F(BufferPoolTest, AllocBytesNamesTheSameBufferAsAllocThenBytes)
+{
+    BufferPool pool = make_pool(0, 2, 1);
+    for (SizeClass const c : {SizeClass::small, SizeClass::large}) {
+        BufId const plain = take(pool, c);
+        std::span<u8> const plain_bytes = pool.bytes(plain);
+        pool.free(plain);
+        auto const a = pool.alloc_bytes(c);
+        ASSERT_TRUE(a.has_value());
+        EXPECT_EQ(a->id.slot(), plain.slot()); // LIFO: the buffer just freed
+        EXPECT_EQ(a->id.size_class(), c);
+        EXPECT_EQ(a->bytes.data(), plain_bytes.data());
+        EXPECT_EQ(a->bytes.size(), stride(c));
+        EXPECT_EQ(pool.bytes(a->id).data(), a->bytes.data());
+        pool.free(a->id);
+    }
+    BufId const l = take(pool, SizeClass::large);
+    EXPECT_FALSE(pool.alloc_bytes(SizeClass::large).has_value());
+    EXPECT_EQ(pool.exhausted(SizeClass::large), 1U);
+    pool.free(l);
+}
+
 TEST_F(BufferPoolTest, MetadataTravelsWithTheBuffer)
 {
     BufferPool pool = make_pool(0, 4, 1);

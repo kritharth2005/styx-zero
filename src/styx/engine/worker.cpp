@@ -56,11 +56,19 @@ constexpr u32 none = ~u32{0}; // end of a staged list
 // One datagram waiting in the send batch: 12 bytes, written once per
 // packet. Every datagram starts at tx_offset in its buffer, and its
 // destination is stored once per peer group in the worker's tx_dest_, so
-// the entry names it by index (decision 0027).
+// the entry names it by index (decision 0027). Keeping the address here
+// instead of one pool lookup per send measured 11 cycles a packet slower.
 struct TxEntry {
     BufId buf;
     u32 length = 0;
     u32 dest = 0; // index into tx_dest_
+};
+
+// A decrypted packet waiting for the TUN write: its buffer and where in it
+// the packet is.
+struct Delivery {
+    BufId buf;
+    std::span<u8 const> packet;
 };
 constexpr u32 tx_offset = rt::headroom - proto::data_header_size;
 // A received datagram may fill the buffer after the headroom.
@@ -304,13 +312,12 @@ private:
     {
         usize k = 0;
         for (; k < want; ++k) {
-            auto const b = pool_.alloc(SizeClass::small);
+            auto const b = pool_.alloc_bytes(SizeClass::small);
             if (!b) {
                 break;
             }
-            rx_buf_.at(k) = *b;
-            std::span<u8> const payload = pool_.bytes(*b).subspan(rt::headroom, rx_room);
-            rx_iov_.at(k).iov_base = payload.data();
+            rx_buf_.at(k) = b->id;
+            rx_iov_.at(k).iov_base = b->bytes.subspan(rt::headroom, rx_room).data();
             rx_msg_.at(k).msg_hdr.msg_namelen = sizeof(sockaddr_in6);
         }
         if (k == 0) {
@@ -341,7 +348,7 @@ private:
             pool_.free(b);
             return;
         }
-        std::span<u8> const d = pool_.bytes(b).subspan(rt::headroom, m.msg_len);
+        std::span<u8> const d(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len);
         auto const type = proto::classify(d);
         if (!type) {
             counters().malformed.add();
@@ -414,11 +421,7 @@ private:
         case CommitKind::deliver: {
             store_tick(act.last_data_rx, tick);
             counters().rx_data.add();
-            auto const offset = static_cast<u32>(c.packet.data() - pool_.bytes(b).data());
-            rt::BufMeta& meta = pool_.meta(b);
-            meta.offset = offset;
-            meta.length = static_cast<u32>(c.packet.size());
-            deliver_.at(deliver_n_++) = b;
+            deliver_.at(deliver_n_++) = Delivery{.buf = b, .packet = c.packet};
             return;
         }
         case CommitKind::keepalive:
@@ -470,14 +473,12 @@ private:
     void flush_tun() noexcept
     {
         for (usize i = 0; i < deliver_n_; ++i) {
-            BufId const b = deliver_.at(i);
-            rt::BufMeta const& meta = pool_.meta(b);
-            auto const w =
-                os::write_packet(slot_.tun.get(), pool_.bytes(b).subspan(meta.offset, meta.length));
+            Delivery const& d = deliver_.at(i);
+            auto const w = os::write_packet(slot_.tun.get(), d.packet);
             if (!w || !*w) {
                 counters().tun_write_drop.add();
             }
-            pool_.free(b);
+            pool_.free(d.buf);
         }
         deliver_n_ = 0;
         if (promoted_pending_) {
@@ -493,7 +494,7 @@ private:
         usize n = 0;    // packets kept for sending
         usize read = 0; // packets taken from the queue
         for (; read < want; ++read) {
-            auto const b = pool_.alloc(SizeClass::small);
+            auto const b = pool_.alloc_bytes(SizeClass::small);
             if (!b) {
                 pause_tun();
                 more = false;
@@ -502,19 +503,20 @@ private:
             // Room for the 16-byte header before the packet and the padding
             // and tag after it (§5.1): read at most max_mtu + 1 bytes, so a
             // packet over the MTU is seen and dropped.
-            std::span<u8> const room = pool_.bytes(*b).subspan(rt::headroom, max_mtu + 1);
+            std::span<u8> const room = b->bytes.subspan(rt::headroom, max_mtu + 1);
             auto const len = os::read_packet(slot_.tun.get(), room);
             if (!len || *len == 0) {
-                pool_.free(*b);
+                pool_.free(b->id);
                 more = false;
                 break;
             }
             if (*len > rt_.mtu) {
                 counters().malformed.add();
-                pool_.free(*b);
+                pool_.free(b->id);
                 continue;
             }
-            tun_buf_.at(n) = *b;
+            tun_buf_.at(n) = b->id;
+            tun_data_.at(n) = b->bytes.data();
             tun_len_.at(n) = static_cast<u32>(*len);
             ++n;
         }
@@ -528,8 +530,7 @@ private:
     void route_and_send(usize n) noexcept
     {
         for (usize i = 0; i < n; ++i) {
-            std::span<u8 const> const pkt =
-                pool_.bytes(tun_buf_.at(i)).subspan(rt::headroom, tun_len_.at(i));
+            std::span<u8 const> const pkt(tun_data_.at(i) + rt::headroom, tun_len_.at(i));
             tun_peer_.at(i) = no_peer;
             auto const view = proto::InnerPacketView::parse(pkt);
             if (!view) {
@@ -588,7 +589,7 @@ private:
         }
         for (usize k = 0; k < count; ++k) {
             usize const i = group_.at(k);
-            tx_pkt_.at(k) = tx_packet(tun_buf_.at(i), tun_len_.at(i));
+            tx_pkt_.at(k) = tx_packet(tun_data_.at(i), tun_len_.at(i));
         }
         if (!encrypt_and_queue(peer, *to, count,
                                [&](usize k) { return tun_buf_.at(group_.at(k)); })) {
@@ -599,10 +600,10 @@ private:
         }
     }
 
-    [[nodiscard]] TxPacket tx_packet(BufId b, u32 len) noexcept
+    // `base` is the start of the packet's buffer (pool bytes()).
+    [[nodiscard]] static TxPacket tx_packet(u8* base, u32 len) noexcept
     {
-        std::span<u8> const buf =
-            pool_.bytes(b).subspan(tx_offset, session::SessionTable::tx_buffer_size(len));
+        std::span<u8> const buf(base + tx_offset, session::SessionTable::tx_buffer_size(len));
         return TxPacket{.buffer = buf, .inner_len = len, .wire_len = 0};
     }
 
@@ -735,7 +736,7 @@ private:
             auto const count = std::min<usize>({staging_.count(p), batch, tx_.size() - tx_n_});
             for (usize k = 0; k < count; ++k) {
                 Staging::Entry const& e = staging_.at(p, k);
-                tx_pkt_.at(k) = tx_packet(e.buf, e.length);
+                tx_pkt_.at(k) = tx_packet(pool_.bytes(e.buf).data(), e.length);
                 staged_buf_.at(k) = e.buf;
             }
             if (!encrypt_and_queue(peer, *to, count, [&](usize k) { return staged_buf_.at(k); })) {
@@ -752,9 +753,8 @@ private:
         while (tx_n_ > 0) {
             for (usize i = 0; i < tx_n_; ++i) {
                 TxEntry& e = tx_.at(i);
-                std::span<u8> const d = pool_.bytes(e.buf).subspan(tx_offset, e.length);
-                tx_iov_.at(i).iov_base = d.data();
-                tx_iov_.at(i).iov_len = d.size();
+                tx_iov_.at(i).iov_base = pool_.bytes(e.buf).data() + tx_offset;
+                tx_iov_.at(i).iov_len = e.length;
                 tx_msg_.at(i).msg_hdr.msg_name = &tx_dest_.at(e.dest);
             }
             auto const sent = os::send_batch(slot_.udp.get(), std::span(tx_msg_).first(tx_n_));
@@ -879,12 +879,13 @@ private:
     std::array<iovec, batch> rx_iov_{}; // NOLINT(misc-include-cleaner): see the include
     std::array<sockaddr_in6, batch> rx_addr_{};
     std::array<BufId, batch> rx_buf_{};
-    std::array<BufId, batch> deliver_{};
+    std::array<Delivery, batch> deliver_{};
     usize deliver_n_ = 0;
     bool promoted_pending_ = false;
 
     // Send scratch.
     std::array<BufId, batch> tun_buf_{};
+    std::array<u8*, batch> tun_data_{}; // each tun_buf_'s bytes()
     std::array<u32, batch> tun_len_{};
     std::array<u32, batch> tun_peer_{};
     std::array<usize, batch> group_{};

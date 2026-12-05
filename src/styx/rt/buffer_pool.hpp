@@ -18,6 +18,8 @@
 //          refill_batch only when its stack is empty.
 //   bytes / meta  a multiply and an add; a compare of the worker and slot
 //          fields (STYX_ASSERT) so a foreign or corrupt BufId aborts.
+//   alloc_bytes  alloc and bytes in one: the class and slot are resolved
+//          once, for a caller that keeps the address beside the BufId.
 //
 // Debug, ASan and TSan builds (STYX_POOL_CHECKS) also carry a generation
 // in every BufId and check it on every access, so a use after free, a
@@ -145,6 +147,13 @@ struct BufMeta {
 };
 static_assert(sizeof(BufMeta) == 16);
 
+// What alloc_bytes returns: the buffer and its whole memory (headroom,
+// payload and tailroom), the span bytes(id) would give.
+struct Allocated {
+    BufId id;
+    std::span<u8> bytes;
+};
+
 class BufferPool {
 public:
     // Return-ring buffers taken per refill of an empty stack.
@@ -180,6 +189,16 @@ public:
         ASAN_UNPOISON_MEMORY_REGION(b.data(), b.size());
 #endif
         return BufId(c, worker_, slot, gen);
+    }
+
+    // alloc(c) and bytes() of its result, with one lookup (decision 0027).
+    [[nodiscard]] std::optional<Allocated> alloc_bytes(SizeClass c) noexcept
+    {
+        auto const id = alloc(c);
+        if (!id) [[unlikely]] {
+            return std::nullopt;
+        }
+        return Allocated{.id = *id, .bytes = slot_bytes(cls(c), id->slot())};
     }
 
     void free(BufId id) noexcept
