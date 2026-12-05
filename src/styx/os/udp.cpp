@@ -5,6 +5,7 @@
 #include "styx/os/error.hpp"
 #include "styx/os/fd.hpp"
 
+#include <linux/sock_diag.h> // SK_MEMINFO_*
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -115,6 +116,20 @@ bool send_one(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcep
             return false;
         }
     }
+}
+
+std::expected<u32, Error> socket_drops(int fd) noexcept
+{
+    std::array<u32, SK_MEMINFO_VARS> info{};
+    socklen_t len = sizeof info;
+    if (::getsockopt(fd, SOL_SOCKET, SO_MEMINFO, info.data(), &len) != 0) {
+        return std::unexpected(Error{.call = "getsockopt SO_MEMINFO", .code = errno});
+    }
+    if (len < (SK_MEMINFO_DROPS + 1) * sizeof(u32)) {
+        // A kernel older than the drop count (it fills only what it has).
+        return std::unexpected(Error{.call = "getsockopt SO_MEMINFO", .code = EOPNOTSUPP});
+    }
+    return info.at(SK_MEMINFO_DROPS);
 }
 
 sockaddr_in6 mapped(sockaddr_in const& v4) noexcept

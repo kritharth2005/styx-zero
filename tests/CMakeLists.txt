@@ -84,7 +84,8 @@ styx_add_test_executable(styx_os_test
     os/memory_test.cpp
     os/sd_notify_test.cpp
     os/signals_test.cpp
-    os/timerfd_test.cpp)
+    os/timerfd_test.cpp
+    os/udp_test.cpp)
 target_link_libraries(styx_os_test PRIVATE styx::os)
 
 # Feature 2 M1 and M2: rings, doorbells, seqlock, buffer pool, timer wheel.

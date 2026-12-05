@@ -48,6 +48,14 @@ struct UdpOptions {
 // a worker's socket (decision 0024).
 [[nodiscard]] bool send_one(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcept;
 
+// The kernel's count of datagrams it dropped on this socket: those that
+// found the receive buffer full, and the socket's other receive drops
+// (SO_MEMINFO, SK_MEMINFO_DROPS; Linux 4.12+). Nothing the engine reads
+// sees these packets, so its own counters cannot (decision 0028). The
+// kernel keeps 32 bits, which wrap; callers take differences mod 2^32.
+// One getsockopt; for the control thread's stats poll, not the data path.
+[[nodiscard]] std::expected<u32, Error> socket_drops(int fd) noexcept;
+
 // The address in IPv4-mapped form for an IPv4 address, unchanged for an
 // IPv6 one.
 [[nodiscard]] sockaddr_in6 mapped(sockaddr_in const& v4) noexcept;
