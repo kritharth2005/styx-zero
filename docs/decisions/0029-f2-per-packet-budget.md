@@ -64,6 +64,20 @@ the per-packet bookkeeping cut further. 0027's candidates, none measured:
 - on send, an allowed-IPs structure that does not scan every prefix once
   peers are many. Today's 18 cycles are for 2 prefixes.
 
+## Checked on the final code
+
+Five profile-only runs of `9f68781` (W = 1, mains power, 2026-12-06):
+
+- **Send: 80.3 [77.7, 80.4]**, range 76.8 to 81.0.
+- **Receive: 153.1 [152.3, 154.2]**, range 149.6 to 154.8.
+
+Both are inside the gate, in line with 0027's 78.6 and 154.2. The code
+now has two changes since 0027 measured it, and neither moved the
+figures:
+
+- The clang-tidy fix makes `tx_packet` take a span.
+- The socket-drop poll (decision 0028) runs on the control thread only.
+
 ## What changed
 
 - `docs/features/02-engine-runtime-skeleton.md` §14: the per-packet
