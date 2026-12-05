@@ -30,8 +30,11 @@ struct HookOptions {
     std::optional<u64> fail_call;
     // --test-wedge-worker I --test-wedge-after-ms MS: worker I stops for
     // good MS milliseconds after its first wakeup (M4 liveness).
+    // --test-wedge-for-ms N: it stops for N ms instead, once, then carries
+    // on; its socket's receive buffer fills meanwhile (decision 0028).
     std::optional<u32> wedge_worker;
     u64 wedge_after_ms = 0;
+    u64 wedge_for_ms = 0; // 0: for good
 };
 
 struct SplitArgs {

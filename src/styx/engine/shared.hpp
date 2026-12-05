@@ -274,6 +274,15 @@ struct alignas(rt::cache_line) Heartbeat {
     std::atomic<u32> tun_interest{0};
 };
 
+// One worker socket's datagrams that the kernel dropped before any thread
+// read them (a full receive buffer): the workers cannot see these, so the
+// control thread reads the kernel's count once per stats period (decision
+// 0028). Written by the control thread only; on its own cache line, apart
+// from the worker's counters.
+struct alignas(rt::cache_line) SocketDrops {
+    Counter total; // since the socket was opened
+};
+
 // --- the send path's allowed-IPs lookup -------------------------------------
 
 // Longest-prefix match of a destination over every peer's allowed IPs.

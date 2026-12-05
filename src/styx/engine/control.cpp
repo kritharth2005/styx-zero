@@ -108,6 +108,14 @@ u64 sum(Runtime const& rt, Counter WorkerCounters::* f) noexcept
     }
     return n;
 }
+u64 socket_drops_total(Runtime const& rt) noexcept
+{
+    u64 n = 0;
+    for (auto const& w : rt.worker_slots) {
+        n += w->socket_drops.total.get();
+    }
+    return n;
+}
 u64 sum_rx_drop(Runtime const& rt, usize i) noexcept
 {
     u64 n = 0;
@@ -130,6 +138,7 @@ public:
         , wheel_(now)
         , stats_(&Control::on_stats, this)
         , lifecycle_(*r.peers, wheel_, *this, seed)
+        , socket_polls_(r.workers)
         , liveness_(1 + r.workers)
         , samples_(1 + r.workers)
         , notify_socket_(os::notify_socket_from_env())
@@ -339,6 +348,7 @@ private:
     {
         auto& self = *static_cast<Control*>(ctx);
         self.poll_counters();
+        self.poll_socket_drops();
         self.check_liveness(now);
         self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
     }
@@ -401,6 +411,40 @@ private:
         }
     }
 
+public:
+    // Decision 0028: what each worker's UDP socket lost in the kernel since
+    // the last poll, from one getsockopt per socket (os::socket_drops) and
+    // never from the data path. A rise is a warning every period it
+    // happens, not capped like the drops the workers count: these are the
+    // only sign of them, and they rise only while a worker falls behind.
+    // run_control also calls this once after the loop, so the summary
+    // counts the last period.
+    void poll_socket_drops() noexcept
+    {
+        for (u32 i = 0; i < rt_.workers; ++i) {
+            SocketDropPoll& p = socket_polls_.at(i);
+            if (p.failed) {
+                continue;
+            }
+            WorkerSlot& w = rt_.worker(i);
+            auto const raw = os::socket_drops(w.udp.get());
+            if (!raw) {
+                p.failed = true; // logged once; the other counters still run
+                log_error("socket drops", raw.error());
+                continue;
+            }
+            u32 const added = *raw - p.last; // the kernel's 32 bits wrap
+            p.last = *raw;
+            if (added == 0) {
+                continue;
+            }
+            w.socket_drops.total.add(added);
+            log_event("warning", {"what=udp_socket_drops worker=", Num(i), " new=", Num(added),
+                                  " n=", Num(w.socket_drops.total.get())});
+        }
+    }
+
+private:
     static void report_drop(std::string_view name, u64 now_total, u64& seen, u64& logged) noexcept
     {
         if (now_total > seen && logged < logged_per_kind) {
@@ -427,6 +471,13 @@ private:
     std::array<u64, drop_counters.size()> drops_logged_{};
     std::array<u64, rx_drop_names.size()> rx_drops_seen_{};
     std::array<u64, rx_drop_names.size()> rx_drops_logged_{};
+    // Per worker: the kernel's last drop count read, and whether reading it
+    // failed (then it is not read again).
+    struct SocketDropPoll {
+        u32 last = 0; // a new socket starts at 0
+        bool failed = false;
+    };
+    std::vector<SocketDropPoll> socket_polls_;
 
     LivenessMonitor liveness_;
     std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
@@ -464,6 +515,7 @@ ControlPtr make_control(Runtime& rt, os::SignalFd const& signals) noexcept
 int run_control(Runtime& rt, Control& control) noexcept
 {
     int const code = control.loop();
+    control.poll_socket_drops(); // so the summary includes the last period
     rt.stopping.store(true, std::memory_order_release);
     rt.ring_workers();
     rt.handshake_bell->ring();
@@ -475,20 +527,24 @@ void log_summary(Runtime const& rt) noexcept
     // One line per worker, then the totals; counts only.
     for (auto const& w : rt.worker_slots) {
         WorkerCounters const& c = w->counters;
-        log_event("worker-summary",
-                  {"worker=", Num(w->id), " rx_data=", Num(c.rx_data.get()),
-                   " rx_keepalive=", Num(c.rx_keepalive.get()), " tx_data=", Num(c.tx_data.get()),
-                   " handshake_jobs=", Num(c.handshake_jobs.get()),
-                   " misrouted=", Num(c.misrouted.get()), " staged=", Num(c.staged.get()),
-                   " send_blocked=", Num(c.send_blocked.get()),
-                   " wakeups=", Num(w->heartbeat.beats.get())});
+        log_event("worker-summary", {"worker=",          Num(w->id),
+                                     " rx_data=",        Num(c.rx_data.get()),
+                                     " rx_keepalive=",   Num(c.rx_keepalive.get()),
+                                     " tx_data=",        Num(c.tx_data.get()),
+                                     " handshake_jobs=", Num(c.handshake_jobs.get()),
+                                     " misrouted=",      Num(c.misrouted.get()),
+                                     " staged=",         Num(c.staged.get()),
+                                     " send_blocked=",   Num(c.send_blocked.get()),
+                                     " wakeups=",        Num(w->heartbeat.beats.get()),
+                                     " socket_drops=",   Num(w->socket_drops.total.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),
                " tx_data=", Num(sum(rt, &WorkerCounters::tx_data)),
                " misrouted=", Num(sum(rt, &WorkerCounters::misrouted)),
                " queue_full_drop=", Num(sum(rt, &WorkerCounters::staged_dropped)),
-               " handshake_ring_full=", Num(sum(rt, &WorkerCounters::handshake_ring_full))});
+               " handshake_ring_full=", Num(sum(rt, &WorkerCounters::handshake_ring_full)),
+               " socket_drops=", Num(socket_drops_total(rt))});
 }
 
 } // namespace styx::engine

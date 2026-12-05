@@ -26,12 +26,14 @@ struct Armed {
     u64 fail_call = 0; // 0: none
     std::optional<u32> wedge_worker;
     i64 wedge_after_ns = 0;
+    i64 wedge_for_ns = 0; // 0: for good
 };
 Armed armed; // NOLINT(*-avoid-non-const-global-variables): set before the engine's threads start
 
 // NOLINTBEGIN(*-avoid-non-const-global-variables): shared by the engine's threads
 std::atomic<u64> calls{0};           // fault points reached
 std::atomic<i64> first_wakeup_ns{0}; // the wedged worker's first wakeup
+std::atomic<bool> stalled{false};    // a bounded wedge has run
 // NOLINTEND(*-avoid-non-const-global-variables)
 
 void say(char const* text, u64 a, char const* b) noexcept
@@ -54,6 +56,7 @@ void arm_faults(HookOptions const& hooks) noexcept
     armed.fail_call = hooks.fail_call.value_or(0);
     armed.wedge_worker = hooks.wedge_worker;
     armed.wedge_after_ns = static_cast<i64>(hooks.wedge_after_ms) * 1'000'000;
+    armed.wedge_for_ns = static_cast<i64>(hooks.wedge_for_ms) * 1'000'000;
 }
 
 } // namespace styx::testhooks
@@ -87,6 +90,21 @@ void worker_fault_point(u32 worker) noexcept
         first = now;
     }
     if (now - first < armed.wedge_after_ns) {
+        return;
+    }
+    if (armed.wedge_for_ns > 0) {
+        if (styx::testhooks::stalled.exchange(true, std::memory_order_relaxed)) {
+            return; // once
+        }
+        styx::testhooks::say("styx-engine: fault: stalling worker %llu%s\n", worker, "");
+        timespec const pause{.tv_sec = armed.wedge_for_ns / 1'000'000'000,
+                             .tv_nsec = armed.wedge_for_ns % 1'000'000'000};
+        timespec left{};
+        timespec want = pause;
+        while (::nanosleep(&want, &left) != 0) {
+            want = left; // EINTR: sleep the rest
+        }
+        styx::testhooks::say("styx-engine: fault: worker %llu resumes%s\n", worker, "");
         return;
     }
     styx::testhooks::say("styx-engine: fault: wedging worker %llu%s\n", worker, "");

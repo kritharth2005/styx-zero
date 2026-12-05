@@ -46,6 +46,7 @@ struct WorkerSlot {
     rt::SpscRing<WorkerEvent> events; // worker -> control
     WorkerCounters counters;          // written by the worker
     Heartbeat heartbeat;              // written by the worker
+    SocketDrops socket_drops;         // written by control (decision 0028)
 };
 
 struct Runtime {

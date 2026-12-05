@@ -7,7 +7,7 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure; by hand only: baseline
+#             backpressure | socket-drops; by hand only: baseline
 #   IMPL      kernel | wggo
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -759,6 +759,55 @@ udp_drops() { # NS: the kernel's UDP receive-buffer and input error totals
     ip netns exec "$1" awk '$1 == "Udp:" && $2 ~ /^[0-9]/ {print "RcvbufErrors " $6 " InErrors " $4}' /proc/net/snmp
 }
 
+# Decision 0028: datagrams the kernel drops at a worker's full UDP socket
+# are counted and warned about. styx-engine-testhooks stalls worker 0 for
+# 3 s (under the 5 s liveness limit); meanwhile B sends 20,000 junk data
+# datagrams (28 MB) whose receiver index steers them to worker 0, into its
+# 8 MiB buffer. The engine must warn naming worker 0, count the drops in
+# its summary, carry traffic afterwards and stop normally.
+socket_drops() {
+    [[ -n $engine ]] || fail "socket-drops runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    start_styx --endpoint 192.0.2.2:51820 --extra --test-wedge-worker --extra 0 \
+        --extra --test-wedge-after-ms --extra 0 --extra --test-wedge-for-ms --extra 3000
+    [[ $(count_of 'fault: stalling worker') == 0 ]] || fail "worker 0 stalled before the test woke it"
+    # A data header (type 4, receiver index 0: worker 0 under any W) and
+    # junk; the engine drops whatever it reads as an unknown index.
+    local flood='import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+b = bytes([4, 0, 0, 0, 0, 0, 0, 0]) + bytes(1392)
+s.sendto(b, ("192.0.2.1", 51820))
+for _ in range(int(sys.argv[1])):
+    s.sendto(b, ("192.0.2.1", 51820))'
+    inB python3 -c "$flood" 0 # one datagram wakes worker 0, which stalls
+    wait_for 'fault: stalling worker 0' 5
+    inB python3 -c "$flood" 20000
+    [[ $(count_of 'fault: worker 0 resumes') == 0 ]] ||
+        fail "worker 0 resumed before the flood ended: the test proves nothing"
+    log "udp drops in A after the flood: $(udp_drops "$nsA")"
+    wait_for ' warning what=udp_socket_drops worker=0 ' 5
+    wait_for 'fault: worker 0 resumes' 5
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    kill -TERM "$styx_pid"
+    local rc=0
+    wait "$styx_pid" || rc=$?
+    engine_stopped=1
+    ((rc == 0)) || fail "the engine exited $rc after the stall (expected a normal stop)"
+    grep ' warning what=udp_socket_drops' "$work/styx.log" | while read -r line; do log "$line"; done
+    local warned counted total
+    warned=$(grep ' warning what=udp_socket_drops worker=0 ' "$work/styx.log" | tail -1 | sed 's/.* n=\([0-9]*\).*/\1/')
+    counted=$(grep ' worker-summary worker=0 ' "$work/styx.log" | sed -n 's/.* socket_drops=\([0-9]*\).*/\1/p')
+    total=$(grep ' summary rx_data=' "$work/styx.log" | sed -n 's/.* socket_drops=\([0-9]*\).*/\1/p')
+    log "socket drops: last warning n=$warned, worker 0 summary $counted, total $total"
+    ((${counted:-0} > 0)) || fail "worker 0's summary counted no socket drops"
+    ((counted >= warned && total >= counted)) || fail "the counter fell behind its warning"
+    if grep -q ' liveness: ' "$work/styx.log"; then fail "a 3 s stall was taken for a stuck worker"; fi
+    if grep -E ' warning what=udp_socket_drops worker=[1-9]' "$work/styx.log" >&2; then
+        fail "a worker that was not stalled reported socket drops"
+    fi
+}
+
 # --- M5 baselines (run by hand; decision 0026) ------------------------------
 # Not registered with ctest. Needs iperf3, and perf for the worker profile;
 # meaningful only with a Release engine. Writes "baseline ..." lines to the
@@ -938,6 +987,7 @@ crashloop) crashloop ;;
 sigterm) sigterm ;;
 wedge) wedge ;;
 backpressure) backpressure ;;
+socket-drops) socket_drops ;;
 baseline) baseline ;;
 *) fail "unknown scenario $scenario" ;;
 esac

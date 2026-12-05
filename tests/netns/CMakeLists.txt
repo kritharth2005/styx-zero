@@ -134,7 +134,9 @@ endforeach()
 # load exits 0 within 1 s. wedge: styx-engine-testhooks wedges the peer's
 # owner worker; the liveness check aborts within 7 s. backpressure: a worker
 # waiting 8 s for room in its UDP send buffer is not taken for stuck.
-foreach(scenario crashloop sigterm wedge backpressure)
+# socket-drops (decision 0028): datagrams the kernel drops at a stalled
+# worker's full UDP socket are counted and warned about.
+foreach(scenario crashloop sigterm wedge backpressure socket-drops)
     set(name NetnsEngine.w2.kernel.${scenario})
     add_test(NAME ${name}
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ${scenario} kernel styx)
