@@ -430,7 +430,9 @@ Never weaken an existing Feature 1 test to make a Feature 2 change pass.
 
 ## 14. Performance expectations
 
-Baselines from Feature 1: receive about 200 cycles over the AEAD, send 3 to 12 cycles, handshake about 847k cycles. This feature's added per-packet cost on a worker, excluding system calls, should be under 50 cycles amortised at a batch of 32: the epoll wakeup and clock read are per batch, the RCU section is per wakeup, and the data path does no ring operation.
+Baselines from Feature 1: receive about 200 cycles over the AEAD, send 3 to 12 cycles, handshake about 847k cycles. This feature's added per-packet cost on a worker, excluding system calls, is gated at **send ≤ 85 and receive ≤ 160 cycles per packet** (owner decision 2026-12-06, decision 0029). The figure is the median of five profile-only runs of `run.sh baseline`: W = 1, mains power, one unpaced flow, Release engine, Feature 2's total as `tests/netns/baseline_report.py` counts it (decision 0027). The epoll wakeup and clock read are per batch, the RCU section is per wakeup, and the data path does no ring operation.
+
+**About the per-packet budget (revised after M5b).** The first draft asked for under 50 cycles amortised at a batch of 32. That figure counted the per-wakeup items (5 to 8 cycles as measured), but not the per-packet work this document requires: the allowed-IPs lookup on every send (§6), a pool alloc and free per packet (§5), the activity ticks and counters (§2), and the interim one-`read`-or-`write`-per-packet TUN I/O (§9), whose `write` alone leaves 58 cycles on receive. M5 measured 108 cycles on send and 207 on receive; M5b's four fixes brought them to 79 and 154 (decision 0027). The under-50 target moves to Feature 4, with batched TUN I/O (carry-forward CF-4, which lists the remaining candidates).
 
 | Item | Target |
 |---|---|

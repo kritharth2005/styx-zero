@@ -28,3 +28,12 @@ there by M0 (label `release-audit`, CI job `release-audit`; decision
 Existing guards these build on: `NetnsPeer.TestHooksOnlyInTests` (no file
 under `src/`, `cmake/` or the top-level CMake files may name the hook) and
 `NetnsPeer.TestHooksAbsentWithoutNetnsTests` (decision 0016).
+
+## Feature 4: data-plane I/O
+
+From decision 0029 ("Feature 2's per-packet budget, and the 50-cycle
+target moved to Feature 4"), owner decision 2026-12-06.
+
+| # | Done-when item | Status |
+|---|---|---|
+| CF-4 | What Features 2 and 4 add per packet on a worker, system calls excluded, is under 50 cycles, measured as in decision 0027 (W = 1, mains power, one unpaced flow, Release engine, median of five profile-only `run.sh baseline` runs, Feature 2's total as `baseline_report.py` counts it, plus Feature 4's own code). Feature 2 left 79 cycles on send and 154 on receive; 58 of the receive cycles follow the per-packet TUN `write()` that Feature 4 replaces. Candidates from decision 0027, none measured: activity ticks and counters once per batch instead of per packet; the peer-owner check once per peer per batch; frees returned to the pool in batches; on send, an allowed-IPs structure that does not scan every prefix (18 cycles for 2 prefixes today). | open |
