@@ -63,6 +63,8 @@ struct TxEntry {
     u32 dest = 0; // index into tx_dest_
 };
 constexpr u32 tx_offset = rt::headroom - proto::data_header_size;
+// A received datagram may fill the buffer after the headroom.
+constexpr usize rx_room = rt::small_stride - rt::headroom;
 constexpr u32 no_dest = ~u32{0};
 
 // Packets held for a peer that has no usable keypair (§5.3): per peer a
@@ -188,6 +190,23 @@ public:
         , epoll_(std::move(epoll))
         , staging_(r.peers->size(), std::max<usize>(1, r.pool_small / 4))
     {
+        // The batch headers' fixed fields, set once (decision 0027): per
+        // packet only the buffer address, and on receive the name length
+        // the kernel overwrites, are written. The kernel writes msg_len and
+        // msg_flags back, and reads msg_iov, msg_name and the lengths.
+        for (usize k = 0; k < batch; ++k) {
+            msghdr& h = rx_msg_.at(k).msg_hdr;
+            h.msg_name = &rx_addr_.at(k);
+            h.msg_iov = &rx_iov_.at(k);
+            h.msg_iovlen = 1;
+            rx_iov_.at(k).iov_len = rx_room;
+        }
+        for (usize i = 0; i < tx_msg_.size(); ++i) {
+            msghdr& h = tx_msg_.at(i).msg_hdr;
+            h.msg_namelen = sizeof(sockaddr_in6);
+            h.msg_iov = &tx_iov_.at(i);
+            h.msg_iovlen = 1;
+        }
     }
 
     [[nodiscard]] bool add_sources() noexcept
@@ -290,14 +309,9 @@ private:
                 break;
             }
             rx_buf_.at(k) = *b;
-            std::span<u8> const payload = pool_.bytes(*b).subspan(rt::headroom);
-            // NOLINTNEXTLINE(misc-include-cleaner): iovec, see the include
-            rx_iov_.at(k) = iovec{.iov_base = payload.data(), .iov_len = payload.size()};
-            rx_msg_.at(k) = mmsghdr{};
-            rx_msg_.at(k).msg_hdr.msg_name = &rx_addr_.at(k);
+            std::span<u8> const payload = pool_.bytes(*b).subspan(rt::headroom, rx_room);
+            rx_iov_.at(k).iov_base = payload.data();
             rx_msg_.at(k).msg_hdr.msg_namelen = sizeof(sockaddr_in6);
-            rx_msg_.at(k).msg_hdr.msg_iov = &rx_iov_.at(k);
-            rx_msg_.at(k).msg_hdr.msg_iovlen = 1;
         }
         if (k == 0) {
             pause_udp();
@@ -739,14 +753,9 @@ private:
             for (usize i = 0; i < tx_n_; ++i) {
                 TxEntry& e = tx_.at(i);
                 std::span<u8> const d = pool_.bytes(e.buf).subspan(tx_offset, e.length);
-                tx_iov_.at(i) =
-                    iovec{.iov_base = d.data(),
-                          .iov_len = d.size()}; // NOLINT(misc-include-cleaner): see the include
-                tx_msg_.at(i) = mmsghdr{};
+                tx_iov_.at(i).iov_base = d.data();
+                tx_iov_.at(i).iov_len = d.size();
                 tx_msg_.at(i).msg_hdr.msg_name = &tx_dest_.at(e.dest);
-                tx_msg_.at(i).msg_hdr.msg_namelen = sizeof(sockaddr_in6);
-                tx_msg_.at(i).msg_hdr.msg_iov = &tx_iov_.at(i);
-                tx_msg_.at(i).msg_hdr.msg_iovlen = 1;
             }
             auto const sent = os::send_batch(slot_.udp.get(), std::span(tx_msg_).first(tx_n_));
             usize done = 0;
