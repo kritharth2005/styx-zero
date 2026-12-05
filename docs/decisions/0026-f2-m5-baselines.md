@@ -201,8 +201,9 @@ Notes:
 
 - TCP had no retransmissions when the engine sent. When it received,
   two runs of three had none, and one had many: 132 at W = 1 and 42 at
-  W = 4. Those are the low runs, 2.39 and 2.17 Gbit/s. The cause was
-  not looked into; the medians leave those runs out.
+  W = 4. Those are the low runs, 2.39 and 2.17 Gbit/s. Decision 0027
+  found the cause: datagrams the kernel dropped at the engine's full UDP
+  socket buffer, which the engine's own counters do not see.
 - Kernel to kernel ran after each engine run, six times in all. Its UDP
   A-to-B median is 4.11 (3.63 to 4.18).
 - **Unpaced UDP floods the tunnel.**
