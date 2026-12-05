@@ -414,10 +414,13 @@ private:
     }
 
     // §6.1 step 10, the roaming rule: only the owner writes the endpoint.
+    // Runs for nearly every packet received in order, so it compares with
+    // the per-wakeup cache instead of a seqlock load per packet (decision
+    // 0027). After startup this thread is the endpoint's only writer, so
+    // the cached value is the live one.
     void roam(PeerId peer, sockaddr_in6 const& from) noexcept
     {
-        Endpoint& ep = peers().endpoint(peer);
-        sockaddr_in6 const old = ep.load();
+        sockaddr_in6 const& old = cached_endpoint(peer);
         if (old.sin6_port == from.sin6_port &&
             std::memcmp(&old.sin6_addr, &from.sin6_addr, sizeof from.sin6_addr) == 0 &&
             old.sin6_family == from.sin6_family) {
@@ -428,10 +431,8 @@ private:
         clean.sin6_port = from.sin6_port;
         clean.sin6_addr = from.sin6_addr;
         clean.sin6_scope_id = from.sin6_scope_id;
-        ep.store(clean);
-        if (endpoint_cache_peer_ == static_cast<u32>(peer)) {
-            endpoint_cache_peer_ = no_peer;
-        }
+        peers().endpoint(peer).store(clean);
+        endpoint_cache_ = clean; // cached_endpoint() made this peer's the cached one
         event(WorkerEventKind::endpoint_changed, peer, 0);
     }
 
@@ -625,13 +626,20 @@ private:
 
     [[nodiscard]] std::optional<sockaddr_in6> endpoint_of(PeerId peer) noexcept
     {
-        // One seqlock read per peer per wakeup (§7.1).
+        sockaddr_in6 const& ep = cached_endpoint(peer);
+        if (ep.sin6_family == 0) {
+            return std::nullopt;
+        }
+        return ep;
+    }
+
+    // The peer's endpoint as of this wakeup: one seqlock read per peer per
+    // wakeup (§7.1), shared by sending and the roaming check.
+    [[nodiscard]] sockaddr_in6 const& cached_endpoint(PeerId peer) noexcept
+    {
         if (endpoint_cache_peer_ != static_cast<u32>(peer)) {
             endpoint_cache_ = peers().endpoint(peer).load();
             endpoint_cache_peer_ = static_cast<u32>(peer);
-        }
-        if (endpoint_cache_.sin6_family == 0) {
-            return std::nullopt;
         }
         return endpoint_cache_;
     }
