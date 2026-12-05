@@ -433,7 +433,15 @@ rekey() {
     local before
     before=$(count_of ' established| responded')
     local main_lost=0
-    stream_both_ways "$rate" "$secs" main || { main_lost=1; log "main stream lost packets; checking where"; }
+    stream_both_ways "$rate" "$secs" main || {
+        main_lost=1
+        log "main stream lost packets; checking where"
+        # Datagrams the kernel dropped at a full socket buffer, before any
+        # program saw them: the engine's (or the peer's) socket in A, the
+        # stream receiver's too. The namespaces are this test's alone, so
+        # the totals are this run's (decision 0027).
+        log "udp drops in A: $(udp_drops "$nsA"); in B: $(udp_drops "$nsB")"
+    }
     local after
     after=$(count_of ' established| responded')
     ((after > before)) || fail "no rekey happened during the stream ($before -> $after handshakes)"
@@ -747,11 +755,18 @@ backpressure() {
         fail "no worker ever waited for room in its send buffer: the test did not apply backpressure"
 }
 
+udp_drops() { # NS: the kernel's UDP receive-buffer and input error totals
+    ip netns exec "$1" awk '$1 == "Udp:" && $2 ~ /^[0-9]/ {print "RcvbufErrors " $6 " InErrors " $4}' /proc/net/snmp
+}
+
 # --- M5 baselines (run by hand; decision 0026) ------------------------------
 # Not registered with ctest. Needs iperf3, and perf for the worker profile;
 # meaningful only with a Release engine. Writes "baseline ..." lines to the
 # log. Single flows, as §12 M5 asks: Feature 4's "before".
 # STYX_BASELINE_RTT_ONLY=1 measures only the underlay and engine RTT.
+# STYX_BASELINE_PROFILE_ONLY=1 runs only the two worker profiles (M5b).
+# STYX_BASELINE_TCP_RX_RUNS=N runs only N TCP B->A flows, each with the
+# kernel's counters in both namespaces before and after (decision 0027).
 
 report() { python3 "$(dirname "$0")/baseline_report.py" "$@"; }
 
@@ -812,6 +827,50 @@ profile() { # DIR (tx | rx)
     while read -r line; do log "baseline profile $dir: $line"; done <"$work/profile-$dir.txt"
 }
 
+link_drops() { # NS DEV...: "dev rx_dropped/tx_dropped ..."
+    local ns=$1 dev out=""
+    shift
+    for dev in "$@"; do
+        out+="$dev $(ip netns exec "$ns" cat "/sys/class/net/$dev/statistics/rx_dropped")"
+        out+="/$(ip netns exec "$ns" cat "/sys/class/net/$dev/statistics/tx_dropped") "
+    done
+    echo "$out"
+}
+
+snap() { # FILE-PREFIX: kernel counters in both namespaces, and softnet
+    inA cat /proc/net/snmp /proc/net/netstat >"$1.A"
+    inB cat /proc/net/snmp /proc/net/netstat >"$1.B"
+    cat /proc/net/softnet_stat >"$1.softnet"
+}
+
+# One TCP flow B->A (kernel WireGuard sends, the engine receives), with
+# what each layer counted. The sender's TCP is in B: its retransmissions,
+# SACK and reordering counters say what it saw; A's say what reached it.
+tcp_rx_probe() { # RUN
+    local i=$1 f="$work/tcprx-$i" interesting
+    interesting='Retrans|Lost|Loss|SACK|Reorder|OFO|Drop|Errors|DSACK|Timeouts|Prune|Collapse|Backlog|Recovery|Spurious|RTO'
+    snap "$f-before"
+    local la lb
+    la=$(link_drops "$nsA" "$tun" "$vA") lb=$(link_drops "$nsB" "$wgif" "$vB")
+    inB iperf3 -s -1 -J -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    (for _ in $(seq 1 22); do date +%T.%N; inB ss -tin state established '( sport = :5201 )' 2>/dev/null | tail -n +2; sleep 0.5; done) >"$f-ss.txt" &
+    local ss_pid=$!
+    log "baseline tcp-rx $i: begin"
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -J -R --get-server-output >"$f.json" 2>"$f.err" || true
+    log "baseline tcp-rx $i: end"
+    wait "$ss_pid" 2>/dev/null || true
+    snap "$f-after"
+    log "baseline tcp-rx $i: iperf $(report iperf "$f.json")"
+    log "baseline tcp-rx $i: sender B: $(report netdiff --match "$interesting" "$f-before.B" "$f-after.B")"
+    log "baseline tcp-rx $i: receiver A: $(report netdiff --match "$interesting" "$f-before.A" "$f-after.A")"
+    log "baseline tcp-rx $i: softnet $(report softnet "$f-before.softnet" "$f-after.softnet")"
+    log "baseline tcp-rx $i: link drops A before [$la] after [$(link_drops "$nsA" "$tun" "$vA")]"
+    log "baseline tcp-rx $i: link drops B before [$lb] after [$(link_drops "$nsB" "$wgif" "$vB")]"
+    log "baseline tcp-rx $i: sender retransmits by second: $(report retrans "$f.json")"
+}
+
 baseline() {
     [[ -n $engine ]] || fail "baseline runs in engine mode"
     command -v iperf3 >/dev/null || fail "baseline needs iperf3"
@@ -819,6 +878,21 @@ baseline() {
     ping_ok "$nsA" 10.77.0.2
     ping_ok "$nsB" 10.77.0.1
     log "baseline engine W=$workers: $("$engine" --version)"
+    if [[ -n ${STYX_BASELINE_PROFILE_ONLY:-} ]]; then
+        profile tx
+        profile rx
+        engine_stopped=1
+        return
+    fi
+    if [[ -n ${STYX_BASELINE_TCP_RX_RUNS:-} ]]; then
+        local i
+        for ((i = 1; i <= STYX_BASELINE_TCP_RX_RUNS; i++)); do tcp_rx_probe "$i"; done
+        kill -TERM "$styx_pid" 2>/dev/null || true
+        wait "$styx_pid" 2>/dev/null || true
+        grep -E ' (drop|worker-summary|summary) ' "$work/styx.log" | while read -r line; do log "baseline tcp-rx engine: $line"; done
+        engine_stopped=1
+        return
+    fi
     rtt underlay "$nsA" 192.0.2.2
     rtt "engine W=$workers" "$nsA" 10.77.0.2
     if [[ ${STYX_BASELINE_RTT_ONLY:-0} == 1 ]]; then

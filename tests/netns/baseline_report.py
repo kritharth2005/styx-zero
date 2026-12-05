@@ -8,7 +8,18 @@ decision 0026). Test tooling, run by hand.
       perf script -F comm,ip,sym,dso of `perf record -e cycles:u -c P` on
       the engine -> worker user-mode cycles per packet, by owner. Every
       sample stands for P user-mode cycles, so system calls (kernel mode)
-      are excluded, as §14's per-packet figure is.
+      are excluded, as §14's per-packet figure is. The "feature 2 total"
+      line is §14's budget: engine, rt, os, liburcu and vdso (owner's
+      reading, 2026-12-05; decision 0026).
+  baseline_report.py netdiff [--match RE] BEFORE AFTER
+      Two snapshots of /proc/net/snmp and /proc/net/netstat (concatenated)
+      -> the counters that changed (and whose name matches RE), one line.
+  baseline_report.py softnet BEFORE AFTER
+      Two snapshots of /proc/net/softnet_stat -> packets the backlog
+      dropped and time squeezes, summed over CPUs.
+  baseline_report.py retrans FILE
+      iperf3 -J --get-server-output of a -R run -> the sender's (server's)
+      retransmissions per second, nonzero seconds only.
 """
 
 import argparse
@@ -19,15 +30,16 @@ import sys
 
 # Owner of a symbol, first match wins.
 CATEGORIES = [
-    ("feature 1: AEAD (HACL*)", re.compile(r"^(Hacl_|EverCrypt_|Lib_|chacha|poly1305|double_round)")),
+    ("feature 1: AEAD (HACL*)", re.compile(r"^(Hacl_|EverCrypt_|Lib_|FStar_|chacha|poly1305|double_round)")),
     ("feature 1: session, proto", re.compile(r"styx::(session|crypto|proto)::")),
+    ("feature 1: validators (EverParse)", re.compile(r"^Wire")),
     ("liburcu", re.compile(r"^urcu_|rcu_")),
     ("feature 2: engine, rt, os", re.compile(r"styx::(engine|rt|os|core)::")),
 ]
 
 
 def category(dso, sym):
-    if "libc.so" in dso:
+    if "libc.so" in dso or sym.endswith("@plt"):
         return "libc (memcpy, syscall wrappers)"
     if "vdso" in dso:
         return "vdso (clock_gettime)"
@@ -35,6 +47,55 @@ def category(dso, sym):
         if rx.search(sym):
             return name
     return f"other ({dso.rsplit('/', 1)[-1]})"
+
+
+# What §14's per-packet budget counts.
+FEATURE2 = {"feature 2: engine, rt, os", "liburcu", "vdso (clock_gettime)"}
+
+
+def counters(path):
+    """/proc/net/snmp and /proc/net/netstat: header line, value line."""
+    out = {}
+    lines = open(path).read().splitlines()
+    for head, vals in zip(lines, lines[1:]):
+        h, v = head.split(), vals.split()
+        if not h or h[0] != v[0] or not v[1:] or not v[1].lstrip("-").isdigit():
+            continue
+        for k, x in zip(h[1:], v[1:]):
+            out[h[0].rstrip(":") + k] = int(x)
+    return out
+
+
+def netdiff(before, after, match=None):
+    a, b = counters(before), counters(after)
+    rx = re.compile(match) if match else None
+    d = [(k, b[k] - a.get(k, 0)) for k in b
+         if b[k] != a.get(k, 0) and (rx is None or rx.search(k))]
+    return " ".join(f"{k} {v:+d}" for k, v in sorted(d)) or "no change"
+
+
+def softnet(before, after):
+    def cols(path):
+        rows = [[int(x, 16) for x in line.split()] for line in open(path) if line.strip()]
+        return sum(r[1] for r in rows), sum(r[2] for r in rows)
+    (d0, s0), (d1, s1) = cols(before), cols(after)
+    return f"dropped +{d1 - d0} time_squeeze +{s1 - s0}"
+
+
+def retrans(path):
+    try:
+        text = open(path).read()
+        d = json.loads(text[text.index("{"):])
+        srv = d["server_output_json"]
+    except (OSError, ValueError, KeyError) as e:
+        return f"unreadable ({e})"
+    out = []
+    for iv in srv.get("intervals", []):
+        s = iv["sum"]
+        if s.get("retransmits"):
+            out.append(f"{s['start']:.0f}s:{s['retransmits']}")
+    total = srv.get("end", {}).get("sum_sent", {}).get("retransmits", "?")
+    return f"total {total} " + (" ".join(out) if out else "none")
 
 
 def rtt(path):
@@ -85,6 +146,8 @@ def profile(a):
     per = a.period / a.packets
     out = [f"packets {a.packets} wakeups {a.wakeups} packets/wakeup {a.packets / a.wakeups:.1f}"
            f" worker user cycles/packet {total * per:.0f} ({total} samples)"]
+    f2 = sum(n for name, n in by_cat.items() if name in FEATURE2)
+    out.append(f"  feature 2 total (§14 budget 50)    {f2 * per:7.1f} cycles/packet")
     for name, n in by_cat.most_common():
         out.append(f"  {name:34s} {n * per:7.1f} cycles/packet {100 * n / total:5.1f}%")
     out.append("  top symbols, cycles/packet:")
@@ -98,6 +161,14 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("rtt").add_argument("file")
     sub.add_parser("iperf").add_argument("file")
+    nd = sub.add_parser("netdiff")
+    nd.add_argument("--match")
+    nd.add_argument("before")
+    nd.add_argument("after")
+    sn = sub.add_parser("softnet")
+    sn.add_argument("before")
+    sn.add_argument("after")
+    sub.add_parser("retrans").add_argument("file")
     p = sub.add_parser("profile")
     p.add_argument("--period", type=int, required=True)
     p.add_argument("--packets", type=int, required=True)
@@ -108,6 +179,12 @@ def main():
         print(rtt(a.file))
     elif a.cmd == "iperf":
         print(iperf(a.file))
+    elif a.cmd == "netdiff":
+        print(netdiff(a.before, a.after, a.match))
+    elif a.cmd == "softnet":
+        print(softnet(a.before, a.after))
+    elif a.cmd == "retrans":
+        print(retrans(a.file))
     else:
         print(profile(a))
     return 0
