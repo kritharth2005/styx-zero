@@ -109,3 +109,63 @@ Other facts that §4 relies on:
      expectation moved by one, not weakened. I would list each one in the
      M1 decision.
    - The receive-side test (`≥ 165 s`) gets the same `>`.
+
+## Owner decisions (2026-12-06)
+
+All five proposals were accepted.
+
+1. **Retries:** 19 retransmissions, WireGuard's rule. Retry while
+   `attempts ≤ 18`, give up when `attempts > 18`, in `Connecting` and
+   `Rekeying`. Feature 3 §2, §4.5 and §5 are updated.
+2. **Rate limit:** a completed responder handshake counts toward the 5 s
+   initiation limit, as in WireGuard. §4.5 gains a "Responded" step that
+   sets `last_init = now`, and P2 now reads against the previous
+   `RequestInitiation` **or** `ResponderComplete`.
+3. **Zeroing:** 540 s counts from the later of the last derivation and the
+   last initiation, and covers pending handshake state.
+   - It is tracked by a `residue` flag (§3.1): set by Init, Retry and
+     every derivation, and cleared by `ZeroKeys`. §4.4's "zeroing due" is
+     now `residue ∧ now ≥ max(last_derived, last_init) + 540 s`, and P6 is
+     reworded to match.
+   - §11.1 gains the test for a peer that never completes: zeroing fires
+     540 s after its last initiation, and never while retries keep
+     `last_init` fresh.
+4. **Startup with a persistent keepalive** (decision 0030, point 1): an
+   on-demand peer with an endpoint and a persistent keepalive starts
+   connecting at startup.
+   - **How it is written** (this goes slightly beyond startup, and is
+     recorded so the owner can object):
+     - §4.4 has one new condition, "keepalive demand": `OnDemand`, an
+       endpoint, K > 0, no usable key, phase `Idle`, and
+       `now ≥ max(tx_data, last_ka_sent, last_init) + K`. In `Idle` it
+       does Init.
+     - The expiry row treats such a peer like one with demand.
+   - **Why a condition rather than a startup special case.** It is
+     WireGuard's own mechanism. Its persistent-keepalive timer, firing
+     with no keypair, stages a keepalive, and staging starts a handshake.
+     So such a peer connects at startup, reconnects after key expiry, and
+     tries again K seconds after a give-up. With one rule the automaton
+     does all three, and §9's "OnDemand: identical" stays true. A
+     startup-only rule would leave the peer idle after its first expiry
+     or give-up.
+5. **Feature 1's rekey test aligned with WireGuard:** done in M1 (commit
+   "Ask for a rekey on WireGuard's terms").
+   - **Send:** `first + n > REKEY_AFTER_MESSAGES || (we_initiated && age > 120 s)`.
+   - **Receive:** `we_initiated && age > 165 s`.
+   - The Feature 1 document's sentence is updated.
+
+### Every boundary moved by finding 5
+
+| Rule | Before | After | Test |
+|---|---|---|---|
+| Send, age | `we_initiated ∧ age ≥ 120 s` | `we_initiated ∧ age > 120 s` | `SessionsTest.RekeyWantedByAgeOnlyForTheInitiatorPastTheLimits` (was `...OnlyForTheInitiatorAfterTheLimits`): its "true at exactly 120 s" became "false at exactly 120 s, true at 120 s + 1 ns". Its 119 s "false" became 120 s "false". |
+| Receive, age | `we_initiated ∧ age ≥ 165 s` | `we_initiated ∧ age > 165 s` | the same test's receive check moved from exactly 165 s to 165 s + 1 ns. New `SessionsTest.RekeyWantedAtExactly165SecondsIsNotYet` pins the old instant as "not yet". |
+| Send, messages | `we_initiated ∧ first + n ≥ 2^60` | `first + n > 2^60`, either side | no test pinned it before. New `SessionsTest.RekeyWantedByMessagesOnEitherSidePastTheLimit`, for both the initiator and the responder: sending counter 2^60 − 1 does not ask, sending 2^60 does. That matches WireGuard's `sending_counter > REKEY_AFTER_MESSAGES` read after the increment. |
+
+- **"The responder never asks on send" still holds for age**, and that
+  assertion is unchanged.
+- **Nothing else moved:**
+  - no golden vector, interop or fuzz test depends on these instants;
+  - the netns test peer (`tests/netns/peer.cpp`) reads `rekey_wanted`
+    from the library and follows it;
+  - all 272 tests pass in the debug build.

@@ -88,3 +88,13 @@ rekey at 120 s, long after the previous handshake.
    as now.
 2. **Zeroing after a give-up (rows 4 and 10).** See decision 0031,
    finding 3.
+
+## Owner decisions (2026-12-06)
+
+- **Point 1 accepted:** an on-demand peer with an endpoint and a
+  persistent keepalive starts connecting at startup. It is written as the
+  "keepalive demand" condition (decision 0031, owner decision 4), which
+  also reconnects such a peer after expiry or a give-up, as WireGuard
+  does.
+- **Point 2 accepted** as decision 0031, owner decision 3.
+- **The inventory stands as the reference for M2's replacement.**
