@@ -94,6 +94,7 @@ target_link_libraries(styx_os_test PRIVATE styx::os)
 # Feature 3: the lifecycle automaton, with no engine (§11.1).
 styx_add_test_executable(styx_lifecycle_test
     lifecycle/conformance_test.cpp
+    lifecycle/explorer_test.cpp
     lifecycle/table_test.cpp
     lifecycle/property_test.cpp)
 target_link_libraries(styx_lifecycle_test PRIVATE styx::lifecycle)
@@ -115,6 +116,12 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
         COMMAND styx_lifecycle_test --gtest_filter=LifecycleProperties.*)
     set_tests_properties(LifecycleProperties.MillionTraces PROPERTIES
         ENVIRONMENT STYX_LIFECYCLE_TRACES=1000000 TIMEOUT 1200 LABELS lifecycle-long)
+    # The spec's explorer depth (§11.1, M1 gate: under 10 minutes here);
+    # every other run explores to depth 12.
+    add_test(NAME LifecycleExplorer.Depth40
+        COMMAND styx_lifecycle_test --gtest_filter=LifecycleExplorer.*)
+    set_tests_properties(LifecycleExplorer.Depth40 PROPERTIES
+        ENVIRONMENT STYX_LIFECYCLE_EXPLORE_DEPTH=40 TIMEOUT 600 LABELS lifecycle-long)
 endif()
 
 styx_add_test_executable(styx_rt_test

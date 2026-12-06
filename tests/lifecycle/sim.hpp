@@ -26,6 +26,7 @@
 #include <array>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace styx::lifecycle::testing {
 
@@ -147,6 +148,16 @@ public:
 
     void set_intent(Intent x) { deliver(Input{.kind = InputKind::set_intent, .intent = x}); }
 
+    // One step's arguments, captured for the step() benchmark.
+    struct StepRecord {
+        State state;
+        Input in;
+        MonoTime now;
+        Observed observed;
+        Entropy entropy;
+    };
+    void capture_to(std::vector<StepRecord>* out) { capture_ = out; }
+
     // Records every step to `out` in the trace format (trace_format.hpp),
     // for the differential test. Call before the first step.
     void record_to(std::string* out)
@@ -253,9 +264,180 @@ public:
 
     void stale_result()
     {
+        if (fixed_entropy_) {
+            deliver(Input{.kind = InputKind::initiator_complete, .epoch = s_.epoch - 1});
+            return;
+        }
         auto const k =
             static_cast<InputKind>(static_cast<u8>(InputKind::initiator_complete) + rng_.below(3));
         deliver(Input{.kind = k, .epoch = s_.epoch - 1 - static_cast<u32>(rng_.below(3))});
+    }
+
+    // --- the bounded explorer (§11.1) ------------------------------------------
+
+    // Every entropy value is `v` from now on, and no choice is random.
+    void make_deterministic(u16 v)
+    {
+        fixed_entropy_ = true;
+        fixed_value_ = v;
+    }
+
+    // Moves 0 to 14 are inputs from the environment, 15 to 19 move time: one
+    // tick before the pending deadline, onto it, one tick after it, then
+    // 1 s and 20 s (the "few arbitrary points"). Returns false if the move
+    // does not apply (no deadline pending).
+    static constexpr u32 explore_moves = 20;
+    bool explore(u32 m)
+    {
+        switch (m) {
+        case 0:
+            app_send();
+            return true;
+        case 1:
+            peer_data(true);
+            return true;
+        case 2:
+            peer_data(false);
+            return true;
+        case 3:
+            peer_initiates();
+            return true;
+        case 4:
+            response_arrives();
+            return true;
+        case 5:
+            promote();
+            return true;
+        case 6:
+            set_intent(Intent::disabled);
+            return true;
+        case 7:
+            set_intent(Intent::on_demand);
+            return true;
+        case 8:
+            set_intent(Intent::always_on);
+            return true;
+        case 9:
+            deliver(Input{.kind = InputKind::time_jump});
+            return true;
+        case 10:
+            deliver(Input{.kind = InputKind::path_changed});
+            return true;
+        case 11:
+            handshake_failed();
+            return true;
+        case 12:
+            stale_result();
+            return true;
+        case 13:
+            early_and_repeated_deadline();
+            return true;
+        case 14:
+            deliver(Input{.kind = InputKind::handshake_seen});
+            return true;
+        case 15:
+            if (!known(deadline_) || deadline_ - now_ <= tick_ns) {
+                return false;
+            }
+            advance(deadline_ - now_ - tick_ns);
+            return true;
+        case 16:
+            if (!known(deadline_)) {
+                return false;
+            }
+            advance(deadline_ - now_);
+            return true;
+        case 17:
+            if (!known(deadline_)) {
+                return false;
+            }
+            advance(deadline_ - now_ + tick_ns);
+            return true;
+        case 18:
+            advance(ns_per_s);
+            return true;
+        default:
+            advance(20 * ns_per_s);
+            return true;
+        }
+    }
+
+    // The explorer's visited-set key: an abstraction of what decides what
+    // happens next. For each §4.4 condition, how long until it is due,
+    // bucketed at the thresholds the rules use (computed on a copy, so the
+    // stale-jitter draw and ka_from update do not touch the real state);
+    // the key's age against the 120, 165 and 180 s rules; the slack left on
+    // the P2, P7 and P9 monitors; flags and counters. Every state reached is
+    // concrete and fully checked; the key only decides which states are
+    // expanded further, so a violation found is always real. Epochs only
+    // matter as "the outstanding request's or not".
+    [[nodiscard]] u64 fingerprint() const noexcept
+    {
+        constexpr i64 S = ns_per_s;
+        constexpr std::array<i64, 15> edges{1,
+                                            tick_ns,
+                                            S,
+                                            5 * S,
+                                            (5 * S) + retry_jitter_max_ns,
+                                            10 * S,
+                                            15 * S,
+                                            (15 * S) + retry_jitter_max_ns,
+                                            25 * S,
+                                            30 * S,
+                                            (75 * S) / 2,
+                                            120 * S,
+                                            165 * S,
+                                            180 * S,
+                                            540 * S};
+        u64 h = 0xcbf2'9ce4'8422'2325ULL;
+        auto mix = [&h](u64 v) {
+            h ^= v + 0x9e37'79b9'7f4a'7c15ULL + (h << 6U) + (h >> 2U);
+        };
+        auto bucket = [&](i64 d) {
+            u64 b = 0;
+            while (b < edges.size() && d >= edges.at(b)) {
+                ++b;
+            }
+            mix(b);
+        };
+        auto since = [&](MonoTime x) {
+            if (known(x)) {
+                bucket(now_ - x);
+            } else {
+                mix(0xffff);
+            }
+        };
+        State copy = s_;
+        Entropy e{};
+        e.values.fill(fixed_value_);
+        Conditions const c = conditions(copy, o_, now_, e);
+        for (MonoTime const at : c.at) {
+            if (known(at)) {
+                bucket(at - now_);
+            } else {
+                mix(0xffff);
+            }
+        }
+        mix(c.wake);
+        mix(static_cast<u64>(s_.intent));
+        mix(static_cast<u64>(s_.phase));
+        MonoTime const heard = later(o_.rx_any, s_.last_hs_seen);
+        mix((s_.unresponsive ? 1U : 0U) | (s_.lastminute_sent ? 2U : 0U) |
+            (s_.slots_residue ? 4U : 0U) | (s_.pending_residue ? 8U : 0U) |
+            (s_.retrying ? 16U : 0U) | (s_.staged_demand ? 32U : 0U) |
+            (request_outstanding_ ? 64U : 0U) | (next_pending_ ? 128U : 0U) |
+            (request_epoch_ == s_.epoch ? 256U : 0U) | (o_.endpoint ? 512U : 0U) |
+            (usable(o_, now_) ? 1024U : 0U) | (o_.key.we_initiated ? 2048U : 0U) |
+            (heard > s_.unresponsive_since ? 4096U : 0U) |
+            (o_.tx_first_since_rx > o_.rx_any ? 8192U : 0U));
+        mix(s_.attempts);
+        mix(s_.backoff_k);
+        mix(s_.wake_wanted);
+        since(o_.key.created);
+        since(last_init_or_response_);
+        since(owed_since_);
+        since(p9_since_);
+        return h;
     }
 
     // P10: a deadline delivered early produces no actions and never pulls
@@ -347,11 +529,15 @@ private:
         last_in_ = in;
         prev_phase_ = prev.phase;
         for (u16& v : entropy_.values) {
-            v = static_cast<u16>(rng_.next());
+            v = fixed_entropy_ ? fixed_value_ : static_cast<u16>(rng_.next());
         }
         entropy_.used = 0;
         Observed const seen = o_;
         Entropy const drawn = entropy_;
+        if (capture_ != nullptr) {
+            capture_->push_back(StepRecord{
+                .state = s_, .in = in, .now = now_, .observed = o_, .entropy = entropy_});
+        }
         last_ = step(s_, in, now_, o_, entropy_);
         deadline_ = last_.deadline;
         if (record_ != nullptr) {
@@ -568,6 +754,7 @@ private:
     MonoTime deadline_ = never;
     Violation bad_{};
     std::string* record_ = nullptr;
+    std::vector<StepRecord>* capture_ = nullptr;
     Input last_in_{};
     Phase prev_phase_ = Phase::disabled;
     u64 steps_ = 0;
@@ -580,6 +767,8 @@ private:
     MonoTime last_init_or_response_ = never; // P2, updated after the check
     MonoTime prev_init_or_response_ = never;
     MonoTime p9_since_ = never;
+    bool fixed_entropy_ = false;
+    u16 fixed_value_ = 0;
 };
 
 } // namespace styx::lifecycle::testing
