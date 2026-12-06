@@ -1,10 +1,8 @@
 # 0034: Feature 3 M1: the automaton, what the traces found, open questions
 
-**Status:** M1 in progress. Part A records how the code reads the parts of
-§4 the document leaves open. Parts B and C need the owner's decision. Until
-then the code follows the proposals marked as built, and the document is
-unchanged. The Python reference model (§11.1) is written from the document
-only, so it waits for these decisions.
+**Status:** M1. Part A records how the code reads the parts of §4 the
+document left open; they are now written into §4.5 and §4.7. Parts B and C
+were accepted by the owner on 2026-12-06 (Part D) and are in the document.
 
 ## Context
 
@@ -115,8 +113,44 @@ up to 2,000 inputs (228 s on mains); every other run does 2,000.
    540 s`. A never-completing peer is still covered (owner decision 3), and
    expired keys no longer outlive 540 s because of retries.
 
+## D. Owner decisions (2026-12-06)
+
+All four of part C accepted as proposed:
+
+1. **P4** reworded: `Down` exactly when a usable key is lost while there is
+   demand for one; `Up` exactly on entering Established from Idle or
+   Connecting.
+2. **P9** counts a sent response.
+3. **P10** as worded in C3.
+4. **Zeroing on two clocks.** Slots at `last_derived + 540 s`, pending
+   initiation state at `last_init + 540 s`, with a table test for an
+   always-on peer that keeps retrying past 540 s
+   (`AnAlwaysOnPeerThatKeepsRetryingHasItsKeysZeroedAt540Seconds`).
+
+How the two clocks are built:
+
+- `residue` splits into `slots_residue` (set by Complete and Responded) and
+  `pending_residue` (set by every initiation sent). `ZeroKeys` carries
+  `slots` or `pending`; the handshake command ring gets `ZeroSlots` and
+  `ZeroPending` (§6.4).
+- **Expiry now comes before zeroing** in the priority order. A deadline
+  delivered late (after a suspend) can find both due; with expiry first
+  the peer has left the keyed phases before any zeroing runs. Slot zeroing
+  is not armed at all in a keyed phase: a usable key was derived less than
+  180 s ago, so it cannot be due there.
+- **Settle.** The randomized traces showed that a peer in Connecting
+  without retries is waiting only for its responder keypair to be
+  confirmed. Once that is zeroed it waited for nothing and had no deadline
+  (P3). After either zeroing, such a peer goes to Idle (purging staged
+  packets), and an always-on peer with an endpoint starts again with Init.
+  A peer that is retrying goes on. Test:
+  `AnUnconfirmedResponseGoesIdleAfter540Seconds`.
+
+The document also gains §4.7, the exact evaluation order (action order,
+the four points where jitter is drawn, the evaluation loop), so that the
+Python reference model can be written from the document alone and match
+the C++ action for action.
+
 ## Not done yet in M1
 
-Python reference model and differential test (waits for B and C),
-WireGuard conformance traces, bounded explorer, `step()` fuzz target, the
-§9 decision table, the `step()` benchmark.
+See the M1 sections below as they are added.

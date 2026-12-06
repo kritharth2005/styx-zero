@@ -101,7 +101,8 @@ struct State {
     Phase phase = Phase::disabled;
     bool unresponsive = false;
     bool lastminute_sent = false; // the 165 s receive-side rekey, once per session
-    bool residue = false;         // slots or pending handshake state may exist
+    bool slots_residue = false;   // a slot may hold a keypair: zeroed at last_derived + 540 s
+    bool pending_residue = false; // pending initiation state may exist: last_init + 540 s
     bool retrying = false;        // next_retry is armed (Connecting, Rekeying)
     bool staged_demand = false;   // staged packets wanted a key since the last session
     u8 attempts = 0;              // retransmissions since the last non-retry initiation
@@ -123,7 +124,7 @@ static_assert(sizeof(State) <= 128, "§3.1: two cache lines");
 enum class ActionKind : u8 {
     request_initiation, // arg: 1 = retry
     send_keepalive,     // arg: 1 = to the source of the result being handled
-    zero_keys,
+    zero_keys,          // arg: zero_arg_slots and/or zero_arg_pending
     disable_peer, // publish disabled; the handshake thread retires everything
     enable_peer,  // publish enabled
     purge_staged,
@@ -133,6 +134,10 @@ enum class ActionKind : u8 {
     emit,     // arg: Event, arg2: Reason
     count,    // arg: CounterId
 };
+
+// ZeroKeys arguments (decision 0034): the two clocks.
+inline constexpr u8 zero_arg_slots = 1;   // retire every keypair slot
+inline constexpr u8 zero_arg_pending = 2; // destroy the pending initiation state
 
 struct Action {
     ActionKind kind = ActionKind::count;

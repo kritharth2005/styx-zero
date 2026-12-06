@@ -301,7 +301,8 @@ private:
     {
         return a.phase == b.phase && a.intent == b.intent && a.epoch == b.epoch &&
                a.attempts == b.attempts && a.backoff_k == b.backoff_k && a.retrying == b.retrying &&
-               a.residue == b.residue && a.unresponsive == b.unresponsive &&
+               a.slots_residue == b.slots_residue &&
+               a.pending_residue == b.pending_residue && a.unresponsive == b.unresponsive &&
                a.last_init == b.last_init && a.next_retry == b.next_retry &&
                a.last_derived == b.last_derived && a.last_ka_sent == b.last_ka_sent &&
                a.wake_wanted == b.wake_wanted && a.ka_from == b.ka_from;
@@ -365,6 +366,14 @@ private:
                 }
                 break;
             case ActionKind::zero_keys:
+                if ((a.arg & zero_arg_slots) != 0) {
+                    o_.key = Keys{};
+                    next_pending_ = false;
+                }
+                if ((a.arg & zero_arg_pending) != 0) {
+                    request_outstanding_ = false;
+                }
+                break;
             case ActionKind::disable_peer:
                 o_.key = Keys{};
                 next_pending_ = false;
@@ -407,11 +416,19 @@ private:
         if (!phase_agrees(s_, o_, now_)) {
             fail("phase disagrees with the slots");
         }
-        // P1: keys are retired only by zeroing (when due) or Disabled.
-        if (count(ActionKind::zero_keys) != 0) {
-            MonoTime const base = later(prev.last_derived, prev.last_init);
-            if (!known(base) || now_ - base < zero_after_ns) {
-                fail("P1: keys zeroed before 540 s");
+        // P1: keys are retired only by zeroing (when due) or Disabled. Each
+        // clock is checked on its own (decision 0034).
+        for (Action const a : last_.actions) {
+            if (a.kind != ActionKind::zero_keys) {
+                continue;
+            }
+            if ((a.arg & zero_arg_slots) != 0 &&
+                (!known(prev.last_derived) || now_ - prev.last_derived < zero_after_ns)) {
+                fail("P1: slots zeroed before 540 s after the last derivation");
+            }
+            if ((a.arg & zero_arg_pending) != 0 &&
+                (!known(prev.last_init) || now_ - prev.last_init < zero_after_ns)) {
+                fail("P1: pending state zeroed before 540 s after the last initiation");
             }
         }
         if (count(ActionKind::disable_peer) != 0 &&
@@ -475,12 +492,16 @@ private:
             return;
         }
         bool const key = usable(o_, now_);
-        // P6: zeroing no later than 540 s plus one tick.
-        if (s_.residue) {
-            MonoTime const base = later(s_.last_derived, s_.last_init);
-            if (known(base) && now_ - base > zero_after_ns + tick_ns) {
-                fail("P6: not zeroed 540 s after the last derivation or initiation");
-            }
+        // P6: slots zeroed no later than 540 s plus one tick after the last
+        // derivation, pending state 540 s plus one tick after the last
+        // initiation.
+        if (s_.slots_residue && known(s_.last_derived) &&
+            now_ - s_.last_derived > zero_after_ns + tick_ns) {
+            fail("P6: slots not zeroed 540 s after the last derivation");
+        }
+        if (s_.pending_residue && known(s_.last_init) &&
+            now_ - s_.last_init > zero_after_ns + tick_ns) {
+            fail("P6: pending state not zeroed 540 s after the last initiation");
         }
         // P7: after a data receive, something authenticated goes out within 10 s.
         if (!key) {

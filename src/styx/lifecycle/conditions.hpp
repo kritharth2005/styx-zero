@@ -11,10 +11,13 @@
 
 namespace styx::lifecycle {
 
-// In the order they are acted on when several are due at once.
+// In the order they are acted on when several are due at once. Expiry
+// comes first so that a late deadline (after a suspend) leaves the keyed
+// phases before any zeroing runs.
 enum class Cond : u8 {
-    zeroing,
     expiry,
+    zero_slots,
+    zero_pending,
     retry,
     stale,
     probe,
@@ -22,7 +25,7 @@ enum class Cond : u8 {
     persistent_keepalive,
     keepalive_demand,
 };
-inline constexpr usize cond_count = 8;
+inline constexpr usize cond_count = 9;
 
 struct Conditions {
     // When each condition is due; never: not armed now.

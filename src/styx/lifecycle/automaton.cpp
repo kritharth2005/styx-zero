@@ -194,7 +194,7 @@ private:
     {
         push(ActionKind::request_initiation, retry ? 1 : 0);
         s_->last_init = now_;
-        s_->residue = true;
+        s_->pending_residue = true;
         s_->next_retry = now_ + rekey_timeout_ns + retry_jitter_ns(e_->take());
         s_->retrying = true;
     }
@@ -241,7 +241,7 @@ private:
         s_->backoff_k = 0;
         s_->lastminute_sent = false;
         s_->last_derived = now_;
-        s_->residue = true;
+        s_->slots_residue = true;
         s_->retrying = false;
         s_->staged_demand = false;
         push(ActionKind::ring_doorbells);
@@ -261,7 +261,7 @@ private:
     {
         s_->last_derived = now_;
         s_->last_init = now_;
-        s_->residue = true;
+        s_->slots_residue = true;
         if ((s_->wake_wanted & wake_rx) == 0) {
             want_wake(wake_rx);
         }
@@ -283,7 +283,9 @@ private:
             emit(Event::disabled);
             s_->phase = Phase::disabled;
             s_->retrying = false;
-            s_->residue = false; // the handshake thread retires every slot and pending state
+            // The handshake thread retires every slot and the pending state.
+            s_->slots_residue = false;
+            s_->pending_residue = false;
             s_->unresponsive = false;
             s_->wake_wanted = 0;
             s_->attempts = 0;
@@ -427,21 +429,16 @@ private:
     void fire(Cond c) noexcept
     {
         switch (c) {
-        case Cond::zeroing:
-            push(ActionKind::zero_keys);
-            purge();
-            s_->residue = false;
-            s_->retrying = false;
-            s_->attempts = 0;
-            s_->backoff_k = 0;
-            s_->unresponsive = false;
-            if (keyed(s_->phase)) {
-                emit(Event::down, Reason::key_expired);
-            }
-            s_->phase = Phase::idle;
-            if (s_->intent == Intent::always_on && o_->endpoint && init()) {
-                s_->phase = Phase::connecting;
-            }
+        case Cond::zero_slots:
+            // Never armed in a keyed phase (see conditions()).
+            push(ActionKind::zero_keys, zero_arg_slots);
+            s_->slots_residue = false;
+            settle_after_zeroing();
+            return;
+        case Cond::zero_pending:
+            push(ActionKind::zero_keys, zero_arg_pending);
+            s_->pending_residue = false;
+            settle_after_zeroing();
             return;
         case Cond::expiry: {
             s_->unresponsive = false;
@@ -484,6 +481,23 @@ private:
                 s_->phase = Phase::connecting;
             }
             return;
+        }
+    }
+
+    // Connecting without retries waits only for a keypair it derived as
+    // responder to be confirmed; once zeroed there is nothing left to wait
+    // for (P3). A peer that is retrying goes on.
+    void settle_after_zeroing() noexcept
+    {
+        if (s_->phase != Phase::connecting || s_->retrying) {
+            return;
+        }
+        purge();
+        s_->attempts = 0;
+        s_->backoff_k = 0;
+        s_->phase = Phase::idle;
+        if (s_->intent == Intent::always_on && o_->endpoint && init()) {
+            s_->phase = Phase::connecting;
         }
     }
 
@@ -603,13 +617,18 @@ Conditions conditions(State& s, Observed const& o, MonoTime now, Entropy& entrop
         return c;
     }
     bool const key = usable(o, now);
-    // Zeroing: 540 s after the later of the last derivation and the last
-    // initiation, while anything may be left (decision 0031).
-    if (s.residue) {
-        set(c, Cond::zeroing, plus(later(s.last_derived, s.last_init), zero_after_ns));
-    }
     if (keyed(s.phase)) {
         set(c, Cond::expiry, key ? o.key.created + reject_after_time_ns : now);
+    }
+    // Zeroing on two clocks (decision 0034). Slots: 540 s after the last
+    // derivation. Not armed in a keyed phase: a usable key was derived less
+    // than 180 s ago, so it cannot be due. Pending initiation state: 540 s
+    // after the last initiation.
+    if (s.slots_residue && !keyed(s.phase)) {
+        set(c, Cond::zero_slots, plus(s.last_derived, zero_after_ns));
+    }
+    if (s.pending_residue) {
+        set(c, Cond::zero_pending, plus(s.last_init, zero_after_ns));
     }
     if (s.retrying && (s.phase == Phase::connecting || s.phase == Phase::rekeying)) {
         set(c, Cond::retry, s.next_retry);

@@ -89,6 +89,13 @@ struct Peer {
             return a.kind == ActionKind::count && a.arg == static_cast<u8>(c);
         });
     }
+    // Whether a ZeroKeys with exactly `what` was emitted.
+    [[nodiscard]] bool zeroed(u8 what) const
+    {
+        return std::ranges::any_of(last.actions, [&](Action a) {
+            return a.kind == ActionKind::zero_keys && a.arg == what;
+        });
+    }
     [[nodiscard]] bool initiated(bool retry) const
     {
         return has(ActionKind::request_initiation) &&

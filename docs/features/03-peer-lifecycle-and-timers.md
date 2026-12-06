@@ -66,7 +66,7 @@ From `styx/proto/constants.hpp` (Feature 1), plus new ones in `styx/lifecycle/co
 | KEEPALIVE_TIMEOUT | 10 s | Feature 1 |
 | Stale rule | KEEPALIVE_TIMEOUT + REKEY_TIMEOUT = 15 s, plus jitter | new |
 | MAX_RETRIES | 18 (= REKEY_ATTEMPT_TIME / REKEY_TIMEOUT); give up when `attempts > MAX_RETRIES`, after 19 retransmissions, as WireGuard (decision 0031) | new |
-| Key zeroing | 3 × REJECT_AFTER_TIME = 540 s after the last session derivation | Feature 1 |
+| Key zeroing | 3 × REJECT_AFTER_TIME = 540 s: keypair slots after the last session derivation, pending initiation state after the last initiation (decision 0034) | Feature 1 |
 | UNRESPONSIVE_AFTER | 2 unanswered attempts | new (A7) |
 | BACKOFF | 10 s, 20 s, cap 30 s; + U(0, 25 %) | new (A2) |
 | PROBE_AFTER | 30 s, per-peer configurable | new (A5) |
@@ -79,24 +79,31 @@ From `styx/proto/constants.hpp` (Feature 1), plus new ones in `styx/lifecycle/co
 
 ### 3.1 Lifecycle state (control thread only)
 
-In the peer's lifecycle group (Feature 2 §7). Fit it in two cache lines.
+In the peer's lifecycle group (Feature 2 §7). Fit it in two cache lines. `MonoTime` values are nanoseconds; "never" is a value below every real time (§4.7).
 
 | Field | Type | Meaning |
 |---|---|---|
+| `config` | `persistent_keepalive_s` (u16, K; 0 = off), `probe_after_s` (u16, default 30; 0 = off) | per-peer settings that are not intent |
 | `intent` | enum `Disabled`, `OnDemand`, `AlwaysOn` | |
 | `phase` | enum, §4.1 | |
 | `unresponsive` | bool | only in `Established` and `Rekeying` |
+| `unresponsive_since` | `MonoTime` | when `unresponsive` was last set |
 | `epoch` | u32 | bumped by every intent change; also published as `std::atomic<u32>` for the handshake thread |
 | `attempts` | u8 | retransmissions since the last non-retry initiation |
-| `backoff_k` | u8 | always-on backoff step past the budget |
-| `last_init` | `MonoTime` | last initiation requested, or last response sent (Responded) |
+| `backoff_k` | u8 | always-on backoff step past the budget; 0 = not backing off |
+| `retrying` | bool | `next_retry` is armed |
+| `last_init` | `MonoTime` | last initiation sent, or last response sent (Responded) |
 | `next_retry` | `MonoTime` | next retransmission, jitter included |
 | `last_derived` | `MonoTime` | last session derived (either role) |
 | `last_ka_sent` | `MonoTime` | last keepalive sent by control |
 | `last_hs_seen` | `MonoTime` | last authenticated handshake message from the peer |
-| `stale_jitter` | u16 (ms) | drawn once each time the stale rule is armed |
+| `stale_for`, `stale_jitter` | `MonoTime`, u16 (ms) | the `tx_first_since_rx` the stale jitter was drawn for, and the jitter |
+| `ka_from` | `MonoTime` | the first `rx_data` seen after the last send (passive keepalive, decision 0034) |
 | `lastminute_sent` | bool | the 165 s receive-side rekey fires once per session |
-| `residue` | bool | slots or pending handshake state may exist: set by Init, Retry and every derivation, cleared by `ZeroKeys` (decision 0031) |
+| `staged_demand` | bool | a staged packet wanted a key since the last session or purge |
+| `slots_residue` | bool | a slot may hold a keypair: set by every derivation, cleared by `ZeroKeys{slots}` and `Disabled` |
+| `pending_residue` | bool | pending initiation state may exist: set by every initiation sent, cleared by `ZeroKeys{pending}` and `Disabled` |
+| `wake_wanted` | u8 | wake bits asked for and not yet reported |
 | `timer` | wheel node | the peer's only timer |
 
 ### 3.2 Activity fields (written by workers)
@@ -153,70 +160,81 @@ A responder whose new keypair is still in `next` stays in `Connecting` (or `Reke
 
 ### 4.3 Actions
 
-`RequestInitiation{retry}`, `SendKeepalive{to}` (to the stored endpoint, or to an explicit address), `ZeroKeys`, `DisablePeer`, `PurgeStaged`, `RingDoorbells`, `ClearSourceAddress`, `SetWake{bits}`, `Emit{event, reason}`, `Count{counter}`. The step returns them in a fixed-capacity array (no allocation). The driver executes them in order.
+`RequestInitiation{retry}`, `SendKeepalive{to}` (to the stored endpoint, or to the source address of the result being handled), `ZeroKeys{what}` (`slots`, `pending`), `DisablePeer`, `EnablePeer`, `PurgeStaged`, `RingDoorbells`, `ClearSourceAddress`, `SetWake{bits}`, `Emit{event, reason}`, `Count{counter}`. The step returns them in a fixed-capacity array (no allocation). The driver executes them in order. `ZeroKeys{slots}` retires every keypair slot; `ZeroKeys{pending}` destroys the pending initiation state (both on the handshake thread, §6.4).
 
 ### 4.4 Conditions evaluated after every input
 
-Each input is handled, then all conditions below are evaluated and `next_deadline` is the earliest armed one. This is what makes a forgotten timer impossible: no handler arms timers itself.
+Each input is handled, then all conditions below are evaluated and `next_deadline` is the earliest armed one. This is what makes a forgotten timer impossible: no handler arms timers itself. "Sent" is `max(tx_data, last_ka_sent, last_init)`; "heard" is `max(rx_any, last_hs_seen)`. Rows are in priority order (§4.7).
 
 | Condition | True when | Armed as |
 |---|---|---|
-| retry due | phase is `Connecting` or `Rekeying` and `now ≥ next_retry` | deadline `next_retry` |
-| passive keepalive due | key usable, `rx_data` later than both `tx_data` and `last_ka_sent`, and `now ≥ rx_data + 10 s` | deadline; if no data received since the last send, `WAKE_RX` instead |
-| stale | `tx_first_since_rx` later than `max(rx_any, last_hs_seen)` and `now ≥ tx_first_since_rx + 15 s + stale_jitter` | deadline; if no such send yet, `WAKE_TX` instead |
-| persistent keepalive due | key usable, interval K > 0, `now ≥ max(tx_data, last_ka_sent, last_init) + K` | deadline |
-| keepalive demand | `OnDemand`, endpoint known, K > 0, no usable key, phase `Idle`, `now ≥ max(tx_data, last_ka_sent, last_init) + K` (all "never" at startup, so due at once) | deadline |
-| expiry | key usable and `now ≥ current.created + 180 s` | deadline |
-| zeroing due | `residue` and `now ≥ max(last_derived, last_init) + 540 s` | deadline |
-| probe due | `AlwaysOn`, phase `Established`, `now ≥ max(rx_any, last_hs_seen) + PROBE_AFTER` | deadline |
+| expiry | phase `Established` or `Rekeying` and `now ≥ current.created + 180 s` (at once if the key is no longer usable) | deadline |
+| zero slots | `slots_residue`, phase neither `Established` nor `Rekeying`, `now ≥ last_derived + 540 s` | deadline |
+| zero pending | `pending_residue` and `now ≥ last_init + 540 s` | deadline |
+| retry due | `retrying`, phase `Connecting` or `Rekeying`, `now ≥ next_retry` | deadline `next_retry` |
+| stale | phase `Established`, key usable, `tx_first_since_rx` later than heard, endpoint known, `now ≥ tx_first_since_rx + 15 s + stale_jitter` | deadline; if no data sent since heard, `WAKE_TX` instead |
+| probe due | `AlwaysOn`, phase `Established`, key usable, `probe_after_s` > 0, endpoint known, `now ≥ max(heard, last_derived) + PROBE_AFTER` | deadline |
+| passive keepalive due | phase `Established` or `Rekeying`, key usable, `rx_data ≥ sent` (a receive in the same tick as a send counts as unanswered), `now ≥ ka_from + 10 s` | deadline, and `WAKE_TX` so that a send disarms it; if `rx_data < sent`, `WAKE_RX` instead |
+| persistent keepalive due | phase `Established` or `Rekeying`, key usable, K > 0, `now ≥ sent + K` (at once if sent is never) | deadline |
+| keepalive demand | `OnDemand`, endpoint known, K > 0, no usable key, phase `Idle`, `now ≥ sent + K` (at once if sent is never, as at startup) | deadline |
+
+While `unresponsive`, `WAKE_RX` is also asked for.
+
+The passive keepalive counts from `ka_from`, the first `rx_data` observed after the last send, not from the latest `rx_data`: counted from the latest, steady inbound data would keep moving it and it would never fire (decision 0034).
 
 ### 4.5 Transitions
 
-Rows are matched top to bottom. Definitions:
+Rows are matched top to bottom. §4.7 gives the exact order of actions and jitter draws. Definitions:
 
-- **Init**: if `now ≥ last_init + REKEY_TIMEOUT`, emit `RequestInitiation{retry = false}`, set `last_init = now`, `attempts = 0`, `backoff_k = 0`, `residue = true`, `next_retry = now + 5 s + jitter`. Otherwise only make sure `next_retry` is armed. If the peer has no endpoint, emit `Count{no_endpoint}` and `PurgeStaged` instead and stay where the row says.
-- **Responded** (`ResponderComplete`): `last_derived = now`, `last_init = now` (a response we sent counts toward the 5 s initiation limit, as in WireGuard; decision 0031), `residue = true`, `SetWake(RX)`.
-- **Retry**: like Init but with `retry = true`, `attempts++`, and `ClearSourceAddress`; does not reset `attempts` or `backoff_k`. Still rate-limited.
-- **Complete**: `attempts = 0`, `backoff_k = 0`, `lastminute_sent = false`, `last_derived = now`, `residue = true`, `RingDoorbells` (workers flush staged packets), clear `unresponsive` (emit `Recovered` if it was set), and emit `Up` if coming from `Connecting`.
+- **Init**: if the peer has no endpoint, emit `Count{no_endpoint}` and `PurgeStaged`, and the phase does not change, except that the `Established` expiry row goes to `Idle` (P3: nothing is in flight). Otherwise set `attempts = 0`, `backoff_k = 0`, and: if `now ≥ last_init + REKEY_TIMEOUT`, Send{retry = false}; else hold back: arm the retry at `last_init + 5 s + jitter`.
+- **Send{retry}**: emit `RequestInitiation{retry}`, set `last_init = now`, `pending_residue = true`, `next_retry = now + 5 s + jitter`, `retrying = true`.
+- **Retry**: if `now < last_init + REKEY_TIMEOUT`, hold back as in Init, without counting an attempt. Otherwise `attempts++`, `ClearSourceAddress`, Send{retry = true}. Does not reset `attempts` or `backoff_k`.
+- **Responded** (`ResponderComplete`): `last_hs_seen = now`, `last_derived = now`, `last_init = now` (a response we sent counts toward the 5 s initiation limit, as in WireGuard; decision 0031), `slots_residue = true`, `SetWake(RX)` if not already wanted.
+- **Complete**: `attempts = 0`, `backoff_k = 0`, `lastminute_sent = false`, `last_derived = now`, `slots_residue = true`, `retrying = false`, `staged_demand = false`, `RingDoorbells` (workers flush staged packets), clear `unresponsive` (emit `Recovered` if it was set), and emit `Up` if coming from `Idle` or `Connecting`.
+- **Settle** (after either zeroing): in `Connecting` without `retrying`, the only thing waited for was a responder keypair, now gone: `PurgeStaged`, `attempts = backoff_k = 0`, go to `Idle`; then if `AlwaysOn` with an endpoint, Init and go to `Connecting`.
 
 | Phase | Input or condition | Guard | Actions | Next phase |
 |---|---|---|---|---|
 | any | `SetIntent(x)`, x equal to the current intent | — | none | same |
-| any | `SetIntent(Disabled)` | — | `epoch++`, publish disabled; `DisablePeer`; `PurgeStaged`; cancel timer; `Emit(Disabled)` | `Disabled` |
-| `Disabled` | `SetIntent(OnDemand)` | — | `epoch++`, publish enabled; `SetWake(RX|TX)` | `Idle` |
-| `Disabled` | `SetIntent(AlwaysOn)` | endpoint known | `epoch++`, publish enabled; Init | `Connecting` |
-| `Disabled` | `SetIntent(AlwaysOn)` | no endpoint | `epoch++`, publish enabled; `SetWake(RX|TX)` | `Idle` |
-| enabled | `SetIntent(OnDemand ↔ AlwaysOn)` | — | `epoch++`; change mode; re-evaluate (AlwaysOn with no usable key and an endpoint: Init) | per evaluation |
-| any | any result whose epoch ≠ current epoch | — | discard; `Count(stale_result)` | same |
-| `Idle` | `HandshakeWanted(staged)` | endpoint known | Init | `Connecting` |
-| `Idle` | `HandshakeWanted(staged)` | no endpoint | `PurgeStaged`; `Count(no_endpoint)` | `Idle` |
+| any | `SetIntent(Disabled)` | — | `epoch++`, publish disabled; `DisablePeer`; `PurgeStaged`; cancel timer; `Emit(Disabled)`; clear `retrying`, both residues, `unresponsive`, `wake_wanted`, `attempts`, `backoff_k` | `Disabled` |
+| `Disabled` | `SetIntent(OnDemand)` | — | `epoch++`; `EnablePeer`; `SetWake(RX|TX)` | `Idle` |
+| `Disabled` | `SetIntent(AlwaysOn)` | endpoint known | `epoch++`; `EnablePeer`; Init | `Connecting` |
+| `Disabled` | `SetIntent(AlwaysOn)` | no endpoint | `epoch++`; `EnablePeer`; `SetWake(RX|TX)` | `Idle` |
+| enabled | `SetIntent(OnDemand ↔ AlwaysOn)` | — | `epoch++`; change mode; if now `AlwaysOn`, no usable key, an endpoint and phase `Idle` or `Connecting`: Init | `Connecting` after Init, else same |
+| any | `InitiatorComplete`, `ResponderComplete` or `HandshakeFailed` whose epoch ≠ current epoch, or while `Disabled` | — | discard; `Count(stale_result)` | same |
+| enabled | `HandshakeWanted(staged)` | — | `staged_demand = true`, then the rows below | |
+| `Idle` | `HandshakeWanted(staged)` | — | Init | `Connecting` |
 | `Idle` | keepalive demand | — | Init | `Connecting` |
 | `Idle`, `Connecting` | `ResponderComplete` | — | Responded | `Connecting` |
 | `Connecting` | `HandshakeWanted(staged)` | — | Init | `Connecting` |
-| `Connecting` | retry due | `attempts ≤ 18` | Retry | `Connecting` |
-| `Connecting` | retry due | `attempts > 18`, `OnDemand` | `PurgeStaged`; `Count(attempts_exhausted)` | `Idle` |
-| `Connecting` | retry due | `attempts > 18`, `AlwaysOn` | `backoff_k++`; `next_retry = now + backoff(backoff_k)`; Retry when due | `Connecting` |
-| `Connecting` | `InitiatorComplete(src)` | — | Complete; `SendKeepalive{to = src}` | `Established` |
-| `Connecting` | `NextPromoted` | — | Complete | `Established` |
+| `Connecting` | retry due | `backoff_k = 0`, `attempts ≤ 18` | Retry | `Connecting` |
+| `Connecting` | retry due | `backoff_k = 0`, `attempts > 18`, `OnDemand` | `retrying = false`; `PurgeStaged`; `Count(attempts_exhausted)` | `Idle` |
+| `Connecting`, `Rekeying` | retry due | `backoff_k = 0`, `attempts > 18`, `AlwaysOn` | `backoff_k = 1`; `next_retry = now + backoff(1)`; nothing sent | same |
+| `Connecting`, `Rekeying` | retry due | `backoff_k > 0` | Retry; if it was sent: `backoff_k = min(backoff_k + 1, 3)`, `next_retry = now + backoff(backoff_k)` | same |
+| `Idle`, `Connecting`, `Rekeying` | `InitiatorComplete(src)` | — | `last_hs_seen = now`; Complete; `SendKeepalive{to = src}` | `Established` |
+| `Idle`, `Connecting`, `Rekeying` | `NextPromoted` | — | Complete | `Established` |
+| `Established` | `InitiatorComplete(src)` | — | as above | `Established` |
+| `Established` | `ResponderComplete` | — | Responded (the peer rekeyed) | `Established` |
 | `Established` | `HandshakeWanted(rekey_send)` | — | Init | `Rekeying` |
 | `Established` | `HandshakeWanted(rekey_recv)` | `!lastminute_sent` | `lastminute_sent = true`; Init | `Rekeying` |
 | `Established` | stale | endpoint known | `ClearSourceAddress`; Init | `Rekeying` |
-| `Established` | passive or persistent keepalive due | — | `SendKeepalive`; then, if `current.we_initiated` and its age ≥ 120 s, Init | `Established`, or `Rekeying` after Init |
+| `Established`, `Rekeying` | passive or persistent keepalive due | — | `SendKeepalive`; `last_ka_sent = now`; then, in `Established`, if `current.we_initiated` and its age > 120 s, Init | same, or `Rekeying` after Init |
 | `Established` | probe due | — | Init | `Rekeying` |
-| `Established` | expiry | `AlwaysOn`, or staged packets wanted a key, or `OnDemand` with an endpoint and K > 0 | `Emit(Down, key_expired)`; Init | `Connecting` |
-| `Established` | expiry | `OnDemand` and no demand | none | `Idle` |
-| `Rekeying` | retry due | `attempts ≤ 18` | Retry; when `attempts` reaches 2: `unresponsive = true`, `Emit(Unresponsive)` | `Rekeying` |
-| `Rekeying` | retry due | `attempts > 18`, `OnDemand` | stop retrying (keys stay usable) | `Established` (still unresponsive) |
-| `Rekeying` | retry due | `attempts > 18`, `AlwaysOn` | backoff as in `Connecting` | `Rekeying` |
-| `Rekeying` | `InitiatorComplete(src)` | — | Complete; `SendKeepalive{to = src}` | `Established` |
+| `Established` | expiry | `AlwaysOn`, or `staged_demand`, or `OnDemand` with an endpoint and K > 0 | clear `unresponsive`; `Emit(Down, key_expired)`; Init | `Connecting` (`Idle` without an endpoint) |
+| `Established` | expiry | `OnDemand` and no demand | clear `unresponsive` | `Idle` |
+| `Rekeying` | retry due | `backoff_k = 0`, `attempts ≤ 18` | Retry; if it was sent and `attempts` is now 2 and `unresponsive` is clear: `unresponsive = true`, `unresponsive_since = now`, `Emit(Unresponsive)` | `Rekeying` |
+| `Rekeying` | retry due | `backoff_k = 0`, `attempts > 18`, `OnDemand` | `retrying = false` (keys stay usable) | `Established` (still unresponsive) |
 | `Rekeying` | `ResponderComplete` | — | Responded | `Rekeying` |
-| `Rekeying` | `NextPromoted` | — | Complete | `Established` |
-| `Rekeying` | expiry | — | `Emit(Down, key_expired)` | `Connecting` |
-| `Established`, `Rekeying` | `Activity(RX)` or `HandshakeSeen` | `unresponsive` | clear it; `Emit(Recovered)` | same |
-| any enabled | zeroing due | — | `ZeroKeys`; `PurgeStaged`; `residue = false` | `Idle`, or `Connecting` with Init if `AlwaysOn` |
-| any enabled | `TimeJump`, `PathChanged` | — | §8 | — |
-| any enabled | `HandshakeFailed(no_endpoint)` | — | `PurgeStaged`; `Count(no_endpoint)` | `Idle` |
+| `Rekeying` | expiry | — | clear `unresponsive`; `Emit(Down, key_expired)`; the retry schedule continues | `Connecting` |
+| `Established`, `Rekeying` | anything, after which heard > `unresponsive_since` | `unresponsive` | clear it; `Emit(Recovered)` | same |
+| any enabled | zero slots | — | `ZeroKeys{slots}`; `slots_residue = false`; Settle | same, or per Settle |
+| any enabled | zero pending | — | `ZeroKeys{pending}`; `pending_residue = false`; Settle | same, or per Settle |
+| any enabled | `HandshakeSeen` | — | `last_hs_seen = now` | same |
+| any enabled | `TimeJump`, `PathChanged` | — | §8.1 | — |
+| any enabled | `HandshakeFailed(no_endpoint)` | — | `PurgeStaged`; `Count(no_endpoint)`; `retrying = false` | `Established` if a key is usable, else `Idle` |
 | any enabled | `HandshakeFailed(slab_full)` | — | `Count(slab_full)`; the retry schedule continues | same |
+| any enabled | `HandshakeFailed(disabled)` | — | `Count(stale_result)` | same |
+| any | `Activity(bit)` | — | clear `bit` in `wake_wanted` | same |
 
 Simultaneous initiation needs no special case: each side completes one handshake as initiator and one as responder, and Feature 1's slots hold both keypairs. Only the side that initiated `current` rekeys on age, so time-based rekeys do not cross in the steady state, and the 5 s rate limit stops repeated crossing.
 
@@ -229,13 +247,44 @@ Checked after every step of every trace in §11.
 | P1 | A usable keypair is never retired because a handshake failed or timed out. Only age, message limit, 540 s zeroing or `Disabled` retire keys |
 | P2 | A `RequestInitiation` for a peer is never closer than 5 s to its previous `RequestInitiation` or `ResponderComplete`, retries included |
 | P3 | In `Connecting` and `Rekeying` a deadline is always armed. In every enabled phase, each condition of §4.4 that can become true is armed as a deadline or covered by a wake bit |
-| P4 | `Down` is emitted exactly on a transition from `Established` or `Rekeying` to `Connecting`; `Up` exactly on entering `Established` from `Connecting`. No event on a failed attempt while a key is usable |
+| P4 | `Down` is emitted exactly when a usable key is lost while there is demand for one; `Up` exactly on entering `Established` from `Idle` or `Connecting`. No event on a failed attempt while a key is usable |
 | P5 | After `SetIntent(Disabled)` returns, no action for the peer refers to an earlier epoch, and no `RequestInitiation` or `SendKeepalive` is emitted until intent changes |
-| P6 | Keys and pending handshake state are zeroed no later than 540 s plus one tick after the later of the last session derivation and the last initiation, in every phase, including for a peer that never completes a handshake |
+| P6 | Keypair slots are zeroed no later than 540 s plus one tick after the last session derivation, and pending initiation state no later than 540 s plus one tick after the last initiation, in every phase, including for a peer that never completes a handshake |
 | P7 | After a data receive, an authenticated packet is sent within 10 s plus one tick, if a key is usable |
 | P8 | With persistent keepalive K and a usable key, no outbound gap exceeds K plus one tick |
-| P9 | `AlwaysOn` with an endpoint: an initiation is requested within max(5 s, 30 s) plus jitter from any state |
-| P10 | No deadline is armed in the past. Delivering a `Deadline` early, or twice, changes nothing (evaluation is idempotent) |
+| P9 | `AlwaysOn` with an endpoint: an initiation is requested, or a response sent, within max(5 s, 30 s) plus jitter from any state |
+| P10 | No deadline is armed in the past. A `Deadline` delivered early produces no actions and never moves the deadline earlier (that would be a missed wake); it may move it later, because control reads the workers' activity only when it evaluates. Delivered again at the same instant, it changes nothing |
+
+### 4.7 Exact evaluation (normative for the reference model)
+
+The tables above say what happens; this section fixes the order, so that the reference model and the C++ produce identical actions and deadlines from identical inputs.
+
+**Arguments.** `step(state, input, now, observed, entropy)`. `observed` is the driver's snapshot: `endpoint` (bool), the current keypair (`usable` as the slots report it, `created`, `we_initiated`), and `rx_any`, `rx_data`, `tx_data`, `tx_first_since_rx` as times. `entropy` is a sequence of 16-bit values, taken in order, one per draw, at most 16 per step.
+
+**Time.** Integers in nanoseconds. "Never" is below every time; `max` with never returns the other; never plus a duration is never. The key is *usable* when the snapshot says so, `created` is known and `now − created < 180 s`.
+
+**Jitter.** `jitter(r) = ⌊r × 333,000,000 / 65,536⌋` ns. `backoff(k, r) = B + ⌊(B / 4) × r / 65,536⌋` with `B` = 10 s, 20 s, 30 s for `k` = 1, 2, ≥ 3. Draws happen exactly at:
+1. Send: `next_retry = now + 5 s + jitter(draw)`.
+2. Hold back (Init or Retry before `last_init + 5 s`): draw `r`; if not `retrying`, or `next_retry < last_init + 5 s`, set `next_retry = last_init + 5 s + jitter(r)`; set `retrying = true`. The value is drawn even when it is not used.
+3. Backoff: `next_retry = now + backoff(k, draw)`, after the draw of the Send it follows, if any.
+4. Stale rule: when conditions are evaluated in `Established` with a usable key, and `tx_first_since_rx` is later than heard and different from `stale_for`: `stale_for = tx_first_since_rx`, `stale_jitter = ⌊jitter(draw) / 1 ms⌋`. This happens whether or not the endpoint is known.
+
+**Order inside handlers.** Actions are emitted in the order the §4.5 rows and definitions list them, with these specifics:
+- `SetIntent(Disabled)`: `epoch++`, `DisablePeer`, `PurgeStaged`, `Emit(Disabled)`.
+- Enabling: `epoch++`, `EnablePeer`, then Init or `SetWake(RX|TX)`.
+- Init with no endpoint: `Count(no_endpoint)`, then `PurgeStaged`. `HandshakeFailed(no_endpoint)`: `PurgeStaged`, then `Count(no_endpoint)`.
+- Retry: `ClearSourceAddress`, then `RequestInitiation{retry = true}`.
+- Complete: `RingDoorbells`, then `Emit(Recovered)` if it applies, then `Emit(Up)` if it applies. `InitiatorComplete` then emits `SendKeepalive{to = src}` and sets `last_ka_sent = now`.
+- Every `PurgeStaged` also clears `staged_demand`.
+
+**`TimeJump` and `PathChanged`** (§8.1, for one peer): for `PathChanged`, first `ClearSourceAddress`. Then, with no usable key: if `AlwaysOn` with an endpoint, Init, and `Idle` goes to `Connecting`. With a usable key: `SendKeepalive` (`last_ka_sent = now`); then if `AlwaysOn` and heard is never or at least 15 s ago, Init, and `Established` goes to `Rekeying`.
+
+**Evaluation**, after the input is handled, unless the phase is `Disabled` (then no deadline):
+1. If `unresponsive` and heard > `unresponsive_since`: clear it and `Emit(Recovered)`.
+2. Compute every condition of §4.4, in the table's order (this may draw the stale jitter and update `ka_from`). If any is due (`now ≥` its time), act on the first due one, and go back to 1. A correct step needs at most 8 rounds; more is an internal invariant failure.
+3. Otherwise `next_deadline` is the earliest armed time (none if nothing is armed). Collect the wake bits the conditions ask for; emit one `SetWake` with the bits not already in `wake_wanted`, and add them to it.
+
+`ka_from` is updated during the passive-keepalive computation: when `rx_data ≥ sent` and `ka_from` is never, earlier than sent, or later than `rx_data`, set `ka_from = rx_data`.
 
 ---
 
@@ -246,11 +295,12 @@ Checked after every step of every trace in §11.
 - **Give up (on-demand).** In `Connecting`: drop staged packets, go to `Idle`; the next packet starts over. In `Rekeying`: stop retrying, keep using the key until it expires.
 - **Backoff (always-on).** Past the budget: 10 s, 20 s, then every 30 s, each plus 0 to 25 % jitter.
 - **Unresponsive.** Two unanswered attempts during a rekey set the flag and emit `Unresponsive`. Any authenticated receive clears it and emits `Recovered`. It never stops traffic.
-- **Probe (always-on).** After `PROBE_AFTER` (30 s) with nothing authenticated received, send a handshake initiation: it is the only message a stock WireGuard peer is guaranteed to answer. A peer that sends its own keepalives or data is never probed. Bound for a silent dead peer: about 41 s to `Unresponsive`.
-- **Passive keepalive.** After receiving data, if nothing is sent within 10 s, send a keepalive. Received keepalives never trigger one.
+- **Probe (always-on).** After `PROBE_AFTER` (30 s) with nothing authenticated received, send a handshake initiation (only with an endpoint to send it to): it is the only message a stock WireGuard peer is guaranteed to answer. A peer that sends its own keepalives or data is never probed. Bound for a silent dead peer: about 41 s to `Unresponsive`.
+- **Passive keepalive.** After receiving data, if nothing is sent within 10 s of the first unanswered receive, send a keepalive. Received keepalives never trigger one.
 - **Persistent keepalive.** Send a keepalive when nothing has been sent to the peer for K seconds (outbound only, A4).
 - **Confirmation keepalive.** Right after `InitiatorComplete`, always, addressed to the source of the response.
-- Every keepalive control sends also runs the send-side rekey check: if this side initiated `current` and it is at least 120 s old, Init.
+- Every keepalive control sends in `Established` also runs the send-side rekey check: if this side initiated `current` and it is more than 120 s old, Init.
+- **Zeroing.** Keypair slots 540 s after the last derivation, pending initiation state 540 s after the last initiation. An always-on peer that keeps retrying therefore loses its expired keys at 540 s; each retry replaces its pending state.
 
 Jitter comes from `SystemRandom` only (invariant 11). Draw 256 bytes at a time into a control-thread buffer and take 16 bits per jitter value; refill with `getrandom` when empty.
 
@@ -292,14 +342,14 @@ On the existing once-per-second liveness check, re-evaluate up to 256 peers roun
 
 ### 6.4 Commands to the handshake thread
 
-Widen the control → handshake ring element to `{PeerId, u32 epoch, kind}` with kinds `Initiate`, `ZeroKeys`, `Disable`. Deduplicate with a per-(peer, kind) flag; capacity ≥ 3 × `MaxPeers`; `STYX_ASSERT` on overflow.
+Widen the control → handshake ring element to `{PeerId, u32 epoch, kind}` with kinds `Initiate`, `ZeroSlots`, `ZeroPending`, `Disable` (`ZeroKeys{slots}` and `ZeroKeys{pending}`, decision 0034). Deduplicate with a per-(peer, kind) flag; capacity ≥ 3 × `MaxPeers`; `STYX_ASSERT` on overflow.
 
 Handshake thread rules:
 
 - Drain the command ring **before** each batch of network input.
 - Ignore a command whose epoch differs from the peer's published epoch.
 - `Initiate`: build and send the initiation (message 1) to the stored endpoint; if there is none, return `HandshakeFailed(no_endpoint)`.
-- `ZeroKeys` and `Disable`: destroy the pending handshake state for the peer and retire every slot through Feature 1's CAS protocol (zeroization stays in the RCU callback).
+- `ZeroSlots`: retire every slot through Feature 1's CAS protocol (zeroization stays in the RCU callback). `ZeroPending`: destroy the pending handshake state for the peer. `Disable`: both.
 - Refuse initiations from a peer whose published `enabled` flag is false (count, no reply).
 - On completing a handshake as initiator, re-check the epoch after consuming the response and before installing the keypair; on mismatch, destroy it.
 - Every result carries the epoch it was produced under.
@@ -441,7 +491,8 @@ Unknown keys, a `PublicKey` with no matching `[Peer]`, or two sections for one p
 - **Table tests:** one per row of §4.5, plus each guard's false branch.
 - **WireGuard conformance traces:** one scripted trace per behaviour confirmed in C2, run with `OnDemand`, asserting the same actions at the same times (within jitter bounds).
 - **Reference model:** `tools/lifecycle-model/`, Python 3, written from **this document only**, not from the C++. A differential test feeds identical random input traces (with fixed jitter values supplied as input) to both and requires identical actions and deadlines.
-- **A peer that never completes:** `OnDemand` and `AlwaysOn` peers whose initiations are never answered; `ZeroKeys` is emitted 540 s after the last initiation (P6), and never while retries keep `last_init` fresh.
+- **A peer that never completes:** `OnDemand` and `AlwaysOn` peers whose initiations are never answered; `ZeroKeys{pending}` is emitted 540 s after the last initiation (P6), and never while retries keep `last_init` fresh.
+- **An always-on peer that keeps retrying:** `ZeroKeys{slots}` at 540 s after the last derivation while the retries continue (decision 0034).
 - **Randomized traces:** 10^6 traces of up to 2,000 inputs at random times, both intents, with and without endpoint and persistent keepalive; P1 to P10 checked after every step.
 - **Bounded exhaustive explorer:** time restricted to "interesting" instants (each pending deadline, one tick before and after it, and a few arbitrary points), every input at every instant, depth 40, visited states hashed. P1 to P10 on every reachable state. C++, no new dependency.
 

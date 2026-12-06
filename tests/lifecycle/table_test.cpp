@@ -658,25 +658,53 @@ TEST(LifecycleTable, ZeroingFiveHundredFortySecondsAfterTheLastSession)
     Peer p = Peer::established(); // derived and last initiation at t0
     p.at(at_s(539));
     EXPECT_FALSE(p.has(ActionKind::zero_keys));
+    EXPECT_EQ(p.s.phase, Phase::idle) << "expired at 180 s";
     p.at(at_s(540));
-    EXPECT_TRUE(p.has(ActionKind::zero_keys));
-    EXPECT_TRUE(p.has(ActionKind::purge_staged));
+    EXPECT_TRUE(p.zeroed(zero_arg_slots));
+    EXPECT_TRUE(p.zeroed(zero_arg_pending));
     EXPECT_EQ(p.s.phase, Phase::idle);
-    EXPECT_FALSE(p.s.residue);
+    EXPECT_FALSE(p.s.slots_residue);
+    EXPECT_FALSE(p.s.pending_residue);
     p.at(at_s(2000));
     EXPECT_FALSE(p.has(ActionKind::zero_keys)) << "once";
 }
 
-TEST(LifecycleTable, ZeroingAlwaysOnReconnects)
+// Decision 0034 (owner decision 4): an always-on peer that keeps retrying
+// has its slots zeroed 540 s after the last derivation; its pending
+// initiation state is replaced by every retry and never zeroed meanwhile.
+TEST(LifecycleTable, AnAlwaysOnPeerThatKeepsRetryingHasItsKeysZeroedAt540Seconds)
 {
-    Peer p = Peer::established(Intent::always_on);
-    p.s.config.probe_after_s = 0;
-    p.o.key.usable = false; // expired, and its retries were answered by nothing
-    p.s.phase = Phase::idle;
-    p.at(at_s(540));
-    EXPECT_TRUE(p.has(ActionKind::zero_keys));
-    EXPECT_EQ(p.s.phase, Phase::connecting);
-    EXPECT_TRUE(p.initiated(false));
+    Peer p = Peer::established(Intent::always_on); // derived at t0, then the peer goes dark
+    MonoTime slots_at = never;
+    bool pending = false;
+    while (p.now < at_s(2000)) {
+        p.to_deadline();
+        if (p.zeroed(zero_arg_slots)) {
+            ASSERT_FALSE(known(slots_at)) << "once";
+            slots_at = p.now;
+            EXPECT_EQ(p.s.phase, Phase::connecting) << "the retries go on";
+            EXPECT_TRUE(p.s.retrying);
+        }
+        pending = pending || p.zeroed(zero_arg_pending);
+    }
+    EXPECT_EQ(slots_at, at_s(540));
+    EXPECT_FALSE(pending);
+    EXPECT_TRUE(p.s.retrying);
+}
+
+// A response we sent derives a keypair that only the peer's first data
+// confirms. If that never comes, both clocks run out together.
+TEST(LifecycleTable, AnUnconfirmedResponseGoesIdleAfter540Seconds)
+{
+    Peer p = Peer::enabled(Intent::on_demand, false);
+    p.result(InputKind::responder_complete);
+    ASSERT_EQ(p.s.phase, Phase::connecting);
+    EXPECT_EQ(p.last.deadline, at_s(540));
+    p.to_deadline();
+    EXPECT_TRUE(p.zeroed(zero_arg_slots));
+    EXPECT_FALSE(p.zeroed(zero_arg_pending)) << "no initiation was sent";
+    EXPECT_EQ(p.s.phase, Phase::idle) << "nothing left to wait for (P3)";
+    EXPECT_TRUE(p.has(ActionKind::purge_staged));
 }
 
 // Decision 0031 (owner decision 3): a peer that never completes a handshake
@@ -695,7 +723,9 @@ TEST(LifecycleTable, APeerThatNeverCompletesIsZeroedAfterItsLastInitiation)
     ASSERT_EQ(p.s.phase, Phase::idle);
     EXPECT_EQ(p.last.deadline, last + (540 * s));
     p.to_deadline();
-    EXPECT_TRUE(p.has(ActionKind::zero_keys));
+    EXPECT_TRUE(p.zeroed(zero_arg_pending));
+    EXPECT_FALSE(p.zeroed(zero_arg_slots)) << "nothing was derived";
+    EXPECT_FALSE(known(p.last.deadline));
 }
 
 TEST(LifecycleTable, AnAlwaysOnPeerThatNeverCompletesIsNotZeroedWhileRetrying)
