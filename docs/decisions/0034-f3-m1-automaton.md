@@ -151,6 +151,38 @@ the four points where jitter is drawn, the evaluation loop), so that the
 Python reference model can be written from the document alone and match
 the C++ action for action.
 
-## Not done yet in M1
+## E. M1 results (2026-12-06)
 
-See the M1 sections below as they are added.
+Measured on an i7-12700H, P-core 2, mains power, GCC 16.2.1, release
+preset (`-O3`), governor powersave with turbo on.
+
+| §11.1 item | Where | Result |
+|---|---|---|
+| Table tests | `tests/lifecycle/table_test.cpp` | 65 tests: every §4.5 row and guard branch |
+| WireGuard conformance traces | `conformance_test.cpp` | 15 traces, one per C2 behaviour (point (g) is roaming, M4) |
+| Reference model, differential | `tools/lifecycle-model/`, ctest `LifecycleDifferential` | 300 traces, 1,183,165 steps, identical actions and deadlines; a one-character change on either side is caught |
+| A peer that never completes; an always-on peer retrying past 540 s | table tests | pass |
+| Randomized traces | `property_test.cpp` | 10^6 traces (release, label `lifecycle-long`) in 228 s; 2,000 elsewhere |
+| Bounded explorer | `explorer_test.cpp` | depth 40: 4,962,929 states, about 93 million checked steps, 14.9 s (release, `lifecycle-long`); depth 12 elsewhere |
+| `step()` fuzz target | `fuzz/lifecycle_fuzz.cpp` | 200,000-input smoke run in the fuzz preset |
+| §9 table | decision 0035 | |
+| `step()` benchmark | `styx_bench`, `lifecycle/step-*` | 27.4 ns [27.3, 27.7], 86 cycles, over 784,008 recorded steps (state copy included); 20.6 ns, 71 cycles, for a quiet deadline in Established; 0 allocations. Target < 200 ns |
+
+**The explorer's visited set.** Keyed on exact times (relative to now) it
+merged almost nothing: 0.7 million states at depth 8, 10 million at depth
+10, and growing about 4× per level with times bucketed field by field. It
+is keyed instead on what the automaton will do next: for each §4.4
+condition, the time until it is due, bucketed at the thresholds the rules
+use (a tick, 1, 5, 5.333, 10, 15, 15.333, 25, 30, 37.5, 120, 165, 180 and
+540 s), plus the key's age, the slack on the P2, P7 and P9 monitors, and
+the flags and counters (`Sim::fingerprint`). With that key the
+no-endpoint configurations are exhausted by depth 16 and the others add
+at most 141,036 states in any one level, falling to under 60,000 by
+depth 40. The key only decides which states are
+expanded; every state reached is concrete and checked in full, so a
+reported violation is always real. With the same-tick keepalive bug put
+back, the explorer reports P7 at depth 4, the fuzzer within 2 million
+inputs, and the randomized traces within the first 200 seeds.
+
+**Release preset time.** The two `lifecycle-long` tests add about 4
+minutes to the release preset's ctest run (and so to CI's release jobs).

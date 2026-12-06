@@ -439,7 +439,7 @@ Expected time to traffic after a crash restart:
 
 ## 9. Differences from WireGuard (none on the wire)
 
-Put this table in `docs/decisions/` as part of M1, and keep it current.
+The table is kept current in decision 0035, which adds the differences M1 made visible (two zeroing clocks, same-tick receives, timer resolution, jitter steps).
 
 | Behaviour | WireGuard | Styx | Why it is safe for a stock peer |
 |---|---|---|---|
