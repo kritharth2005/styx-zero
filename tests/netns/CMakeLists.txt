@@ -94,9 +94,10 @@ endforeach()
 # with the alloc guard preloaded. basic: each side initiates once. cookie:
 # the stock peer initiates to the engine under a real flood. roam: the
 # stock peer moves mid-transfer. rekey: the full W x implementation x role
-# matrix, about 3 min a run. W = 4 against both and W = 1 against the kernel
-# run with label netns; the other 6 also carry label slow, which the netns
-# preset leaves out and the netns-slow preset runs (decision 0024).
+# matrix, about 3 min a run. W = 4 (4 runs) carries label netns; W = 1 and
+# W = 2 (8 runs) also carry label slow, which the netns preset leaves out and
+# the netns-slow preset runs. With Feature 1's 4 rekey runs that puts 8 in
+# each CI job (decision 0024).
 set(_engine_env ${_env}
     STYX_NETNS_ENGINE=$<TARGET_FILE:styx-engine>
     STYX_ALLOC_GUARD=$<TARGET_FILE:styx_alloc_guard>)
@@ -105,7 +106,7 @@ foreach(workers 1 2 4)
         set(cases "basic styx" "basic stock" "cookie stock" "roam stock"
             "rekey styx" "rekey stock")
         set(rekey_label netns)
-        if(NOT (workers EQUAL 4 OR (workers EQUAL 1 AND impl STREQUAL "kernel")))
+        if(NOT workers EQUAL 4)
             set(rekey_label netns slow)
         endif()
         foreach(case IN LISTS cases)

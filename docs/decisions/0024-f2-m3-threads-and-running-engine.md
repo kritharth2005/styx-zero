@@ -180,13 +180,13 @@ owner worker.
 - roam;
 - rekey, the full W × implementation × role matrix: 12 runs of about 3
   minutes each, serialized with the existing rekey runs. In CI they use the
-  windowed rule of decision 0017 (`STYX_REKEY_STRICT=0`). Six (W = 4
-  against both implementations, W = 1 against the kernel) carry label
-  `netns` only. The other six also carry label `slow`. The `netns` test
-  preset leaves label `slow` out, and the `netns-slow` preset runs only
-  that label. CI runs the two presets as two entries of the `netns` job's
-  matrix, on separate runners, so the extra ~18 minutes do not lengthen
-  the `netns` job. Locally: `tools/ci/run-local.sh netns-slow`.
+  windowed rule of decision 0017 (`STYX_REKEY_STRICT=0`). The four at
+  W = 4 carry label `netns` only. The other eight (W = 1 and W = 2) also
+  carry label `slow`. The `netns` test preset leaves label `slow` out, and
+  the `netns-slow` preset runs only that label. CI runs the two presets as
+  two entries of the `netns` job's matrix, on separate runners. Locally:
+  `tools/ci/run-local.sh netns-slow`. (Split revised after Feature 2's
+  first GitHub run; see "CI split, revised 2026-12-06" below.)
 
 The steering regression test is decision 0022's `SteeringK1.*`. The alloc
 guard (`tools/alloc-guard/`, LD_PRELOAD) arms on the engine's `ready` line
@@ -215,3 +215,47 @@ config, W = 2, in a namespace of its own.
 These belong to M4: the 1 s join deadline on SIGTERM, liveness checks and
 WATCHDOG, and startup fault injection. M3 sets the stop flag, rings the
 doorbells and joins.
+
+## CI split, revised 2026-12-06 (owner decision)
+
+**What happened.** The first GitHub runs of Feature 2 (runs #5 and #6,
+on `e904198` and `a289048`) were cancelled by the `netns` job's
+30-minute limit. Run #6 had passed all 60 tests, 3 s before the limit;
+run #5 was killed during its last two. The other 15 jobs passed, and so
+did `netns-slow`, in 17 minutes of its 40.
+
+**Why it took 30 minutes.** All rekey runs and the stream-sensitive
+scenarios share the `styx_netns_stream` resource lock, so they run one
+after another whatever the preset's `jobs: 8`. In run #6 (ubuntu-24.04
+hosted runner):
+
+| Part | Runs | Minutes |
+|---|---|---|
+| Rekey, about 154 s each (Feature 1's 4 and the engine's W = 1 kernel and W = 4) | 10 | 25.7 |
+| Other locked scenarios: roam, crashloop, sigterm, wedge, backpressure, socket-drops | 11 | 3.0 |
+| Configure and build | | 1.5 |
+| **Job total** | | **30.1** |
+
+The unlocked tests ran in parallel alongside them.
+
+**The decision.** It keeps every run gating; none is moved to a job that
+does not gate.
+
+- The engine's W = 1 kernel rekey pair moves from `netns` to `slow`.
+- The rule is now: W = 4 in `netns`, W = 1 and W = 2 in `netns-slow`.
+- Each job then runs 8 rekey runs:
+
+| Job | Rekey runs | Expected minutes | `timeout-minutes` |
+|---|---|---|---|
+| `netns` | Feature 1's 4, engine W = 4 (4) | about 25 (8 × 2.57 + 3.0 + 1.5) | 40 (was 30) |
+| `netns-slow` | engine W = 1 and W = 2 (8) | about 22 (8 × 2.57 + build) | 40 |
+
+The whole run finishes in about 25 minutes instead of 30, with about 60 %
+headroom on each job.
+
+Rejected alternatives:
+
+- **Raising only the limit:** every push still waits 30 minutes.
+- **Moving the rekey matrix to a job that does not gate the run:** it
+  would drop M3's rekey gate. Nothing in these jobs measures cycles, so
+  the hosted runners' unstable cycle counts are no reason to move it.

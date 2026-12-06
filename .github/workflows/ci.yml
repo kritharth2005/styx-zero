@@ -156,9 +156,10 @@ jobs:
     # Feature 1 M5 (§10.4): Styx against Linux kernel WireGuard and
     # wireguard-go (tools/xcheck/go.mod pin) in network namespaces. Needs root
     # for `ip netns`, TUN and WireGuard devices. Decision 0016. The
-    # netns-slow preset runs the label-slow rekey runs (6 of about 3 min,
-    # serialized) on a second runner, so the full engine rekey matrix runs
-    # without doubling this job's time (decision 0024).
+    # rekey runs (about 2.6 min each) cannot overlap, so they set each job's
+    # time: netns runs 8 (Feature 1's 4 and the engine's W = 4) and
+    # netns-slow the other 8 (label slow, the engine's W = 1 and 2) on a
+    # second runner. About 25 and 22 min (decision 0024).
     name: netns interop (kernel WireGuard, wireguard-go) ${{ matrix.preset }}
     runs-on: ubuntu-24.04
     strategy:
@@ -166,7 +167,7 @@ jobs:
       matrix:
         include:
           - preset: netns
-            timeout: 30
+            timeout: 40
           - preset: netns-slow
             timeout: 40
     timeout-minutes: ${{ matrix.timeout }}
