@@ -158,7 +158,7 @@ preset (`-O3`), governor powersave with turbo on.
 
 | §11.1 item | Where | Result |
 |---|---|---|
-| Table tests | `tests/lifecycle/table_test.cpp` | 65 tests: every §4.5 row and guard branch |
+| Table tests | `tests/lifecycle/table_test.cpp` | 64 tests: every §4.5 row and guard branch |
 | WireGuard conformance traces | `conformance_test.cpp` | 15 traces, one per C2 behaviour (point (g) is roaming, M4) |
 | Reference model, differential | `tools/lifecycle-model/`, ctest `LifecycleDifferential` | 300 traces, 1,183,165 steps, identical actions and deadlines; a one-character change on either side is caught |
 | A peer that never completes; an always-on peer retrying past 540 s | table tests | pass |
