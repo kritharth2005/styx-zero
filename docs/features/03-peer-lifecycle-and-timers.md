@@ -9,7 +9,7 @@
 
 ## 0. Assumptions and checks
 
-**Assumptions** are defaults the owner has not confirmed yet. Build on them, but keep each one local so it is cheap to change (most are a constant or one branch in `styx::lifecycle`).
+**Assumptions** A1 to A10 were confirmed by the owner on 2026-12-06 (decision 0033). Keep each one local all the same, so it stays cheap to change (most are a constant or one branch in `styx::lifecycle`).
 
 - **A1. Two demand modes per peer.** `OnDemand` behaves like WireGuard: a handshake when traffic needs one, give up after the retry budget and drop staged packets. `AlwaysOn` keeps a session up: retries past the budget with capped backoff, probes a silent peer, re-handshakes at once after resume. Default for a configured peer: `OnDemand`.
 - **A2. Always-on backoff** after the 18-retry budget: 10 s, 20 s, then 30 s cap, each plus 0 to 25 % jitter. Reset by new demand, path change, time jump and `set_intent(AlwaysOn)`.
