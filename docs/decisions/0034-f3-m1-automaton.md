@@ -178,11 +178,19 @@ use (a tick, 1, 5, 5.333, 10, 15, 15.333, 25, 30, 37.5, 120, 165, 180 and
 the flags and counters (`Sim::fingerprint`). With that key the
 no-endpoint configurations are exhausted by depth 16 and the others add
 at most 141,036 states in any one level, falling to under 60,000 by
-depth 40. The key only decides which states are
-expanded; every state reached is concrete and checked in full, so a
-reported violation is always real. With the same-tick keepalive bug put
-back, the explorer reports P7 at depth 4, the fuzzer within 2 million
-inputs, and the randomized traces within the first 200 seeds.
+depth 40.
+
+**The explorer is sound but not complete.** Every state it reaches is a
+concrete state produced by real inputs, and P1 to P10 are checked on it
+in full, so any violation it reports is real. But two concrete states
+with the same key are treated as one: only the first is expanded, and
+whatever the second alone could lead to is never visited. The bucketed
+key therefore does not prove that no reachable state within depth 40
+violates a property; it only searches a large, systematically chosen part
+of them. The randomized traces, the fuzzer and the differential test
+cover the same properties by other routes. With the same-tick keepalive
+bug put back, the explorer reports P7 at depth 4, the fuzzer within 2
+million inputs, and the randomized traces within the first 200 seeds.
 
 **Release preset time.** The two `lifecycle-long` tests add about 4
 minutes to the release preset's ctest run (and so to CI's release jobs).

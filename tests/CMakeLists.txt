@@ -49,6 +49,7 @@ styx_add_test_executable(styx_session_test
     session/index_table_test.cpp
     session/memlock_test.cpp
     session/pipeline_test.cpp
+    session/install_gate_test.cpp
     session/rate_limiter_test.cpp
     session/reconnect_test.cpp
     session/replay_test.cpp
@@ -109,19 +110,31 @@ add_test(NAME LifecycleDifferential
     COMMAND sh -c "$<TARGET_FILE:styx_lifecycle_trace_dump> 1 300 lifecycle-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/lifecycle-model/replay.py lifecycle-traces.txt"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
-# The spec's 10^6 randomized traces (§11.1), about 4 minutes in the release
-# preset; every other run (and every other preset) does 2,000.
+# §11.1's full runs, 10^6 randomized traces and the explorer at depth 40,
+# carry the label "slow" (left out by the test presets): run them by hand
+# with `ctest --test-dir build/release -L '^slow$'`, and CI runs them in the
+# fuzz job's slow step (ctest --preset fuzz-slow), under ASan and UBSan.
+# The release preset runs shorter versions, 10^5 traces and depth 30; every
+# other run does 2,000 traces and depth 12 (decision 0034).
+function(styx_lifecycle_run name filter var value)
+    add_test(NAME ${name} COMMAND styx_lifecycle_test --gtest_filter=${filter})
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT ${var}=${value} ${ARGN})
+    if(STYX_SANITIZER_TEST_ENV)
+        set_tests_properties(${name} PROPERTIES
+            ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+    endif()
+endfunction()
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
-    add_test(NAME LifecycleProperties.MillionTraces
-        COMMAND styx_lifecycle_test --gtest_filter=LifecycleProperties.*)
-    set_tests_properties(LifecycleProperties.MillionTraces PROPERTIES
-        ENVIRONMENT STYX_LIFECYCLE_TRACES=1000000 TIMEOUT 1200 LABELS lifecycle-long)
-    # The spec's explorer depth (§11.1, M1 gate: under 10 minutes here);
-    # every other run explores to depth 12.
-    add_test(NAME LifecycleExplorer.Depth40
-        COMMAND styx_lifecycle_test --gtest_filter=LifecycleExplorer.*)
-    set_tests_properties(LifecycleExplorer.Depth40 PROPERTIES
-        ENVIRONMENT STYX_LIFECYCLE_EXPLORE_DEPTH=40 TIMEOUT 600 LABELS lifecycle-long)
+    styx_lifecycle_run(LifecycleProperties.Traces100k LifecycleProperties.*
+        STYX_LIFECYCLE_TRACES 100000 TIMEOUT 600)
+    styx_lifecycle_run(LifecycleExplorer.Depth30 LifecycleExplorer.*
+        STYX_LIFECYCLE_EXPLORE_DEPTH 30 TIMEOUT 600)
+endif()
+if((CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "") OR STYX_FUZZ)
+    styx_lifecycle_run(LifecycleProperties.MillionTraces LifecycleProperties.*
+        STYX_LIFECYCLE_TRACES 1000000 TIMEOUT 3600 LABELS slow)
+    styx_lifecycle_run(LifecycleExplorer.Depth40 LifecycleExplorer.*
+        STYX_LIFECYCLE_EXPLORE_DEPTH 40 TIMEOUT 3600 LABELS slow)
 endif()
 
 styx_add_test_executable(styx_rt_test
