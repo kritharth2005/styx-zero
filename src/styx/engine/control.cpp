@@ -1,0 +1,550 @@
+#include "styx/engine/control.hpp"
+
+#include "styx/core/assert.hpp"
+#include "styx/core/time.hpp"
+#include "styx/core/types.hpp"
+#include "styx/engine/exit_code.hpp"
+#include "styx/engine/interim_lifecycle.hpp"
+#include "styx/engine/liveness.hpp"
+#include "styx/engine/log.hpp"
+#include "styx/engine/runtime.hpp"
+#include "styx/engine/shared.hpp"
+#include "styx/os/epoll.hpp"
+#include "styx/os/poll.hpp"
+#include "styx/os/sd_notify.hpp"
+#include "styx/os/signals.hpp"
+#include "styx/os/timerfd.hpp"
+#include "styx/os/udp.hpp"
+#include "styx/rt/clock.hpp"
+#include "styx/rt/push_result.hpp"
+#include "styx/rt/timer_wheel.hpp"
+#include "styx/session/handshake.hpp"
+#include "styx/session/rcu.hpp"
+#include "styx/session/sessions.hpp"
+
+#include <netinet/in.h>
+#include <signal.h> // NOLINT(modernize-deprecated-headers): SIGHUP is POSIX
+#include <sys/epoll.h>
+
+#include <array>
+#include <atomic>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace styx::engine {
+namespace {
+
+constexpr u64 tag_signal = 0;
+constexpr u64 tag_bell = 1;
+constexpr u64 tag_timer = 2;
+// Events of one kind logged with their time; the rest are counted (the
+// summary has the totals). As the Feature 1 test peer does.
+constexpr u64 logged_per_kind = 3;
+
+std::string_view drop_name(session::DropReason r) noexcept
+{
+    using R = session::DropReason;
+    switch (r) {
+    case R::malformed:
+        return "malformed";
+    case R::bad_mac1:
+        return "bad_mac1";
+    case R::rate_limited:
+        return "rate_limited";
+    case R::decryption_failed:
+        return "decryption_failed";
+    case R::all_zero_dh:
+        return "all_zero_dh";
+    case R::unknown_peer:
+        return "unknown_peer";
+    case R::stale_timestamp:
+        return "stale_timestamp";
+    case R::flood:
+        return "flood";
+    case R::unknown_index:
+        return "unknown_index";
+    case R::no_index:
+        return "no_index";
+    case R::no_keypair:
+        return "no_keypair";
+    }
+    return "?";
+}
+
+constexpr std::array<std::string_view, rx_drop_kinds> rx_drop_names = {
+    "rx_drop_malformed",   "rx_drop_unknown_index",    "rx_drop_expired",    "rx_drop_replay",
+    "rx_drop_auth_failed", "rx_drop_bad_inner_packet", "rx_drop_not_allowed"};
+
+// The worker counters the stats poll reports as "drop" events. Staged
+// packets dropped to make room keep the Feature 1 peer's name.
+struct DropCounter {
+    std::string_view name;
+    Counter WorkerCounters::* field;
+};
+constexpr std::array<DropCounter, 9> drop_counters = {{
+    {.name = "misrouted", .field = &WorkerCounters::misrouted},
+    {.name = "malformed", .field = &WorkerCounters::malformed},
+    {.name = "no_route", .field = &WorkerCounters::no_route},
+    {.name = "no_endpoint", .field = &WorkerCounters::no_endpoint},
+    {.name = "queue_full_drop", .field = &WorkerCounters::staged_dropped},
+    {.name = "udp_send_error", .field = &WorkerCounters::udp_send_error},
+    {.name = "tun_write_drop", .field = &WorkerCounters::tun_write_drop},
+    {.name = "handshake_ring_full", .field = &WorkerCounters::handshake_ring_full},
+    {.name = "events_dropped", .field = &WorkerCounters::events_dropped},
+}};
+
+u64 sum(Runtime const& rt, Counter WorkerCounters::* f) noexcept
+{
+    u64 n = 0;
+    for (auto const& w : rt.worker_slots) {
+        n += (w->counters.*f).get();
+    }
+    return n;
+}
+u64 socket_drops_total(Runtime const& rt) noexcept
+{
+    u64 n = 0;
+    for (auto const& w : rt.worker_slots) {
+        n += w->socket_drops.total.get();
+    }
+    return n;
+}
+u64 sum_rx_drop(Runtime const& rt, usize i) noexcept
+{
+    u64 n = 0;
+    for (auto const& w : rt.worker_slots) {
+        n += w->counters.rx_drop.at(i).get();
+    }
+    return n;
+}
+
+} // namespace
+
+class Control final : public LifecycleActions {
+public:
+    Control(Runtime& r, os::SignalFd const& signals, os::TimerFd timer, os::Epoll epoll,
+            MonoTime now, u64 seed)
+        : rt_(r)
+        , signals_(signals)
+        , timer_(std::move(timer))
+        , epoll_(std::move(epoll))
+        , wheel_(now)
+        , stats_(&Control::on_stats, this)
+        , lifecycle_(*r.peers, wheel_, *this, seed)
+        , socket_polls_(r.workers)
+        , liveness_(1 + r.workers)
+        , samples_(1 + r.workers)
+        , notify_socket_(os::notify_socket_from_env())
+    {
+    }
+    ~Control() override { wheel_.cancel(stats_); }
+    Control(Control const&) = delete;
+    Control& operator=(Control const&) = delete;
+    Control(Control&&) = delete;
+    Control& operator=(Control&&) = delete;
+
+    [[nodiscard]] bool add_sources() const noexcept
+    {
+        return epoll_.add(signals_.fd(), EPOLLIN, tag_signal).has_value() &&
+               epoll_.add(rt_.control_bell->fd(), EPOLLIN, tag_bell).has_value() &&
+               epoll_.add(timer_.fd(), EPOLLIN, tag_timer).has_value();
+    }
+
+    int loop() noexcept
+    {
+        MonoTime const start = rt::clock_now();
+        wheel_.start(stats_, MonoTime{start.ns + ns_per_s});
+        lifecycle_.start(start);
+        std::array<epoll_event, 3> ev{};
+        std::optional<MonoTime> armed;
+        int timeout = 0;
+        for (;;) {
+            auto const next = wheel_.next_event();
+            if (next != armed) {
+                if (next) {
+                    timer_.arm_at(*next);
+                } else {
+                    timer_.disarm();
+                }
+                armed = next;
+            }
+            auto const n = epoll_.wait(ev, timeout);
+            STYX_ASSERT(n.has_value());
+            for (usize i = 0; i < *n; ++i) {
+                u64 const tag = ev.at(i).data.u64; // NOLINT(*-union-access): the epoll API
+                if (tag == tag_signal) {
+                    if (auto const code = on_signal()) {
+                        return *code;
+                    }
+                } else if (tag == tag_bell) {
+                    (void)rt_.control_bell->drain();
+                } else {
+                    (void)timer_.drain();
+                }
+            }
+            MonoTime const now = rt::clock_now();
+            drain_rings(now);
+            wheel_.advance(now);
+            // Sleep only if every ring is still empty after announcing it.
+            bool idle = rt_.handshake_results->empty_before_sleep();
+            for (auto const& w : rt_.worker_slots) {
+                idle = w->events.empty_before_sleep() && idle;
+            }
+            timeout = idle ? -1 : 0;
+        }
+    }
+
+    // --- LifecycleActions ---------------------------------------------------
+
+    void request_initiation(PeerId peer) noexcept override
+    {
+        if (rt_.peers->activity(peer).initiation_requested.exchange(1, std::memory_order_relaxed) !=
+            0) {
+            return; // one is outstanding (§2 dedup)
+        }
+        request(HandshakeRequest{.kind = RequestKind::initiate, .peer = static_cast<u32>(peer)});
+    }
+
+    void request_zero_keys(PeerId peer) noexcept override
+    {
+        request(HandshakeRequest{.kind = RequestKind::zero_keys, .peer = static_cast<u32>(peer)});
+    }
+
+    void drop_staged(PeerId peer) noexcept override
+    {
+        std::atomic<u32>& gen = rt_.peers->activity(peer).drop_staged_generation;
+        gen.store(gen.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        rt_.ring_workers();
+    }
+
+    bool send_keepalive(PeerId peer, std::string_view why) noexcept override
+    {
+        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
+        if (to.sin6_family == 0) {
+            return false;
+        }
+        session::TxPacket pkt{.buffer = std::span(keepalive_), .inner_len = 0, .wire_len = 0};
+        MonoTime const now = rt::clock_now();
+        {
+            session::RcuReadLock const lock;
+            auto const r = rt_.sessions->encrypt(peer, std::span(&pkt, 1), rt_.mtu, now);
+            if (r.status != session::SendStatus::ok) {
+                return false;
+            }
+        }
+        u32 const owner = rt_.peers->immutable(peer).owner;
+        if (!os::send_one(rt_.worker(owner).udp.get(), std::span(keepalive_).first(pkt.wire_len),
+                          to)) {
+            return false;
+        }
+        store_tick(rt_.peers->activity(peer).last_tx, tick_of(now));
+        if (++keepalives_tx_ <= logged_per_kind * 4) {
+            log_event("keepalive-tx", {"why=", why, " peer=", Num(static_cast<u32>(peer))});
+        }
+        return true;
+    }
+
+private:
+    void request(HandshakeRequest const& req) const noexcept
+    {
+        auto const r = rt_.requests->try_push_notify(req);
+        STYX_ASSERT(r != rt::PushResult::full);
+        if (r == rt::PushResult::pushed_wake) {
+            rt_.handshake_bell->ring();
+        }
+    }
+
+    // An exit code when the engine is to stop.
+    std::optional<int> on_signal() noexcept
+    {
+        auto const signo = signals_.wait();
+        STYX_ASSERT(signo.has_value());
+        if (*signo == SIGHUP) {
+            log({"SIGHUP ignored"}); // reload belongs to a later feature (§8.2)
+            return std::nullopt;
+        }
+        log({*signo == SIGTERM ? "stopping on SIGTERM" : "stopping on SIGINT"});
+        return exit_ok;
+    }
+
+    void drain_rings(MonoTime now) noexcept
+    {
+        HandshakeResult res;
+        while (rt_.handshake_results->try_pop(res)) {
+            on_result(res, now);
+        }
+        for (auto const& w : rt_.worker_slots) {
+            WorkerEvent e;
+            while (w->events.try_pop(e)) {
+                on_worker_event(*w, e, now);
+            }
+        }
+    }
+
+    void on_result(HandshakeResult const& r, MonoTime now) noexcept
+    {
+        Num const peer(r.peer);
+        switch (r.kind) {
+        case HandshakeEvent::initiation_sent:
+            log_event("initiation-sent", {"peer=", peer});
+            break;
+        case HandshakeEvent::initiation_failed:
+            log_event("initiation-failed", {"peer=", peer});
+            break;
+        case HandshakeEvent::responded:
+            log_event("responded", {"peer=", peer});
+            break;
+        case HandshakeEvent::established:
+            log_event("established", {"peer=", peer});
+            break;
+        case HandshakeEvent::cookie_reply_sent:
+            if (++cookie_replies_ <= logged_per_kind) {
+                log_event("cookie-reply-sent");
+            }
+            break;
+        case HandshakeEvent::cookie_stored:
+            log_event("cookie-stored", {"peer=", peer});
+            break;
+        case HandshakeEvent::dropped:
+            if (++handshake_drops_ <= logged_per_kind) {
+                log_event("handshake-drop",
+                          {"reason=", drop_name(static_cast<session::DropReason>(r.detail))});
+            }
+            break;
+        }
+        lifecycle_.on_handshake_result(r, now);
+    }
+
+    void on_worker_event(WorkerSlot const& w, WorkerEvent const& e, MonoTime now) noexcept
+    {
+        PeerId const peer{e.peer};
+        switch (e.kind) {
+        case WorkerEventKind::handshake_wanted:
+            lifecycle_.on_handshake_wanted(peer, static_cast<WantReason>(e.detail), now);
+            break;
+        case WorkerEventKind::endpoint_changed:
+            log_event("endpoint-changed", {"peer=", Num(e.peer), " worker=", Num(w.id)});
+            break;
+        case WorkerEventKind::promoted:
+            log_event("promoted", {"peer=", Num(e.peer), " worker=", Num(w.id)});
+            lifecycle_.on_promoted(peer, now);
+            break;
+        case WorkerEventKind::pool_exhausted:
+            log_event("pool-exhausted", {"worker=", Num(w.id)});
+            break;
+        }
+    }
+
+    // Once a second: report new drops and received keepalives from the
+    // workers' counters (they never log).
+    static void on_stats(void* ctx, MonoTime now) noexcept
+    {
+        auto& self = *static_cast<Control*>(ctx);
+        self.poll_counters();
+        self.poll_socket_drops();
+        self.check_liveness(now);
+        self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
+    }
+
+    // §8.3: once a second, every other thread's heartbeat and pending work;
+    // a stuck thread aborts the process. After a passing check, WATCHDOG=1
+    // to systemd: a stuck control thread stops sending it.
+    void check_liveness(MonoTime now) noexcept
+    {
+        samples_[0] = ThreadSample{
+            .beats = rt_.handshake_heartbeat.beats.get(),
+            .pending = rt_.handshake_jobs->has_pending() || rt_.requests->has_pending() ||
+                       os::any_ready(std::array{
+                           os::Watch{.fd = rt_.handshake_bell->fd(), .events = EPOLLIN}})};
+        for (u32 i = 0; i < rt_.workers; ++i) {
+            // A worker's pending work is what it waits for: the doorbell,
+            // and its sources' current interest (§5.3 pauses set some aside).
+            WorkerSlot const& w = rt_.worker(i);
+            std::array const watches{
+                os::Watch{.fd = w.udp.get(),
+                          .events = w.heartbeat.udp_interest.load(std::memory_order_relaxed)},
+                os::Watch{.fd = w.tun.get(),
+                          .events = w.heartbeat.tun_interest.load(std::memory_order_relaxed)},
+                os::Watch{.fd = w.doorbell.fd(), .events = EPOLLIN}};
+            samples_[1 + i] =
+                ThreadSample{.beats = w.heartbeat.beats.get(), .pending = os::any_ready(watches)};
+        }
+        if (auto const stuck = liveness_.check(now, samples_)) {
+            if (*stuck == 0) {
+                log({"liveness: styx-hs has had pending work and no progress for 5 s"});
+            } else {
+                log({"liveness: styx-w", Num(*stuck - 1),
+                     " has had pending work and no progress for 5 s"});
+            }
+            std::abort();
+        }
+        if (!notify_socket_.empty()) {
+            if (auto r = os::sd_notify(notify_socket_, "WATCHDOG=1"); !r && !watchdog_failed_) {
+                watchdog_failed_ = true; // logged once; systemd acts on the silence
+                log_error("watchdog", r.error());
+            }
+        }
+    }
+
+    void poll_counters() noexcept
+    {
+        u64 const ka = sum(rt_, &WorkerCounters::rx_keepalive);
+        if (ka > keepalives_rx_ && keepalive_rx_logged_ < logged_per_kind) {
+            ++keepalive_rx_logged_;
+            log_event("keepalive-rx", {"n=", Num(ka)});
+        }
+        keepalives_rx_ = ka;
+        for (usize i = 0; i < drop_counters.size(); ++i) {
+            report_drop(drop_counters.at(i).name, sum(rt_, drop_counters.at(i).field),
+                        drops_seen_.at(i), drops_logged_.at(i));
+        }
+        for (usize i = 0; i < rx_drop_names.size(); ++i) {
+            report_drop(rx_drop_names.at(i), sum_rx_drop(rt_, i), rx_drops_seen_.at(i),
+                        rx_drops_logged_.at(i));
+        }
+    }
+
+public:
+    // Decision 0028: what each worker's UDP socket lost in the kernel since
+    // the last poll, from one getsockopt per socket (os::socket_drops) and
+    // never from the data path. A rise is a warning every period it
+    // happens, not capped like the drops the workers count: these are the
+    // only sign of them, and they rise only while a worker falls behind.
+    // run_control also calls this once after the loop, so the summary
+    // counts the last period.
+    void poll_socket_drops() noexcept
+    {
+        for (u32 i = 0; i < rt_.workers; ++i) {
+            SocketDropPoll& p = socket_polls_.at(i);
+            if (p.failed) {
+                continue;
+            }
+            WorkerSlot& w = rt_.worker(i);
+            auto const raw = os::socket_drops(w.udp.get());
+            if (!raw) {
+                p.failed = true; // logged once; the other counters still run
+                log_error("socket drops", raw.error());
+                continue;
+            }
+            u32 const added = *raw - p.last; // the kernel's 32 bits wrap
+            p.last = *raw;
+            if (added == 0) {
+                continue;
+            }
+            w.socket_drops.total.add(added);
+            log_event("warning", {"what=udp_socket_drops worker=", Num(i), " new=", Num(added),
+                                  " n=", Num(w.socket_drops.total.get())});
+        }
+    }
+
+private:
+    static void report_drop(std::string_view name, u64 now_total, u64& seen, u64& logged) noexcept
+    {
+        if (now_total > seen && logged < logged_per_kind) {
+            ++logged;
+            log_event("drop", {"what=", name, " n=", Num(now_total)});
+        }
+        seen = now_total;
+    }
+
+    Runtime& rt_;
+    os::SignalFd const& signals_;
+    os::TimerFd timer_;
+    os::Epoll epoll_;
+    rt::TimerWheel wheel_;
+    rt::Timer stats_;
+    InterimLifecycle lifecycle_;
+    std::array<u8, session::SessionTable::tx_buffer_size(0)> keepalive_{};
+    u64 keepalives_tx_ = 0;
+    u64 keepalives_rx_ = 0;
+    u64 keepalive_rx_logged_ = 0;
+    u64 cookie_replies_ = 0;
+    u64 handshake_drops_ = 0;
+    std::array<u64, drop_counters.size()> drops_seen_{};
+    std::array<u64, drop_counters.size()> drops_logged_{};
+    std::array<u64, rx_drop_names.size()> rx_drops_seen_{};
+    std::array<u64, rx_drop_names.size()> rx_drops_logged_{};
+    // Per worker: the kernel's last drop count read, and whether reading it
+    // failed (then it is not read again).
+    struct SocketDropPoll {
+        u32 last = 0; // a new socket starts at 0
+        bool failed = false;
+    };
+    std::vector<SocketDropPoll> socket_polls_;
+
+    LivenessMonitor liveness_;
+    std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
+    std::string_view notify_socket_;    // $NOTIFY_SOCKET; empty without systemd
+    bool watchdog_failed_ = false;
+};
+
+void ControlDeleter::operator()(Control* c) const noexcept
+{
+    delete c; // NOLINT(cppcoreguidelines-owning-memory): the unique_ptr's deleter
+}
+
+ControlPtr make_control(Runtime& rt, os::SignalFd const& signals) noexcept
+{
+    auto timer = os::TimerFd::create();
+    auto epoll = os::Epoll::create();
+    if (!timer || !epoll) {
+        log_error("control", !timer ? timer.error() : epoll.error());
+        return nullptr;
+    }
+    std::array<u8, sizeof(u64)> seed_bytes{};
+    rt.rng->fill(seed_bytes);
+    u64 seed = 0;
+    std::memcpy(&seed, seed_bytes.data(), sizeof seed);
+    ControlPtr control(new Control(rt, signals, std::move(*timer),
+                                   std::move(*epoll), // NOLINT(*-owning-memory)
+                                   rt::clock_now(), seed));
+    if (!control->add_sources()) {
+        log({"control: epoll_ctl failed"});
+        return nullptr;
+    }
+    return control;
+}
+
+int run_control(Runtime& rt, Control& control) noexcept
+{
+    int const code = control.loop();
+    control.poll_socket_drops(); // so the summary includes the last period
+    rt.stopping.store(true, std::memory_order_release);
+    rt.ring_workers();
+    rt.handshake_bell->ring();
+    return code;
+}
+
+void log_summary(Runtime const& rt) noexcept
+{
+    // One line per worker, then the totals; counts only.
+    for (auto const& w : rt.worker_slots) {
+        WorkerCounters const& c = w->counters;
+        log_event("worker-summary", {"worker=",          Num(w->id),
+                                     " rx_data=",        Num(c.rx_data.get()),
+                                     " rx_keepalive=",   Num(c.rx_keepalive.get()),
+                                     " tx_data=",        Num(c.tx_data.get()),
+                                     " handshake_jobs=", Num(c.handshake_jobs.get()),
+                                     " misrouted=",      Num(c.misrouted.get()),
+                                     " staged=",         Num(c.staged.get()),
+                                     " send_blocked=",   Num(c.send_blocked.get()),
+                                     " wakeups=",        Num(w->heartbeat.beats.get()),
+                                     " socket_drops=",   Num(w->socket_drops.total.get())});
+    }
+    log_event("summary",
+              {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),
+               " tx_data=", Num(sum(rt, &WorkerCounters::tx_data)),
+               " misrouted=", Num(sum(rt, &WorkerCounters::misrouted)),
+               " queue_full_drop=", Num(sum(rt, &WorkerCounters::staged_dropped)),
+               " handshake_ring_full=", Num(sum(rt, &WorkerCounters::handshake_ring_full)),
+               " socket_drops=", Num(socket_drops_total(rt))});
+}
+
+} // namespace styx::engine

@@ -1,0 +1,27 @@
+# Feature 2 §10, CF-2 and CF-3: strings that must not appear in the release
+# styx-engine binary, neither in its bytes (`strings -a`) nor in its symbol
+# tables (`nm -C`, `nm -C -D`). One plain substring per line; '#' starts a
+# comment. denylist_fixture.cpp contains every entry, so the scan is shown
+# to find each one (ReleaseAudit.DenylistFindsFixture).
+#
+# The hook options and flags (decision 0016, CF-2)
+test-ephemeral
+test_ephemeral
+fix_next_ephemeral
+STYX_NETNS_TEST_HOOKS
+# Hook symbol prefixes: the netns peer's hook class, the testhooks
+# program's namespace and library
+TestRandom
+testhooks
+styx_test_hooks
+EphemeralRandom
+# Test-only random sources and their library (CF-3)
+DeterministicRandom
+styx_testing
+# The fault-point build (M4, decision 0025): its symbols, the macro and the
+# hook options
+fault_point
+STYX_FAULT_POINTS
+arm_faults
+test-fail-call
+test-wedge

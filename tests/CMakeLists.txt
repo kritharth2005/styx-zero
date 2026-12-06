@@ -75,6 +75,49 @@ if(STYX_SANITIZE MATCHES "undefined")
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endif()
 
+# Feature 2: the engine's system-call layer.
+styx_add_test_executable(styx_os_test
+    os/clock_test.cpp
+    os/eventfd_test.cpp
+    os/fd_test.cpp
+    os/flock_test.cpp
+    os/memory_test.cpp
+    os/sd_notify_test.cpp
+    os/signals_test.cpp
+    os/timerfd_test.cpp
+    os/udp_test.cpp)
+target_link_libraries(styx_os_test PRIVATE styx::os)
+
+# Feature 2 M1 and M2: rings, doorbells, seqlock, buffer pool, timer wheel.
+# The stress tests are the M1 gate under TSan (4 producers, 10^7 items; no
+# torn endpoint read); the wheel's model and jump tests are the M2 gate.
+styx_add_test_executable(styx_rt_test
+    rt/buffer_pool_test.cpp
+    rt/mpsc_ring_test.cpp
+    rt/seqlock_test.cpp
+    rt/spsc_ring_test.cpp
+    rt/timer_wheel_test.cpp)
+target_link_libraries(styx_rt_test PRIVATE styx::rt)
+# The M2 jump test's 10 ms limit holds in the release preset only (Release,
+# no sanitizer); elsewhere it checks the result without timing it.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
+    set_source_files_properties(rt/timer_wheel_test.cpp
+        PROPERTIES COMPILE_DEFINITIONS STYX_TIMING_GATE=1)
+endif()
+
+# Feature 2: the engine's start path. Argument parsing in-process; the
+# program itself (lock, READY=1, signals, restart after SIGKILL) as a
+# process, with $RUNTIME_DIRECTORY pointing at a private directory so no
+# root is needed.
+styx_add_test_executable(styx_engine_test
+    engine/args_test.cpp
+    engine/config_test.cpp
+    engine/liveness_test.cpp
+    engine/shared_test.cpp
+    engine/systemd_unit_test.cpp)
+target_link_libraries(styx_engine_test PRIVATE styx::engine styx::testing)
+target_compile_definitions(styx_engine_test PRIVATE STYX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
 # Feature 1 M1: the Python reference implementation's tests (including the
 # XChaCha draft vectors, K2) and a check that tests/vectors/ matches what
 # tools/refimpl/gen_vectors.py produces. Python 3 with the `cryptography`
@@ -113,6 +156,19 @@ add_test(NAME NetnsPeer.TestHooksOnlyInTests
 add_test(NAME NetnsTools.RekeyWindow
     COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/netns
             -p test_rekey_window.py)
+
+add_test(NAME Engine.Process
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/engine
+            -p test_engine_process.py -v)
+set_tests_properties(Engine.Process PROPERTIES
+    ENVIRONMENT "STYX_ENGINE=$<TARGET_FILE:styx-engine>"
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# Feature 2 §10: test-only engine parts. styx_testing (DeterministicRandom)
+# and, with STYX_NETNS_TEST_HOOKS, the styx-engine-testhooks program.
+add_subdirectory(testing)
+add_subdirectory(engine-testhooks)
+add_subdirectory(release)
 
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).

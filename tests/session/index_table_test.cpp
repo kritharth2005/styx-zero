@@ -93,6 +93,55 @@ TEST(IndexTableTest, ACollidingDrawIsDrawnAgain)
     EXPECT_EQ(t.find(5).kind, Kind::handshake);
 }
 
+// Feature 2 §3.3: the caller's predicate picks which indices it may take
+// (the engine's: the low byte names the peer's owner worker). A draw the
+// predicate refuses is drawn again without touching the table, and a draw
+// it accepts still redraws on a collision.
+bool low_byte_mod_4_is_2(void const* /*ctx*/, u32 index) noexcept
+{
+    return (index & 0xffU) % 4 == 2;
+}
+
+TEST(IndexTableTest, APredicateIsHonouredAndCollisionsStillRedraw)
+{
+    test::IndexRandom rng;
+    IndexTable t(4, rng);
+    u32 const slots = static_cast<u32>(t.slot_count());
+    IndexTable::Filter const filter{.accepts = low_byte_mod_4_is_2, .ctx = nullptr};
+    rng.push(0x100); // low byte 0: refused
+    rng.push(0x203); // low byte 3: refused
+    rng.push(0x306); // low byte 6: 6 % 4 == 2, taken
+    ASSERT_EQ(t.allocate(filter), 0x306U);
+    t.bind_handshake(0x306, PeerId{1});
+    rng.push(0x306 + slots); // accepted, but its slot is taken: redrawn
+    rng.push(0x7);           // refused
+    rng.push(0x40a);         // low byte 10: accepted, free
+    EXPECT_EQ(t.allocate(filter), 0x40aU);
+    EXPECT_EQ(rng.draws(), 6U);
+    EXPECT_EQ(t.live(), 2U);
+
+    // Many draws from the system source: every index honours the predicate.
+    // The filter confines indices to the quarter of the slots whose low
+    // bits match, so 250 of them fill those slots as far as an unfiltered
+    // table of 1000 fills all of its slots.
+    SystemRandom sys;
+    IndexTable big(1000, sys);
+    for (int i = 0; i < 250; ++i) {
+        u32 const idx = must(big.allocate(filter));
+        EXPECT_TRUE(low_byte_mod_4_is_2(nullptr, idx)) << idx;
+    }
+}
+
+// Without a filter (the default) every index is acceptable, as before.
+TEST(IndexTableTest, NoFilterAcceptsAnyIndex)
+{
+    test::IndexRandom rng;
+    IndexTable t(4, rng);
+    rng.push(0x100);
+    EXPECT_EQ(t.allocate(IndexTable::Filter{}), 0x100U);
+    EXPECT_EQ(rng.draws(), 1U);
+}
+
 TEST(IndexTableTest, FullTableFailsCleanly)
 {
     SystemRandom rng;

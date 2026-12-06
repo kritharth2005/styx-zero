@@ -237,5 +237,74 @@ TEST(ReconnectTest, MassReconnectInsideOneGracePeriodNeverRunsOutOfKeypairs)
     EXPECT_LE(sessions.keypairs_in_use(), 3 * peers);
 }
 
+// Feature 2 §3.3: with an index policy, every local index of a peer's
+// handshakes and keypairs satisfies it, whichever side initiates. The
+// engine's policy: the low byte, modulo the worker count, is the peer's
+// owner worker (peer % W).
+struct Workers {
+    u32 count = 4;
+};
+
+bool owner_accepts(void const* ctx, PeerId peer, u32 index) noexcept
+{
+    u32 const w = static_cast<Workers const*>(ctx)->count;
+    return (index & 0xffU) % w == static_cast<u32>(peer) % w;
+}
+
+u32 sender_index(std::span<u8 const> msg)
+{
+    return u32{msg[4]} | (u32{msg[5]} << 8U) | (u32{msg[6]} << 16U) | (u32{msg[7]} << 24U);
+}
+
+TEST(ReconnectTest, IndexPolicyHoldsForInitiatorAndResponder)
+{
+    constexpr usize peers = 8;
+    RcuThread const rcu;
+    SystemRandom rng;
+    test::TestTables local_tables(peers, 0);
+    SessionTable& sessions = *local_tables.sessions;
+    Workers const workers{.count = 4};
+    HandshakeConfig config;
+    config.index_policy = IndexPolicy{.accepts = owner_accepts, .ctx = &workers};
+    HandshakeEngine engine =
+        HandshakeEngine::create(StaticIdentity::from_private(private_key(peers + 1)), config, rng,
+                                local_tables.table, sessions)
+            .value();
+    std::vector<std::unique_ptr<Remote>> remotes;
+    std::vector<PeerId> ids;
+    for (usize i = 0; i < peers; ++i) {
+        remotes.push_back(std::make_unique<Remote>(i, engine.public_key()));
+        ids.push_back(engine.add_peer(remotes.back()->id.public_key, no_psk).value());
+    }
+    for (int round = 0; round < 4; ++round) {
+        MonoTime const now = t0 + ((round + 1) * ns_per_s);
+        for (usize i = 0; i < peers; ++i) {
+            PeerId const p = ids[i];
+            // We initiate: message 1's sender index is ours.
+            auto const m1 = engine.create_initiation(p, now, wall);
+            ASSERT_TRUE(m1.has_value());
+            EXPECT_TRUE(owner_accepts(&workers, p, sender_index(*m1)));
+            auto const m2 = remotes[i]->respond(*m1, rng, static_cast<u32>(0x7000'0000 + i));
+            auto const est = engine.on_response(m2, src, false, now);
+            ASSERT_EQ(est.kind, Outcome::Kind::session_established);
+            EXPECT_TRUE(owner_accepts(&workers, p, est.keypair->local_index));
+
+            // They initiate: message 2's sender index is ours.
+            auto const r1 = remotes[i]->initiate(rng, static_cast<u32>(0x6000'0000 + i));
+            auto const resp = engine.on_initiation(r1, src, false, now + (30 * ns_per_ms));
+            ASSERT_EQ(resp.kind, Outcome::Kind::send_response)
+                << "drop reason " << static_cast<int>(resp.reason) << ", round " << round
+                << ", peer " << i;
+            EXPECT_TRUE(owner_accepts(&workers, p, sender_index(resp.response)));
+            EXPECT_EQ(resp.keypair->local_index, sender_index(resp.response));
+        }
+        // Each round retires up to two keypairs per peer through call_rcu.
+        // The slab is sized for rekeys minutes apart, not rounds
+        // microseconds apart: let the retired ones be reclaimed first (fast
+        // builds outran the call_rcu thread and found the slab full).
+        sessions.wait_until_reclaimed();
+    }
+}
+
 } // namespace
 } // namespace styx::session

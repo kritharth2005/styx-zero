@@ -86,6 +86,14 @@ a 32-bit build. These are the choices the document leaves open.
   minimum) instead of the runner's newer preinstalled CMake, and a container
   cannot lower `vm.mmap_rnd_bits` (a host-wide setting). If TSan fails for that
   reason, `TSAN_LAUNCH="setarch -R"` disables ASLR for the tsan tests only.
+  *Corrected 2026-12-04:* that wrapper cannot run in the local CI container.
+  `setarch -R` calls `personality(ADDR_NO_RANDOMIZE)`, which Docker's default
+  seccomp profile refuses ("setarch: failed to set personality ...: Operation
+  not permitted"), so the tsan job fails before any test runs. Leave
+  `TSAN_LAUNCH` unset for `run-local.sh`: both tsan jobs pass in the container
+  without it on the development host (GCC 13 and Clang 19, 2026-12-04). The
+  variable only helps when `jobs.sh` runs directly on a host that allows
+  `personality`.
   *Added 2026-12-01 (M5, decision 0016):* the `netns` job runs on its own
   (`tools/ci/run-local.sh netns`) in a `--privileged` container as root, and
   it loads the `wireguard` and `sch_netem` modules into the **host** kernel,

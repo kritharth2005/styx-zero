@@ -1,0 +1,33 @@
+# styx-engine under systemd (feature 2 §8.4; decision 0025).
+#
+# Type=notify: the engine sends READY=1 after its start path (§8.1) and
+# WATCHDOG=1 after each passing liveness check, once a second (§8.3); a
+# stuck control thread stops them and systemd kills and restarts it after
+# WatchdogSec. Restart=on-failure with RestartPreventExitStatus=2: a crash
+# is a normal stop (crash-only, §8.2) and the next start repairs, but a
+# usage or config error (exit 2) would only fail again.
+#
+# LimitMEMLOCK: the keypair slab and handshake secrets are mlocked at
+# startup (feature 1 §4.3). At the largest MaxPeers the config accepts
+# (65536) they take 366481408 bytes; the limit is that, rounded up to
+# 350 MiB, so no valid config needs a different unit. It is a ceiling, not
+# a reservation: the default MaxPeers (64) locks far less.
+# tests/engine/systemd_unit_test.cpp recomputes the figure.
+
+[Unit]
+Description=Styx VPN engine
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/styx-engine --config /etc/styx/engine.conf
+Restart=on-failure
+RestartSec=1
+RestartPreventExitStatus=2
+WatchdogSec=10
+OOMScoreAdjust=-900
+LimitMEMLOCK=367001600
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_IPC_LOCK
+RuntimeDirectory=styx
+
+[Install]
+WantedBy=multi-user.target

@@ -22,6 +22,7 @@
 
 #include <array>
 #include <expected>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -137,9 +138,28 @@ HandshakeEngine::HandshakeEngine(crypto::LockedArray<Secrets> secrets,
     , rng_(&rng)
     , indices_(&indices)
     , sessions_(&sessions)
+    , index_policy_(config.index_policy)
     , limiter_(config.rate_limit, rng)
 {
     peers_.reserve(peer_secrets_.capacity());
+}
+
+std::optional<u32> HandshakeEngine::allocate_index(PeerId peer) noexcept
+{
+    if (index_policy_.accepts == nullptr) {
+        return indices_->allocate();
+    }
+    // The table's filter sees only the index; bind the peer for this call.
+    struct Bound {
+        IndexPolicy const* policy;
+        PeerId peer;
+    };
+    Bound const bound{.policy = &index_policy_, .peer = peer};
+    auto const accepts = [](void const* ctx, u32 index) noexcept {
+        auto const* b = static_cast<Bound const*>(ctx);
+        return b->policy->accepts(b->policy->ctx, b->peer, index);
+    };
+    return indices_->allocate(IndexTable::Filter{.accepts = accepts, .ctx = &bound});
 }
 
 crypto::X25519PublicKey const& HandshakeEngine::public_key() const noexcept
@@ -211,7 +231,7 @@ HandshakeEngine::create_initiation(PeerId peer_id, MonoTime now, WallTime wall) 
         indices_->release(ps.pending.sender_index);
         ps.pending.wipe();
     }
-    auto const index = indices_->allocate();
+    auto const index = allocate_index(peer_id);
     if (!index) {
         return std::unexpected(HandshakeError::no_index);
     }
@@ -285,7 +305,7 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
         return drop(DropReason::flood);
     }
     // Step 10: message 2 (two more DHs) and the new keypair.
-    auto const allocated = indices_->allocate();
+    auto const allocated = allocate_index(found->second);
     if (!allocated) {
         return drop(DropReason::no_index);
     }
