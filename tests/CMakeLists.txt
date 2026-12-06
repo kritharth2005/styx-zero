@@ -91,6 +91,11 @@ target_link_libraries(styx_os_test PRIVATE styx::os)
 # Feature 2 M1 and M2: rings, doorbells, seqlock, buffer pool, timer wheel.
 # The stress tests are the M1 gate under TSan (4 producers, 10^7 items; no
 # torn endpoint read); the wheel's model and jump tests are the M2 gate.
+# Feature 3: the lifecycle automaton, with no engine (§11.1).
+styx_add_test_executable(styx_lifecycle_test
+    lifecycle/table_test.cpp)
+target_link_libraries(styx_lifecycle_test PRIVATE styx::lifecycle)
+
 styx_add_test_executable(styx_rt_test
     rt/buffer_pool_test.cpp
     rt/mpsc_ring_test.cpp
