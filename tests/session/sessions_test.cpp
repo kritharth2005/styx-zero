@@ -475,7 +475,9 @@ TEST(SessionsTest, OnlyANewHighestCounterIsAnEndpointCandidate)
     EXPECT_FALSE(commit_of(1).endpoint_candidate) << "reordered, not newer";
 }
 
-TEST(SessionsTest, RekeyWantedOnlyForTheInitiatorAfterTheLimits)
+// The age rules are WireGuard's: strictly older than 120 s on send and
+// 165 s on receive, initiator only (decision 0031).
+TEST(SessionsTest, RekeyWantedByAgeOnlyForTheInitiatorPastTheLimits)
 {
     Link l;
     (void)l.handshake(t0);
@@ -484,11 +486,11 @@ TEST(SessionsTest, RekeyWantedOnlyForTheInitiatorAfterTheLimits)
         Tx tx(ipv4_packet(40));
         return t.encrypt(peer0, std::span{&tx.pkt, 1}, mtu, now);
     };
-    EXPECT_FALSE(send_at(*l.a.table, t0 + (119 * ns_per_s)).rekey_wanted);
-    EXPECT_TRUE(send_at(*l.a.table, t0 + (120 * ns_per_s)).rekey_wanted);
-    // Receive side: 165 s, initiator only.
+    EXPECT_FALSE(send_at(*l.a.table, t0 + (120 * ns_per_s)).rekey_wanted) << "exactly 120 s";
+    EXPECT_TRUE(send_at(*l.a.table, t0 + (120 * ns_per_s) + 1).rekey_wanted);
+    // Receive side: past 165 s, initiator only.
     Tx tx(ipv4_packet(40));
-    MonoTime const t165 = t0 + (165 * ns_per_s);
+    MonoTime const t165 = t0 + (165 * ns_per_s) + 1;
     ASSERT_EQ(l.b.table->encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t165).status,
               SendStatus::no_usable_keypair); // b has not confirmed yet: it is in next
     (void)send_one(*l.a.table, *l.b.table, {}, t0);
@@ -499,6 +501,42 @@ TEST(SessionsTest, RekeyWantedOnlyForTheInitiatorAfterTheLimits)
     auto rx = l.a.table->decrypt(tx2.wire(), t165);
     ASSERT_TRUE(rx.has_value());
     EXPECT_TRUE(l.a.table->commit(*rx, t165).rekey_wanted);
+}
+
+TEST(SessionsTest, RekeyWantedAtExactly165SecondsIsNotYet)
+{
+    Link l;
+    (void)l.handshake(t0);
+    RcuReadLock const lock;
+    (void)send_one(*l.a.table, *l.b.table, {}, t0); // b confirms: current
+    Tx tx(ipv4_packet(40));
+    MonoTime const t165 = t0 + (165 * ns_per_s);
+    ASSERT_EQ(l.b.table->encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t165).status, SendStatus::ok);
+    auto rx = l.a.table->decrypt(tx.wire(), t165);
+    ASSERT_TRUE(rx.has_value());
+    EXPECT_FALSE(l.a.table->commit(*rx, t165).rekey_wanted);
+}
+
+// The message rule is WireGuard's: either side, once the next counter is
+// past REKEY_AFTER_MESSAGES (decision 0031).
+TEST(SessionsTest, RekeyWantedByMessagesOnEitherSidePastTheLimit)
+{
+    Link l;
+    auto [ka, kb] = l.handshake(t0);
+    RcuReadLock const lock;
+    (void)send_one(*l.a.table, *l.b.table, {}, t0); // b confirms: current
+    auto send = [&](SessionTable& t) {
+        Tx tx(ipv4_packet(40));
+        auto const r = t.encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t0);
+        EXPECT_EQ(r.status, SendStatus::ok);
+        return r.rekey_wanted;
+    };
+    for (Keypair* k : {ka, kb}) {
+        SessionTable& t = k == ka ? *l.a.table : *l.b.table;
+        k->send_counter.store(proto::rekey_after_messages - 1, std::memory_order_relaxed);
+        EXPECT_FALSE(send(t)) << "sends counter 2^60 - 1: the next is 2^60, not past it";
+        EXPECT_TRUE(send(t)) << "sends counter 2^60: the next is past it";
+    }
 }
 
 // §5 counter blocks: a batch reserves its counters with one atomic add and
