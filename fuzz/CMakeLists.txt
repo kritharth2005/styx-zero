@@ -76,3 +76,16 @@ add_test(NAME fuzz_config_10min COMMAND fuzz_config -max_total_time=600 -max_len
 set_tests_properties(fuzz_config_10min PROPERTIES
     LABELS slow TIMEOUT 900
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# The lifecycle automaton (feature 3 §11.4): step() driven from fuzzer bytes
+# through the test simulation, trapping on any violation of P1 to P10.
+styx_add_fuzz_target(fuzz_lifecycle_step lifecycle_fuzz.cpp)
+target_link_libraries(fuzz_lifecycle_step PRIVATE styx::lifecycle)
+# SYSTEM: the simulation is test code under tests/.clang-tidy, not this
+# directory's rules.
+target_include_directories(fuzz_lifecycle_step SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/tests/lifecycle")
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_lifecycle_step")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_lifecycle_step COMMAND fuzz_lifecycle_step -runs=200000 -max_len=512 "${_corpus}")
+set_tests_properties(fuzz_lifecycle_step PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
