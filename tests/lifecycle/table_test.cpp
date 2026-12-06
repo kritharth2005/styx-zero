@@ -382,6 +382,38 @@ TEST(LifecycleTable, PassiveKeepaliveTenSecondsAfterData)
     EXPECT_EQ(p.s.phase, Phase::established) << "a fresh key: no rekey";
 }
 
+// Found by the randomized traces (P7): steady inbound data must not keep
+// pushing the passive keepalive later.
+TEST(LifecycleTable, PassiveKeepaliveCountsFromTheFirstUnansweredData)
+{
+    Peer p = Peer::established();
+    p.o.rx_data = at_s(1);
+    p.o.rx_any = at_s(1);
+    p.now = at_s(1);
+    p.feed(Input{.kind = InputKind::activity, .wake = wake_rx});
+    for (i64 t = 2; t <= 10; ++t) {
+        p.o.rx_data = at_s(t); // more data, no wake asked for it
+        p.o.rx_any = at_s(t);
+    }
+    p.at(at_s(11));
+    EXPECT_TRUE(p.has(ActionKind::send_keepalive));
+}
+
+TEST(LifecycleTable, ASendDisarmsThePassiveKeepalive)
+{
+    Peer p = Peer::established();
+    p.o.rx_data = at_s(1);
+    p.o.rx_any = at_s(1);
+    p.now = at_s(1);
+    p.feed(Input{.kind = InputKind::activity, .wake = wake_rx});
+    EXPECT_NE(p.s.wake_wanted & wake_tx, 0) << "asks to hear about the next send";
+    p.now = at_s(3);
+    p.o.tx_data = at_s(3);
+    p.feed(Input{.kind = InputKind::activity, .wake = wake_tx});
+    p.at(at_s(11));
+    EXPECT_FALSE(p.has(ActionKind::send_keepalive));
+}
+
 TEST(LifecycleTable, PassiveKeepaliveNotAfterAReceivedKeepalive)
 {
     Peer p = Peer::established();
@@ -439,6 +471,20 @@ TEST(LifecycleTable, AlwaysOnProbesASilentPeer)
 TEST(LifecycleTable, OnDemandNeverProbes)
 {
     Peer p = Peer::established(Intent::on_demand);
+    p.at(at_s(60));
+    EXPECT_EQ(p.s.phase, Phase::established);
+    EXPECT_FALSE(p.has(ActionKind::request_initiation));
+}
+
+// Found by the randomized traces: a responder-only always-on peer with no
+// endpoint must not find the probe due forever.
+TEST(LifecycleTable, ProbeNeedsAnEndpoint)
+{
+    Peer p = Peer::enabled(Intent::always_on, false);
+    p.result(InputKind::responder_complete);
+    p.install_key(false);
+    p.feed(InputKind::next_promoted);
+    ASSERT_EQ(p.s.phase, Phase::established);
     p.at(at_s(60));
     EXPECT_EQ(p.s.phase, Phase::established);
     EXPECT_FALSE(p.has(ActionKind::request_initiation));

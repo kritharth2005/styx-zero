@@ -93,8 +93,17 @@ target_link_libraries(styx_os_test PRIVATE styx::os)
 # torn endpoint read); the wheel's model and jump tests are the M2 gate.
 # Feature 3: the lifecycle automaton, with no engine (§11.1).
 styx_add_test_executable(styx_lifecycle_test
-    lifecycle/table_test.cpp)
+    lifecycle/table_test.cpp
+    lifecycle/property_test.cpp)
 target_link_libraries(styx_lifecycle_test PRIVATE styx::lifecycle)
+# The spec's 10^6 randomized traces (§11.1), about 4 minutes in the release
+# preset; every other run (and every other preset) does 2,000.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
+    add_test(NAME LifecycleProperties.MillionTraces
+        COMMAND styx_lifecycle_test --gtest_filter=LifecycleProperties.*)
+    set_tests_properties(LifecycleProperties.MillionTraces PROPERTIES
+        ENVIRONMENT STYX_LIFECYCLE_TRACES=1000000 TIMEOUT 1200 LABELS lifecycle-long)
+endif()
 
 styx_add_test_executable(styx_rt_test
     rt/buffer_pool_test.cpp

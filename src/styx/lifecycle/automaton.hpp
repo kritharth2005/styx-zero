@@ -116,6 +116,7 @@ struct State {
     MonoTime last_hs_seen = never; // last authenticated handshake message from the peer
     MonoTime unresponsive_since = never;
     MonoTime stale_for = never; // the tx_first_since_rx the jitter was drawn for
+    MonoTime ka_from = never;   // first rx_data seen after the last send (passive keepalive)
 };
 static_assert(sizeof(State) <= 128, "§3.1: two cache lines");
 

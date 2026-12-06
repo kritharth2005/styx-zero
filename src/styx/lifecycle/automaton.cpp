@@ -558,19 +558,32 @@ void established_conditions(Conditions& c, State& s, Observed const& o, Entropy&
         c.wake |= wake_tx;
     }
     // Probe (always-on): nothing authenticated received for PROBE_AFTER.
-    if (s.intent == Intent::always_on && s.config.probe_after_s != 0) {
+    // Like the stale rule it needs an endpoint to initiate to: a responder
+    // that learned none would otherwise find it due forever.
+    if (s.intent == Intent::always_on && s.config.probe_after_s != 0 && o.endpoint) {
         MonoTime const base = later(heard, s.last_derived);
         set(c, Cond::probe, plus(base, seconds(s.config.probe_after_s)));
     }
 }
 
 // Established and Rekeying with a usable key: the keepalives.
-void keyed_conditions(Conditions& c, State const& s, Observed const& o, MonoTime now) noexcept
+void keyed_conditions(Conditions& c, State& s, Observed const& o, MonoTime now) noexcept
 {
     MonoTime const sent = last_sent(s, o);
-    // Passive keepalive: data received and nothing sent for 10 s.
-    if (known(o.rx_data) && o.rx_data > sent) {
-        set(c, Cond::passive_keepalive, o.rx_data + keepalive_timeout_ns);
+    // Passive keepalive: 10 s after the first data received since the last
+    // send (P7). rx_data is the latest receive, so the first one is
+    // remembered: armed from rx_data, it would slide under steady inbound
+    // data and never fire. WAKE_RX makes the first observation exact;
+    // WAKE_TX while armed lets a send that answers the data disarm it
+    // (decision 0034). A receive in the same tick as a send cannot be
+    // ordered against it, so it counts as unanswered: the cost is at most
+    // one extra keepalive, where the other choice could send nothing.
+    if (known(o.rx_data) && o.rx_data >= sent) {
+        if (!known(s.ka_from) || s.ka_from < sent || s.ka_from > o.rx_data) {
+            s.ka_from = o.rx_data;
+        }
+        set(c, Cond::passive_keepalive, s.ka_from + keepalive_timeout_ns);
+        c.wake |= wake_tx;
     } else {
         c.wake |= wake_rx;
     }
