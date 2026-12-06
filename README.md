@@ -25,23 +25,19 @@ When finished, Styx will have two programs:
 
 ## Status
 
-Styx is built one feature at a time. **Feature 1, the wire protocol and
-cryptographic sessions, is current.** It is a library (`styx::crypto`,
-`styx::proto`, `styx::session`) with its tests, fuzzers, benchmark and an
-interop harness. Neither program exists yet.
+Styx is built one feature at a time.
 
-| Milestone | Contents | State |
+| Feature | Contents | State |
 |---|---|---|
-| M0 | CMake presets, CI, vendored HACL\* and liburcu | done |
-| M1 | Python reference implementation and golden vectors | done |
-| M2 | Crypto wrappers over HACL\*, EverParse message validators | done |
-| M3 | Handshake, cookies, responder DoS pipeline | done |
-| M4 | Keypair slots, send and receive paths, replay window | done |
-| M5 | Interop with kernel WireGuard and wireguard-go in network namespaces | implemented, CI job being brought to green |
+| 1 | Wire protocol and cryptographic sessions: the `styx::crypto`, `styx::proto` and `styx::session` library, golden vectors, fuzzers, interop with kernel WireGuard and wireguard-go | done |
+| 2 | Engine runtime skeleton: the `styx-engine` daemon's threads, rings, timer wheel, buffer pool, receive steering, crash-only startup, liveness checking and release audit. It runs real tunnels against stock WireGuard, with interim plain I/O and a config file | done |
+| 3 | Peer lifecycle and timers | next, not designed yet |
 
-Later features are the engine runtime, peer timers, data-plane I/O, the
-parallel crypto pipeline, MTU discovery, the kill switch and routing,
-persistence, the control socket, and observability. They are listed in
+The `styx` client does not exist yet.
+
+Later features are data-plane I/O, the parallel crypto pipeline, MTU
+discovery, the kill switch and routing, persistence, the control socket,
+and observability. They are listed in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Building
