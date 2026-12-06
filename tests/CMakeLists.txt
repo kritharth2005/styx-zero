@@ -93,6 +93,7 @@ target_link_libraries(styx_os_test PRIVATE styx::os)
 # torn endpoint read); the wheel's model and jump tests are the M2 gate.
 # Feature 3: the lifecycle automaton, with no engine (§11.1).
 styx_add_test_executable(styx_lifecycle_test
+    lifecycle/conformance_test.cpp
     lifecycle/table_test.cpp
     lifecycle/property_test.cpp)
 target_link_libraries(styx_lifecycle_test PRIVATE styx::lifecycle)
