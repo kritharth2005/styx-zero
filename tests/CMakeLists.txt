@@ -96,6 +96,17 @@ styx_add_test_executable(styx_lifecycle_test
     lifecycle/table_test.cpp
     lifecycle/property_test.cpp)
 target_link_libraries(styx_lifecycle_test PRIVATE styx::lifecycle)
+# The differential test (§11.1): the C++ writes randomized traces, the
+# Python reference model (written from the document only) replays them and
+# must produce the same actions and deadlines at every step.
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+add_executable(styx_lifecycle_trace_dump lifecycle/trace_dump.cpp)
+styx_target_defaults(styx_lifecycle_trace_dump)
+target_link_libraries(styx_lifecycle_trace_dump PRIVATE styx::lifecycle)
+add_test(NAME LifecycleDifferential
+    COMMAND sh -c "$<TARGET_FILE:styx_lifecycle_trace_dump> 1 300 lifecycle-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/lifecycle-model/replay.py lifecycle-traces.txt"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
 # The spec's 10^6 randomized traces (§11.1), about 4 minutes in the release
 # preset; every other run (and every other preset) does 2,000.
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")

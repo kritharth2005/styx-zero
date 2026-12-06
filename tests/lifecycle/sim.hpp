@@ -20,6 +20,7 @@
 #include "styx/lifecycle/constants.hpp"
 #include "styx/lifecycle/events.hpp"
 #include "styx/lifecycle/schedule.hpp"
+#include "trace_format.hpp"
 
 #include <algorithm>
 #include <array>
@@ -145,6 +146,15 @@ public:
     }
 
     void set_intent(Intent x) { deliver(Input{.kind = InputKind::set_intent, .intent = x}); }
+
+    // Records every step to `out` in the trace format (trace_format.hpp),
+    // for the differential test. Call before the first step.
+    void record_to(std::string* out)
+    {
+        record_ = out;
+        *record_ += "peer " + std::to_string(s_.config.persistent_keepalive_s) + " " +
+                    std::to_string(s_.config.probe_after_s) + "\n";
+    }
 
     // --- the environment -----------------------------------------------------
 
@@ -301,11 +311,11 @@ private:
     {
         return a.phase == b.phase && a.intent == b.intent && a.epoch == b.epoch &&
                a.attempts == b.attempts && a.backoff_k == b.backoff_k && a.retrying == b.retrying &&
-               a.slots_residue == b.slots_residue &&
-               a.pending_residue == b.pending_residue && a.unresponsive == b.unresponsive &&
-               a.last_init == b.last_init && a.next_retry == b.next_retry &&
-               a.last_derived == b.last_derived && a.last_ka_sent == b.last_ka_sent &&
-               a.wake_wanted == b.wake_wanted && a.ka_from == b.ka_from;
+               a.slots_residue == b.slots_residue && a.pending_residue == b.pending_residue &&
+               a.unresponsive == b.unresponsive && a.last_init == b.last_init &&
+               a.next_retry == b.next_retry && a.last_derived == b.last_derived &&
+               a.last_ka_sent == b.last_ka_sent && a.wake_wanted == b.wake_wanted &&
+               a.ka_from == b.ka_from;
     }
 
     void fail(std::string what)
@@ -340,8 +350,13 @@ private:
             v = static_cast<u16>(rng_.next());
         }
         entropy_.used = 0;
+        Observed const seen = o_;
+        Entropy const drawn = entropy_;
         last_ = step(s_, in, now_, o_, entropy_);
         deadline_ = last_.deadline;
+        if (record_ != nullptr) {
+            append_step(*record_, in, now_, seen, drawn, last_);
+        }
         apply(prev, in);
         check_step(prev, in);
         check_time_bounds();
@@ -552,6 +567,7 @@ private:
     StepResult last_{};
     MonoTime deadline_ = never;
     Violation bad_{};
+    std::string* record_ = nullptr;
     Input last_in_{};
     Phase prev_phase_ = Phase::disabled;
     u64 steps_ = 0;

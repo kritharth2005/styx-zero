@@ -125,8 +125,8 @@ enum class ActionKind : u8 {
     request_initiation, // arg: 1 = retry
     send_keepalive,     // arg: 1 = to the source of the result being handled
     zero_keys,          // arg: zero_arg_slots and/or zero_arg_pending
-    disable_peer, // publish disabled; the handshake thread retires everything
-    enable_peer,  // publish enabled
+    disable_peer,       // publish disabled; the handshake thread retires everything
+    enable_peer,        // publish enabled
     purge_staged,
     ring_doorbells,
     clear_source_address,
