@@ -707,6 +707,36 @@ TEST(LifecycleTable, AnUnconfirmedResponseGoesIdleAfter540Seconds)
     EXPECT_TRUE(p.has(ActionKind::purge_staged));
 }
 
+// Settle after zeroing (decision 0034): an on-demand peer sent to Idle stays
+// there until something wants a key; an always-on one reconnects at once.
+// Both have an endpoint here, so the difference is the intent alone (the
+// always-on responder learned it after answering, as roaming will in M4).
+TEST(LifecycleTable, OnlyAnAlwaysOnPeerReconnectsAfterTheWaitForNothingRule)
+{
+    for (Intent const x : {Intent::on_demand, Intent::always_on}) {
+        Peer p = Peer::enabled(x, false);
+        p.result(InputKind::responder_complete);
+        ASSERT_EQ(p.s.phase, Phase::connecting);
+        ASSERT_FALSE(p.s.retrying);
+        p.o.endpoint = true;
+        p.to_deadline();
+        ASSERT_EQ(p.now, at_s(540));
+        ASSERT_TRUE(p.zeroed(zero_arg_slots));
+        if (x == Intent::on_demand) {
+            EXPECT_EQ(p.s.phase, Phase::idle);
+            EXPECT_FALSE(p.has(ActionKind::request_initiation));
+            EXPECT_FALSE(known(p.last.deadline)) << "nothing armed: no reconnect later either";
+            p.at(at_s(5000));
+            EXPECT_FALSE(p.has(ActionKind::request_initiation));
+            EXPECT_EQ(p.s.phase, Phase::idle);
+        } else {
+            EXPECT_EQ(p.s.phase, Phase::connecting);
+            EXPECT_TRUE(p.initiated(false));
+            EXPECT_TRUE(p.has(ActionKind::purge_staged)) << "Idle first, then Init";
+        }
+    }
+}
+
 // Decision 0031 (owner decision 3): a peer that never completes a handshake
 // still has its pending state zeroed 540 s after its last initiation.
 TEST(LifecycleTable, APeerThatNeverCompletesIsZeroedAfterItsLastInitiation)
