@@ -74,6 +74,8 @@ std::string_view drop_name(session::DropReason r) noexcept
         return "no_index";
     case R::no_keypair:
         return "no_keypair";
+    case R::refused:
+        return "refused";
     }
     return "?";
 }

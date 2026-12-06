@@ -139,6 +139,7 @@ HandshakeEngine::HandshakeEngine(crypto::LockedArray<Secrets> secrets,
     , indices_(&indices)
     , sessions_(&sessions)
     , index_policy_(config.index_policy)
+    , install_gate_(config.install_gate)
     , limiter_(config.rate_limit, rng)
 {
     peers_.reserve(peer_secrets_.capacity());
@@ -252,6 +253,17 @@ HandshakeEngine::create_initiation(PeerId peer_id, MonoTime now, WallTime wall) 
     return msg;
 }
 
+bool HandshakeEngine::cancel_pending(PeerId peer_id) noexcept
+{
+    auto& ps = *peers_.at(static_cast<usize>(peer_id)).secrets;
+    if (!ps.pending.active) {
+        return false;
+    }
+    indices_->release(ps.pending.sender_index);
+    ps.pending.wipe();
+    return true;
+}
+
 Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddress const& src,
                                        bool under_load, MonoTime now) noexcept
 {
@@ -303,6 +315,13 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
     // Step 9: at most one accepted initiation per peer per 20 ms.
     if (peer.has_last_initiation && now - peer.last_initiation < flood_interval_ns) {
         return drop(DropReason::flood);
+    }
+    // Feature 3 §6.4: a disabled peer's initiation gets no reply, and
+    // changes nothing (its timestamp is not recorded).
+    if (!install_allowed(found->second, false)) {
+        Outcome o = drop(DropReason::refused);
+        o.peer = found->second;
+        return o;
     }
     // Step 10: message 2 (two more DHs) and the new keypair.
     auto const allocated = allocate_index(found->second);
@@ -371,6 +390,15 @@ Outcome HandshakeEngine::on_response(std::span<u8 const> datagram, SourceAddress
     }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): position in peers_
     o.peer = static_cast<PeerId>(peer - peers_.data());
+    // Feature 3 §6.4: the initiation was cancelled while it was in flight.
+    // The pending handshake is consumed; the session keys are wiped on
+    // return (WorkGuard).
+    if (!install_allowed(o.peer, true)) {
+        indices_->release(index);
+        o.kind = Outcome::Kind::drop;
+        o.reason = DropReason::refused;
+        return o;
+    }
     // The keypair becomes current (§4.2). If the slab is full, the handshake
     // is lost (its state was consumed) and its index is released; the caller
     // retries as after any failed handshake.

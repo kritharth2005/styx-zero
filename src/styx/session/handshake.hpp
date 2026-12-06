@@ -58,6 +58,7 @@ enum class DropReason : u8 {
     unknown_index,     // no pending handshake for receiver_index
     no_index,          // step 10: the index table is full (§4.3: fail cleanly)
     no_keypair,        // step 10: the keypair slab is full (§4.3: fail cleanly)
+    refused,           // the install gate said no (feature 3 §6.4); `peer` is set
 };
 
 struct Outcome {
@@ -90,9 +91,23 @@ struct IndexPolicy {
     void const* ctx = nullptr; // not owned; outlives the engine
 };
 
+// Whether a completed handshake may install its keypair (feature 3 §6.4):
+// the engine's handshake thread refuses initiations from a disabled peer,
+// and a response to an initiation cancelled by a newer epoch. Asked after
+// the message is authenticated and fresh, before anything is drawn,
+// allocated, installed or sent. `initiator`: the message is a response to
+// our initiation. On refusal the message is dropped with `refused`; a
+// response's pending handshake is consumed (its index released, its keys
+// wiped). No function: every install is allowed.
+struct InstallGate {
+    bool (*allows)(void const* ctx, PeerId peer, bool initiator) noexcept = nullptr;
+    void const* ctx = nullptr; // not owned; outlives the engine
+};
+
 struct HandshakeConfig {
     RateLimiterConfig rate_limit{};
     IndexPolicy index_policy{};
+    InstallGate install_gate{};
 };
 
 class HandshakeEngine {
@@ -128,6 +143,11 @@ public:
     // table is full.
     [[nodiscard]] std::expected<std::array<u8, proto::initiation_size>, HandshakeError>
     create_initiation(PeerId peer_id, MonoTime now, WallTime wall) noexcept;
+
+    // Destroys the peer's pending initiation, if any: its index is released
+    // and its secrets wiped, so a response to it finds nothing (feature 3
+    // §6.4, ZeroKeys{pending}). True if there was one.
+    bool cancel_pending(PeerId peer_id) noexcept;
 
     // Responder pipeline (§3) for a datagram classified as type 1.
     [[nodiscard]] Outcome on_initiation(std::span<u8 const> datagram, SourceAddress const& src,
@@ -212,6 +232,11 @@ private:
                     crypto::LockedArray<PeerSecrets> peer_secrets, HandshakeConfig config,
                     RandomSource& rng, IndexTable& indices, SessionTable& sessions);
 
+    [[nodiscard]] bool install_allowed(PeerId peer, bool initiator) const noexcept
+    {
+        return install_gate_.allows == nullptr ||
+               install_gate_.allows(install_gate_.ctx, peer, initiator);
+    }
     [[nodiscard]] Secrets& secrets() noexcept { return secrets_[0]; }
     [[nodiscard]] Secrets const& secrets() const noexcept { return secrets_[0]; }
 
@@ -228,6 +253,7 @@ private:
     IndexTable* indices_;                           // not owned; outlives the engine
     SessionTable* sessions_;                        // not owned; outlives the engine
     IndexPolicy index_policy_;
+    InstallGate install_gate_;
     RateLimiter limiter_;
     std::vector<Peer> peers_; // fixed after configuration; PeerId is the position
     std::unordered_map<crypto::X25519PublicKey, PeerId, KeyHash> by_static_;
