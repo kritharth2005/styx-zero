@@ -394,11 +394,11 @@ public:
             h ^= v + 0x9e37'79b9'7f4a'7c15ULL + (h << 6U) + (h >> 2U);
         };
         auto bucket = [&](i64 d) {
-            u64 b = 0;
+            usize b = 0;
             while (b < edges.size() && d >= edges.at(b)) {
                 ++b;
             }
-            mix(b);
+            mix(static_cast<u64>(b));
         };
         auto since = [&](MonoTime x) {
             if (known(x)) {

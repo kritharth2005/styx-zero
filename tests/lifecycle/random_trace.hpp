@@ -22,7 +22,7 @@ inline Sim random_sim(u64 seed)
     Rng pick(seed ^ 0xa5a5'5a5a'1234'5678ULL);
     Config cfg;
     constexpr std::array<u16, 4> keepalives{25, 1, 0, 0};
-    cfg.persistent_keepalive_s = keepalives.at(pick.below(keepalives.size()));
+    cfg.persistent_keepalive_s = keepalives.at(static_cast<usize>(pick.below(keepalives.size())));
     if (pick.chance(4)) {
         cfg.probe_after_s = static_cast<u16>(pick.below(3) * 20);
     }
