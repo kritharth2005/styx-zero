@@ -102,40 +102,73 @@ private:
     }
     [[nodiscard]] session::HandshakeEngine& engine() const noexcept { return *rt_.handshake; }
 
-    // Control's requests. True if any was served.
+    // Control's requests (feature 3 §6.4). True if any was served.
     bool serve_requests() noexcept
     {
         bool any = false;
         HandshakeRequest req;
         while (rt_.requests->try_pop(req)) {
             any = true;
+            PeerId const peer{req.peer};
+            PeerControl& c = rt_.peers->control(peer);
+            // Taken: control may queue another of this kind from here on.
+            c.queued.fetch_and(static_cast<u8>(~request_bit(req.kind)), std::memory_order_acq_rel);
             switch (req.kind) {
             case RequestKind::initiate:
-                initiate(PeerId{req.peer});
+                initiate(peer, c);
                 break;
-            case RequestKind::zero_keys:
-                rt_.sessions->retire_all(PeerId{req.peer});
+            // Destroying is never wrong (the automaton re-reads the slots
+            // at every step), so these run whatever their epoch: a Disable
+            // followed at once by an enable must still retire every slot
+            // (decision 0036).
+            case RequestKind::zero_slots:
+                rt_.sessions->retire_all(peer);
+                break;
+            case RequestKind::zero_pending:
+                (void)engine().cancel_pending(peer);
+                break;
+            case RequestKind::disable:
+                (void)engine().cancel_pending(peer);
+                rt_.sessions->retire_all(peer);
                 break;
             }
         }
         return any;
     }
 
-    void initiate(PeerId peer) noexcept
+    // The latest initiation control wants is for initiate_epoch: queued
+    // requests of one kind are merged, so the request's own epoch may be
+    // older. It is ignored unless that epoch is still the published one.
+    void initiate(PeerId peer, PeerControl const& c) noexcept
     {
-        PeerActivity& act = rt_.peers->activity(peer);
-        act.initiation_requested.store(0, std::memory_order_relaxed);
-        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
+        u32 const epoch = c.initiate_epoch.load(std::memory_order_acquire);
         HandshakeResult res{.kind = HandshakeEvent::initiation_failed,
                             .needs_confirmation = false,
-                            .detail = 0,
-                            .peer = static_cast<u32>(peer)};
-        if (to.sin6_family != 0) {
-            auto const msg = engine().create_initiation(peer, rt::clock_now(), os::realtime_now());
-            u32 const owner = rt_.peers->immutable(peer).owner;
-            if (msg && os::send_one(rt_.worker(owner).udp.get(), *msg, to)) {
-                res.kind = HandshakeEvent::initiation_sent;
-            }
+                            .detail = static_cast<u8>(InitiationFailure::cancelled),
+                            .peer = static_cast<u32>(peer),
+                            .epoch = epoch};
+        if (epoch != c.epoch.load(std::memory_order_acquire) ||
+            c.enabled.load(std::memory_order_acquire) == 0) {
+            return; // cancelled before it was sent: nothing to report
+        }
+        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
+        if (to.sin6_family == 0) {
+            res.detail = static_cast<u8>(InitiationFailure::no_endpoint);
+            report(res);
+            return;
+        }
+        auto const msg = engine().create_initiation(peer, rt::clock_now(), os::realtime_now());
+        if (!msg) {
+            res.detail = static_cast<u8>(InitiationFailure::slab_full);
+            report(res);
+            return;
+        }
+        rt_.gate.initiated_epoch.at(static_cast<usize>(peer)) = epoch;
+        u32 const owner = rt_.peers->immutable(peer).owner;
+        if (os::send_one(rt_.worker(owner).udp.get(), *msg, to)) {
+            res.kind = HandshakeEvent::initiation_sent;
+        } else {
+            res.detail = static_cast<u8>(InitiationFailure::send_failed);
         }
         report(res);
     }
@@ -184,9 +217,36 @@ private:
         HandshakeResult res{.kind = HandshakeEvent::dropped,
                             .needs_confirmation = false,
                             .detail = static_cast<u8>(o.reason),
-                            .peer = static_cast<u32>(o.peer)};
+                            .peer = static_cast<u32>(o.peer),
+                            .epoch = 0,
+                            .source = job.source};
         switch (o.kind) {
         case Outcome::Kind::drop:
+            switch (o.reason) {
+            case session::DropReason::no_index:
+            case session::DropReason::no_keypair:
+                // Authenticated, then failed for want of a slot: still a
+                // message heard from the peer (feature 3 HandshakeSeen).
+                if (*type == proto::MessageType::response) {
+                    res.kind = HandshakeEvent::initiation_failed;
+                    res.detail = static_cast<u8>(InitiationFailure::slab_full);
+                    res.epoch = rt_.gate.initiated_epoch.at(static_cast<usize>(o.peer));
+                    report(res);
+                }
+                res.kind = HandshakeEvent::seen;
+                break;
+            case session::DropReason::refused:
+                // A disabled peer, or a response to a cancelled initiation:
+                // control discards both (its epoch or phase has moved on).
+                if (*type == proto::MessageType::response) {
+                    res.kind = HandshakeEvent::initiation_failed;
+                    res.detail = static_cast<u8>(InitiationFailure::cancelled);
+                    res.epoch = rt_.gate.initiated_epoch.at(static_cast<usize>(o.peer));
+                }
+                break;
+            default:
+                break;
+            }
             break;
         case Outcome::Kind::send_cookie_reply:
             (void)os::send_one(fd, o.cookie_reply, job.source);
@@ -195,10 +255,12 @@ private:
         case Outcome::Kind::send_response:
             (void)os::send_one(fd, o.response, job.source);
             res.kind = HandshakeEvent::responded;
+            res.epoch = rt_.peers->control(o.peer).epoch.load(std::memory_order_acquire);
             break;
         case Outcome::Kind::session_established:
             res.kind = HandshakeEvent::established;
             res.needs_confirmation = o.needs_confirmation;
+            res.epoch = rt_.gate.initiated_epoch.at(static_cast<usize>(o.peer));
             // A keypair that can send: workers retry their staged packets.
             rt_.ring_workers();
             break;

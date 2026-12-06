@@ -12,6 +12,8 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/secret.hpp"
 #include "styx/crypto/x25519.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/constants.hpp"
 #include "styx/session/allowed_ips.hpp"
 
 #include <netinet/in.h>
@@ -32,6 +34,10 @@ struct PeerConfig {
     // IPv4 endpoints in IPv4-mapped form, for the dual-stack sockets.
     std::optional<sockaddr_in6> endpoint;
     u16 persistent_keepalive_s = 0; // 0: off
+    // Feature 3 §10.1, [StyxPeer]. Roam is parsed now and acted on in M4.
+    lifecycle::Intent intent = lifecycle::Intent::on_demand;
+    u16 probe_after_s = lifecycle::default_probe_after_s; // always-on only; 0: off
+    bool roam = true;
 };
 
 struct EngineConfig {

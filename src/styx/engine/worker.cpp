@@ -406,7 +406,7 @@ private:
         PeerActivity& act = peers().activity(peer);
         u32 const tick = tick_of(now_);
         if (c.authenticated) {
-            store_tick(act.last_rx, tick);
+            touch(act, act.last_rx, tick, peer, lifecycle::wake_rx);
         }
         if (c.endpoint_candidate) {
             roam(peer, from);
@@ -419,7 +419,7 @@ private:
         }
         switch (c.kind) {
         case CommitKind::deliver: {
-            store_tick(act.last_data_rx, tick);
+            touch(act, act.last_data_rx, tick, peer, lifecycle::wake_rx);
             counters().rx_data.add();
             deliver_.at(deliver_n_++) = Delivery{.buf = b, .packet = c.packet};
             return;
@@ -581,10 +581,7 @@ private:
             send_staged(peer); // packets staged earlier go first
         }
         if (!staging_.empty(static_cast<u32>(peer))) {
-            for (usize k = 0; k < count; ++k) {
-                stage(peer, tun_buf_.at(group_.at(k)), tun_len_.at(group_.at(k)));
-            }
-            want_handshake(peer, WantReason::staged);
+            stage_group(peer, count);
             return;
         }
         for (usize k = 0; k < count; ++k) {
@@ -593,11 +590,26 @@ private:
         }
         if (!encrypt_and_queue(peer, *to, count,
                                [&](usize k) { return tun_buf_.at(group_.at(k)); })) {
-            for (usize k = 0; k < count; ++k) {
-                stage(peer, tun_buf_.at(group_.at(k)), tun_len_.at(group_.at(k)));
-            }
-            want_handshake(peer, WantReason::staged);
+            stage_group(peer, count);
         }
+    }
+
+    // No keypair can send group_[0, count): stage the packets and ask for
+    // a handshake, or, for a disabled peer, drop them (feature 3 §6.6;
+    // checked only here, off the path of packets that have a keypair).
+    void stage_group(PeerId peer, usize count) noexcept
+    {
+        if (peers().control(peer).enabled.load(std::memory_order_relaxed) == 0) {
+            counters().disabled_drop.add(count);
+            for (usize k = 0; k < count; ++k) {
+                pool_.free(tun_buf_.at(group_.at(k)));
+            }
+            return;
+        }
+        for (usize k = 0; k < count; ++k) {
+            stage(peer, tun_buf_.at(group_.at(k)), tun_len_.at(group_.at(k)));
+        }
+        want_handshake(peer, WantReason::staged);
     }
 
     // `buffer` is the packet's whole buffer (pool bytes()).
@@ -621,7 +633,15 @@ private:
         PeerActivity& act = peers().activity(peer);
         u32 const tick = tick_of(now_);
         store_tick(act.last_tx, tick);
-        store_tick(act.last_data_tx, tick);
+        if (act.last_data_tx.load(std::memory_order_relaxed) != tick) {
+            // Feature 3 §3.2: the first data sent since the last receive.
+            // Stored before tx_data, which publishes it (seq_cst in touch).
+            if (!tick_after(act.tx_first_since_rx.load(std::memory_order_relaxed),
+                            act.last_rx.load(std::memory_order_relaxed))) {
+                act.tx_first_since_rx.store(tick, std::memory_order_relaxed);
+            }
+            touch(act, act.last_data_tx, tick, peer, lifecycle::wake_tx);
+        }
         counters().tx_data.add(count);
         u32 dest = no_dest; // added with the first packet that fits
         for (usize k = 0; k < count; ++k) {
@@ -696,7 +716,7 @@ private:
         auto const p = static_cast<u32>(peer);
         if (staging_.empty(p)) {
             staging_.drop_generation(p) =
-                peers().activity(peer).drop_staged_generation.load(std::memory_order_relaxed);
+                peers().control(peer).staged_gen.load(std::memory_order_relaxed);
         }
         counters().staged.add();
         if (auto const dropped = staging_.push(p, b, len)) {
@@ -713,8 +733,7 @@ private:
         while (p != none) {
             u32 const next = staging_.next_peer(p);
             PeerId const peer{p};
-            u32 const gen =
-                peers().activity(peer).drop_staged_generation.load(std::memory_order_relaxed);
+            u32 const gen = peers().control(peer).staged_gen.load(std::memory_order_relaxed);
             if (gen != staging_.drop_generation(p)) {
                 while (!staging_.empty(p)) {
                     counters().staged_dropped.add();
@@ -785,6 +804,28 @@ private:
     }
 
     // --- rare events to control -------------------------------------------
+
+    // Feature 3 §6.2: stores a changed activity tick, then takes the wake
+    // bit for it if control asked for one. Both sides store, then load the
+    // other side's variable, so both use seq_cst (no fences: TSan).
+    void touch(PeerActivity& act, std::atomic<u32>& field, u32 tick, PeerId peer,
+               u8 bit) noexcept
+    {
+        if (field.load(std::memory_order_relaxed) == tick) {
+            return;
+        }
+        field.store(tick, std::memory_order_seq_cst);
+        std::atomic<u8>& wake = act.wake;
+        if ((wake.load(std::memory_order_seq_cst) & bit) == 0 ||
+            (wake.fetch_and(static_cast<u8>(~bit), std::memory_order_seq_cst) & bit) == 0) {
+            return;
+        }
+        // An edge is not raised again by the next packet: if the ring is
+        // full, give the bit back so the next tick change retries.
+        if (!event(WorkerEventKind::activity, peer, bit)) {
+            wake.fetch_or(bit, std::memory_order_seq_cst);
+        }
+    }
 
     void want_handshake(PeerId peer, WantReason why) noexcept
     {

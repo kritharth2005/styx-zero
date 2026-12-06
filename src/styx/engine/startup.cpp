@@ -11,6 +11,7 @@
 #include "styx/engine/shared.hpp"
 #include "styx/engine/worker.hpp"
 #include "styx/os/clock.hpp"
+#include "styx/rt/clock.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/error.hpp"
 #include "styx/os/fd.hpp"
@@ -135,6 +136,7 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
     // Step 6: allocation.
     usize const max_peers = cfg.max_peers;
     rt->peers = std::make_unique<PeerTable>(max_peers, cfg.workers);
+    rt->peers->clear_activity(rt::clock_now());
     rt->indices =
         std::make_unique<session::IndexTable>(index_table_live_for(max_peers, cfg.workers), rng);
     auto sessions = session::SessionTable::create({.max_peers = max_peers}, *rt->indices);
@@ -146,10 +148,15 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
     }
     rt->sessions = std::move(*sessions);
     rt->index_policy = session::IndexPolicy{.accepts = &owner_accepts, .ctx = rt->peers.get()};
+    rt->gate.peers = rt->peers.get();
+    rt->gate.initiated_epoch.assign(max_peers, 0);
     auto hs = session::HandshakeEngine::create(
         session::StaticIdentity::from_private(cfg.private_key.bytes()),
-        session::HandshakeConfig{.rate_limit = {}, .index_policy = rt->index_policy}, rng,
-        *rt->indices, *rt->sessions);
+        session::HandshakeConfig{
+            .rate_limit = {},
+            .index_policy = rt->index_policy,
+            .install_gate = {.allows = &InstallGateState::allows, .ctx = &rt->gate}},
+        rng, *rt->indices, *rt->sessions);
     if (!hs) {
         std::array<char, 512> msg{};
         usize const n = hs.error().describe(msg);
@@ -176,14 +183,17 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
         im.public_key = pc.public_key;
         im.owner = PeerTable::owner_of(*id, cfg.workers);
         im.persistent_keepalive_s = pc.persistent_keepalive_s;
+        im.intent = pc.intent;
+        im.probe_after_s = pc.probe_after_s;
         if (pc.endpoint) {
             rt->peers->endpoint(*id).store(*pc.endpoint); // before publication (§7)
         }
     }
+    rt->configured_peers = cfg.peers.size();
     rt->routes.finish();
     rt->handshake_jobs = boxed(rt::MpscRing<HandshakeJob>::create(handshake_ring_capacity));
     rt->handshake_results = boxed(rt::SpscRing<HandshakeResult>::create(result_ring_capacity));
-    rt->requests = boxed(rt::SpscRing<HandshakeRequest>::create(2 * max_peers));
+    rt->requests = boxed(rt::SpscRing<HandshakeRequest>::create(request_kinds * max_peers));
     rt->handshake_bell = boxed(rt::Doorbell::create());
     rt->control_bell = boxed(rt::Doorbell::create());
     if (!rt->handshake_jobs || !rt->handshake_results || !rt->requests || !rt->handshake_bell ||

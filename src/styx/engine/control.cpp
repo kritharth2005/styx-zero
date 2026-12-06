@@ -4,7 +4,7 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/exit_code.hpp"
-#include "styx/engine/interim_lifecycle.hpp"
+#include "styx/engine/lifecycle_driver.hpp"
 #include "styx/engine/liveness.hpp"
 #include "styx/engine/log.hpp"
 #include "styx/engine/runtime.hpp"
@@ -129,17 +129,17 @@ u64 sum_rx_drop(Runtime const& rt, usize i) noexcept
 
 } // namespace
 
-class Control final : public LifecycleActions {
+class Control final : public DriverIo {
 public:
     Control(Runtime& r, os::SignalFd const& signals, os::TimerFd timer, os::Epoll epoll,
-            MonoTime now, u64 seed)
+            MonoTime now)
         : rt_(r)
         , signals_(signals)
         , timer_(std::move(timer))
         , epoll_(std::move(epoll))
         , wheel_(now)
         , stats_(&Control::on_stats, this)
-        , lifecycle_(*r.peers, wheel_, *this, seed)
+        , lifecycle_(*r.peers, wheel_, *this)
         , socket_polls_(r.workers)
         , liveness_(1 + r.workers)
         , samples_(1 + r.workers)
@@ -163,7 +163,7 @@ public:
     {
         MonoTime const start = rt::clock_now();
         wheel_.start(stats_, MonoTime{start.ns + ns_per_s});
-        lifecycle_.start(start);
+        lifecycle_.start(rt_.configured_peers, start);
         std::array<epoll_event, 3> ev{};
         std::optional<MonoTime> armed;
         int timeout = 0;
@@ -203,35 +203,37 @@ public:
         }
     }
 
-    // --- LifecycleActions ---------------------------------------------------
+    // --- DriverIo (feature 3 §6) ---------------------------------------------
 
-    void request_initiation(PeerId peer) noexcept override
+    void request(HandshakeRequest const& req) noexcept override
     {
-        if (rt_.peers->activity(peer).initiation_requested.exchange(1, std::memory_order_relaxed) !=
-            0) {
-            return; // one is outstanding (§2 dedup)
+        auto const r = rt_.requests->try_push_notify(req);
+        STYX_ASSERT(r != rt::PushResult::full); // deduplicated per (peer, kind): cannot fill
+        if (r == rt::PushResult::pushed_wake) {
+            rt_.handshake_bell->ring();
         }
-        request(HandshakeRequest{.kind = RequestKind::initiate, .peer = static_cast<u32>(peer)});
     }
 
-    void request_zero_keys(PeerId peer) noexcept override
-    {
-        request(HandshakeRequest{.kind = RequestKind::zero_keys, .peer = static_cast<u32>(peer)});
-    }
+    void ring_workers() noexcept override { rt_.ring_workers(); }
 
-    void drop_staged(PeerId peer) noexcept override
-    {
-        std::atomic<u32>& gen = rt_.peers->activity(peer).drop_staged_generation;
-        gen.store(gen.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-        rt_.ring_workers();
-    }
+    void fill_random(std::span<u8> out) noexcept override { rt_.rng->fill(out); }
 
-    bool send_keepalive(PeerId peer, std::string_view why) noexcept override
+    lifecycle::Keys keys(PeerId peer, MonoTime now) noexcept override
     {
-        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
-        if (to.sin6_family == 0) {
-            return false;
+        session::RcuReadLock const lock;
+        session::Keypair const* k = rt_.sessions->slots(peer).current;
+        if (k == nullptr) {
+            return {};
         }
+        return lifecycle::Keys{
+            .usable = now - k->created < lifecycle::reject_after_time_ns &&
+                      k->send_counter.load(std::memory_order_relaxed) < proto::reject_after_messages,
+            .created = k->created,
+            .we_initiated = k->we_initiated};
+    }
+
+    bool send_keepalive(PeerId peer, sockaddr_in6 const& to, std::string_view why) noexcept override
+    {
         session::TxPacket pkt{.buffer = std::span(keepalive_), .inner_len = 0, .wire_len = 0};
         MonoTime const now = rt::clock_now();
         {
@@ -253,15 +255,9 @@ public:
         return true;
     }
 
+    [[nodiscard]] LifecycleDriver const& lifecycle() const noexcept { return lifecycle_; }
+
 private:
-    void request(HandshakeRequest const& req) const noexcept
-    {
-        auto const r = rt_.requests->try_push_notify(req);
-        STYX_ASSERT(r != rt::PushResult::full);
-        if (r == rt::PushResult::pushed_wake) {
-            rt_.handshake_bell->ring();
-        }
-    }
 
     // An exit code when the engine is to stop.
     std::optional<int> on_signal() noexcept
@@ -300,6 +296,8 @@ private:
         case HandshakeEvent::initiation_failed:
             log_event("initiation-failed", {"peer=", peer});
             break;
+        case HandshakeEvent::seen:
+            break;
         case HandshakeEvent::responded:
             log_event("responded", {"peer=", peer});
             break;
@@ -326,22 +324,29 @@ private:
 
     void on_worker_event(WorkerSlot const& w, WorkerEvent const& e, MonoTime now) noexcept
     {
-        PeerId const peer{e.peer};
         switch (e.kind) {
         case WorkerEventKind::handshake_wanted:
-            lifecycle_.on_handshake_wanted(peer, static_cast<WantReason>(e.detail), now);
+            if (static_cast<WantReason>(e.detail) != WantReason::staged) {
+                log_event("rekey-wanted",
+                          {"peer=", Num(e.peer),
+                           static_cast<WantReason>(e.detail) == WantReason::rekey_on_send
+                               ? " on=send"
+                               : " on=receive"});
+            }
             break;
         case WorkerEventKind::endpoint_changed:
             log_event("endpoint-changed", {"peer=", Num(e.peer), " worker=", Num(w.id)});
             break;
         case WorkerEventKind::promoted:
             log_event("promoted", {"peer=", Num(e.peer), " worker=", Num(w.id)});
-            lifecycle_.on_promoted(peer, now);
             break;
         case WorkerEventKind::pool_exhausted:
             log_event("pool-exhausted", {"worker=", Num(w.id)});
             break;
+        case WorkerEventKind::activity:
+            break;
         }
+        lifecycle_.on_worker_event(e, now);
     }
 
     // Once a second: report new drops and received keepalives from the
@@ -352,6 +357,7 @@ private:
         self.poll_counters();
         self.poll_socket_drops();
         self.check_liveness(now);
+        self.lifecycle_.sweep(now);
         self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
     }
 
@@ -462,7 +468,7 @@ private:
     os::Epoll epoll_;
     rt::TimerWheel wheel_;
     rt::Timer stats_;
-    InterimLifecycle lifecycle_;
+    LifecycleDriver lifecycle_;
     std::array<u8, session::SessionTable::tx_buffer_size(0)> keepalive_{};
     u64 keepalives_tx_ = 0;
     u64 keepalives_rx_ = 0;
@@ -500,13 +506,9 @@ ControlPtr make_control(Runtime& rt, os::SignalFd const& signals) noexcept
         log_error("control", !timer ? timer.error() : epoll.error());
         return nullptr;
     }
-    std::array<u8, sizeof(u64)> seed_bytes{};
-    rt.rng->fill(seed_bytes);
-    u64 seed = 0;
-    std::memcpy(&seed, seed_bytes.data(), sizeof seed);
     ControlPtr control(new Control(rt, signals, std::move(*timer),
                                    std::move(*epoll), // NOLINT(*-owning-memory)
-                                   rt::clock_now(), seed));
+                                   rt::clock_now()));
     if (!control->add_sources()) {
         log({"control: epoll_ctl failed"});
         return nullptr;

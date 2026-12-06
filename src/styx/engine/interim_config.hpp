@@ -9,6 +9,10 @@
 //                comma-separated), Endpoint (IPv4:port or [IPv6]:port, no
 //                host names), PersistentKeepalive (seconds or "off")
 //   [Styx]       InterfaceName, MTU, Workers, MaxPeers, PoolLarge, PoolSmall
+//   [StyxPeer]   (feature 3 §10.1; repeatable, any order) PublicKey
+//                (required, must match a [Peer]), Mode (on-demand,
+//                always-on or disabled), Roam (on or off), ProbeAfter
+//                (seconds, 0 disables). At most one per peer.
 //
 // Section and key names are matched without regard to case, as wg(8)
 // does. '#' and ';' start a comment. Unknown sections and keys are errors,

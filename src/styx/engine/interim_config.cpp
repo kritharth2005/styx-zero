@@ -31,7 +31,7 @@
 namespace styx::engine {
 namespace {
 
-enum class Section : u8 { none, interface, peer, styx };
+enum class Section : u8 { none, interface, peer, styx, styx_peer };
 
 // Bits for "this key was already given in this section".
 enum Key : u16 {
@@ -48,6 +48,9 @@ enum Key : u16 {
     k_max_peers = 1U << 10,
     k_pool_large = 1U << 11,
     k_pool_small = 1U << 12,
+    k_mode = 1U << 13,
+    k_roam = 1U << 14,
+    k_probe_after = 1U << 15,
 };
 
 constexpr std::string_view whitespace = " \t\r";
@@ -255,6 +258,9 @@ private:
         case Section::styx:
             styx_key(f);
             return;
+        case Section::styx_peer:
+            styx_peer_key(f);
+            return;
         }
     }
 
@@ -276,6 +282,9 @@ private:
             section_ = Section::peer;
             cfg_.peers.emplace_back();
             peer_lines_.push_back(line_);
+        } else if (iequals(name, "StyxPeer")) {
+            section_ = Section::styx_peer;
+            styx_peers_.push_back(StyxPeer{.line = line_});
         } else if (iequals(name, "Styx")) {
             if (has_styx_) {
                 fail("a second [Styx] section");
@@ -283,7 +292,7 @@ private:
             has_styx_ = true;
             section_ = Section::styx;
         } else {
-            fail("unknown section (expected [Interface], [Peer] or [Styx])");
+            fail("unknown section (expected [Interface], [Peer], [Styx] or [StyxPeer])");
         }
     }
 
@@ -440,6 +449,79 @@ private:
         }
     }
 
+    // Feature 3 §10.1.
+    void styx_peer_key(Field f)
+    {
+        auto const [key, value] = f;
+        StyxPeer& sp = styx_peers_.back();
+        if (iequals(key, "PublicKey")) {
+            if (once(k_public_key, "PublicKey")) {
+                if (!decode_key(value, sp.public_key)) {
+                    fail("PublicKey must be a 32-byte key in base64 (44 characters)");
+                }
+                sp.has_public_key = true;
+            }
+        } else if (iequals(key, "Mode")) {
+            if (once(k_mode, "Mode")) {
+                if (iequals(value, "on-demand")) {
+                    sp.intent = lifecycle::Intent::on_demand;
+                } else if (iequals(value, "always-on")) {
+                    sp.intent = lifecycle::Intent::always_on;
+                } else if (iequals(value, "disabled")) {
+                    sp.intent = lifecycle::Intent::disabled;
+                } else {
+                    fail("Mode must be on-demand, always-on or disabled");
+                }
+            }
+        } else if (iequals(key, "Roam")) {
+            if (once(k_roam, "Roam")) {
+                if (iequals(value, "on")) {
+                    sp.roam = true;
+                } else if (iequals(value, "off")) {
+                    sp.roam = false;
+                } else {
+                    fail("Roam must be on or off");
+                }
+            }
+        } else if (iequals(key, "ProbeAfter")) {
+            if (once(k_probe_after, "ProbeAfter")) {
+                number(sp.probe_after_s, {.key = "ProbeAfter", .value = value},
+                       {.min = 0, .max = max_u16});
+            }
+        } else {
+            fail("unknown key in [StyxPeer]");
+        }
+    }
+
+    // Each [StyxPeer] onto the [Peer] with its key.
+    void apply_styx_peers()
+    {
+        std::vector<bool> done(cfg_.peers.size(), false);
+        for (StyxPeer const& sp : styx_peers_) {
+            line_ = sp.line;
+            if (!sp.has_public_key) {
+                fail("[StyxPeer] has no PublicKey");
+                return;
+            }
+            usize i = 0;
+            while (i < cfg_.peers.size() && cfg_.peers[i].public_key != sp.public_key) {
+                ++i;
+            }
+            if (i == cfg_.peers.size()) {
+                fail("[StyxPeer] matches no [Peer]");
+                return;
+            }
+            if (done[i]) {
+                fail("a second [StyxPeer] for one peer");
+                return;
+            }
+            done[i] = true;
+            cfg_.peers[i].intent = sp.intent;
+            cfg_.peers[i].roam = sp.roam;
+            cfg_.peers[i].probe_after_s = sp.probe_after_s;
+        }
+    }
+
     void finish()
     {
         if (!has_interface_) {
@@ -477,6 +559,7 @@ private:
                 }
             }
         }
+        apply_styx_peers();
     }
 
     // 2^24 - 1: the pool's BufId slot field (rt::max_pool_slots).
@@ -487,6 +570,15 @@ private:
     u32 seen_ = 0;
     u32 line_ = 0;
     std::vector<u32> peer_lines_;
+    struct StyxPeer {
+        u32 line = 0;
+        crypto::X25519PublicKey public_key{};
+        bool has_public_key = false;
+        lifecycle::Intent intent = lifecycle::Intent::on_demand;
+        bool roam = true;
+        u16 probe_after_s = lifecycle::default_probe_after_s;
+    };
+    std::vector<StyxPeer> styx_peers_;
     bool has_interface_ = false;
     bool has_styx_ = false;
     bool has_private_key_ = false;

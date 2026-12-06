@@ -65,7 +65,11 @@ struct Runtime {
     session::IndexPolicy index_policy{};
 
     std::unique_ptr<PeerTable> peers;
+    usize configured_peers = 0; // the first configured_peers of `peers`
     RouteTable routes;
+    // Feature 3 §6.4: the handshake engine's install gate. Its
+    // initiated_epoch array is the handshake thread's.
+    InstallGateState gate;
 
     // Rings (§2) and doorbells; all set by build_runtime before any thread
     // starts.
