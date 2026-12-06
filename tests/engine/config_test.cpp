@@ -232,6 +232,76 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
     }
 }
 
+// Feature 3 §10.1: [StyxPeer] sets a peer's mode, roaming and probe; a
+// peer without one keeps the defaults (on-demand, roaming on, 30 s).
+TEST_F(InterimConfig, StyxPeerSetsModeRoamAndProbe)
+{
+    std::string const text = minimal() + "[Peer]\nPublicKey = " + pub2 + "\n[Peer]\nPublicKey = " +
+                             pub3 + "\n[StyxPeer]\nPublicKey = " + pub3 +
+                             "\nMode = always-on\nRoam = off\nProbeAfter = 0\n"
+                             "[styxpeer] ; any case, as wg(8)\npublickey = " +
+                             pub2 + "\nmode = Disabled\n";
+    auto const r = parse_config(text);
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    ASSERT_EQ(r->peers.size(), 2U);
+    EXPECT_EQ(r->peers[0].intent, lifecycle::Intent::disabled);
+    EXPECT_TRUE(r->peers[0].roam);
+    EXPECT_EQ(r->peers[0].probe_after_s, 30);
+    EXPECT_EQ(r->peers[1].intent, lifecycle::Intent::always_on);
+    EXPECT_FALSE(r->peers[1].roam);
+    EXPECT_EQ(r->peers[1].probe_after_s, 0);
+
+    auto const plain = parse_config(minimal() + "[Peer]\nPublicKey = " + pub2 + "\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->peers[0].intent, lifecycle::Intent::on_demand);
+    EXPECT_TRUE(plain->peers[0].roam);
+    EXPECT_EQ(plain->peers[0].probe_after_s, 30);
+}
+
+// A [StyxPeer] may come before its [Peer]; the match is by key.
+TEST_F(InterimConfig, StyxPeerMayPrecedeItsPeer)
+{
+    auto const r = parse_config(minimal() + "[StyxPeer]\nPublicKey = " + pub2 +
+                                "\nMode = on-demand\nProbeAfter = 45\n[Peer]\nPublicKey = " + pub2 +
+                                "\n");
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    EXPECT_EQ(r->peers[0].probe_after_s, 45);
+}
+
+// Unknown keys, a key with no [Peer], two sections for one peer and bad
+// values are errors (exit 2), named by line and never by value.
+TEST_F(InterimConfig, StyxPeerErrors)
+{
+    std::string const peer = "[Peer]\nPublicKey = " + pub2 + "\n";
+    std::string const sp = "[StyxPeer]\nPublicKey = " + pub2 + "\n";
+    struct Case {
+        std::string text;
+        u32 line;
+        std::string_view says;
+    };
+    std::vector<Case> const cases = {
+        {minimal() + peer + sp + "Bogus = 1\n", 8, "unknown key in [StyxPeer]"},
+        {minimal() + peer + sp + "Mode = sometimes\n", 8,
+         "Mode must be on-demand, always-on or disabled"},
+        {minimal() + peer + sp + "Roam = maybe\n", 8, "Roam must be on or off"},
+        {minimal() + peer + sp + "ProbeAfter = 70000\n", 8, "ProbeAfter must be"},
+        {minimal() + peer + sp + "Mode = always-on\nMode = disabled\n", 9, "Mode given twice"},
+        {minimal() + peer + "[StyxPeer]\nMode = always-on\n", 6, "[StyxPeer] has no PublicKey"},
+        {minimal() + peer + "[StyxPeer]\nPublicKey = " + pub3 + "\n", 6,
+         "[StyxPeer] matches no [Peer]"},
+        {minimal() + peer + sp + sp, 8, "a second [StyxPeer] for one peer"},
+        {minimal() + peer + "[StyxPeer]\nPublicKey = x\n", 7, "PublicKey must be"},
+    };
+    for (auto const& c : cases) {
+        ConfigError const e = error_of(c.text);
+        EXPECT_EQ(e.line, c.line) << c.text << "\n-> " << e.message;
+        EXPECT_NE(e.message.find(c.says), std::string::npos) << c.text << "\n-> " << e.message;
+        for (std::string const& secret : {priv1, pub2, pub3}) {
+            EXPECT_EQ(e.message.find(secret), std::string::npos) << e.message;
+        }
+    }
+}
+
 TEST_F(InterimConfig, FileMustBeRootsAndPrivate)
 {
     EXPECT_TRUE(check_config_file(0, 0600, 0).has_value());

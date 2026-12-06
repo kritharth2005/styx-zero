@@ -1,6 +1,7 @@
 // libFuzzer target for the interim config parser (feature 2 §9.1, M4's
 // fuzz gate). The parser runs as root on a local file, so it gets the same
-// treatment as network parsers: arbitrary bytes must never crash it, and
+// treatment as network parsers (feature 3 adds [StyxPeer]; seed
+// styxpeer.conf): arbitrary bytes must never crash it, and
 // whatever it accepts must respect the limits it promises.
 
 #include "styx/engine/config.hpp"
@@ -44,6 +45,9 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
         for (auto const& a : p.allowed_ips) {
             check(a.bits <= 128);
         }
+        // Feature 3 §10.1: [StyxPeer] values are within their enums.
+        check(p.intent == lifecycle::Intent::disabled || p.intent == lifecycle::Intent::on_demand ||
+              p.intent == lifecycle::Intent::always_on);
     }
     return 0;
 }

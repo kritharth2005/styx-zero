@@ -279,7 +279,7 @@ Each part below is replaced by a later feature. Keep it behind its interface, ke
 
 ### 9.1 Config file (interface `ConfigSource`)
 
-`styx-engine --config <path>`. The format is the one `wg showconf` prints, so the same keys work in the stock WireGuard app and the same file can feed `wg setconf` in tests:
+`styx-engine --config <path>`. The format is the one `wg showconf` prints, so the same keys work in the stock WireGuard app. `wg setconf` rejects the `[Styx]` and `[StyxPeer]` sections ("Line unrecognized"), so a file fed to it must have them removed first (decision 0032, C5); the `[Interface]` and `[Peer]` sections parse unchanged:
 
 ```
 [Interface]
