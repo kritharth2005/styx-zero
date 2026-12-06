@@ -7,7 +7,9 @@
 # hot paths make no heap allocation, under every preset's sanitizers.
 add_executable(styx_bench bench_main.cpp)
 styx_target_defaults(styx_bench)
-target_link_libraries(styx_bench PRIVATE styx::session styx::rt)
+target_link_libraries(styx_bench PRIVATE styx::session styx::rt styx::lifecycle)
+# Feature 3: step() is measured on inputs the lifecycle test simulation records.
+target_include_directories(styx_bench PRIVATE "${PROJECT_SOURCE_DIR}/tests/lifecycle")
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _styx_bt)
 target_compile_definitions(styx_bench PRIVATE
     STYX_BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}"

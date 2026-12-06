@@ -10,6 +10,8 @@
 //                     once: the cost of sharing send_counter (§5)
 //   handshake/full    create_initiation + on_initiation + on_response on one
 //                     core, not under load; also reports the responder's share
+//   lifecycle/step-*  feature 3's step() over recorded trace inputs, and a
+//                     quiet deadline in Established alone (§14: < 200 ns)
 //
 // Method (Hoefler and Belli, SC 2015): each case runs `reps` repetitions of a
 // fixed number of operations after a warm-up; the report gives the median
@@ -28,6 +30,8 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/aead.hpp"
 #include "styx/crypto/secret.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/schedule.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/rt/buffer_pool.hpp"
 #include "styx/rt/mpsc_ring.hpp"
@@ -77,6 +81,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "random_trace.hpp" // tests/lifecycle: the simulation that records step() inputs
+#include "sim.hpp"
 
 #ifndef STYX_BENCH_FLAGS
 #define STYX_BENCH_FLAGS "unknown"
@@ -943,6 +950,63 @@ void bench_rt_timer(Cycles const& cyc)
 }
 
 // Pins the calling thread to one CPU (best effort).
+// --- feature 3: the lifecycle automaton (§14: step() < 200 ns median) ----
+
+// step() over the inputs of 200 randomized traces, recorded beforehand with
+// the state each step started from. Each call copies that state (128
+// bytes) first, which the figure includes. Then the commonest input alone:
+// a deadline in Established that finds nothing due.
+void bench_lifecycle_step(Cycles const& cyc)
+{
+    using lifecycle::testing::Sim;
+    std::vector<Sim::StepRecord> recs;
+    for (u64 seed = 1; seed <= 200; ++seed) {
+        Sim sim = lifecycle::testing::random_sim(seed);
+        sim.capture_to(&recs);
+        lifecycle::testing::drive_random(sim, seed);
+    }
+    usize const ops = recs.size();
+    u64 sink = 0;
+    g_rows.push_back(measure(
+        "lifecycle/step-mix", ops, 0,
+        [&] {
+            for (Sim::StepRecord const& r : recs) {
+                lifecycle::State s = r.state;
+                lifecycle::Entropy e = r.entropy;
+                lifecycle::StepResult const out = lifecycle::step(s, r.in, r.now, r.observed, e);
+                sink += out.actions.size();
+                asm volatile("" : : "r"(&s) : "memory");
+            }
+        },
+        cyc));
+    g_rows.back().note = std::format("{} recorded steps of 200 traces", ops);
+
+    std::vector<Sim::StepRecord> quiet;
+    for (Sim::StepRecord const& r : recs) {
+        if (r.in.kind == lifecycle::InputKind::deadline &&
+            r.state.phase == lifecycle::Phase::established && quiet.size() < 4096) {
+            quiet.push_back(r);
+        }
+    }
+    if (!quiet.empty()) {
+        g_rows.push_back(measure(
+            "lifecycle/step-deadline", quiet.size(), 0,
+            [&] {
+                for (Sim::StepRecord const& r : quiet) {
+                    lifecycle::State s = r.state;
+                    lifecycle::Entropy e = r.entropy;
+                    lifecycle::StepResult const out =
+                        lifecycle::step(s, r.in, r.now, r.observed, e);
+                    sink += out.actions.size();
+                    asm volatile("" : : "r"(&s) : "memory");
+                }
+            },
+            cyc));
+        g_rows.back().note = "Deadline in Established";
+    }
+    asm volatile("" : : "r"(sink));
+}
+
 void pin_to(int cpu)
 {
     cpu_set_t one;
@@ -1376,6 +1440,7 @@ int run(std::span<char* const> args)
     bench_rt_seqlock(cyc);
     bench_rt_clock(cyc);
     bench_rt_timer(cyc);
+    bench_lifecycle_step(cyc);
     bench_tx_mt(); // from here on: cases that start other threads
     bench_rt_spsc_mt();
     bench_rt_mpsc_mt();
