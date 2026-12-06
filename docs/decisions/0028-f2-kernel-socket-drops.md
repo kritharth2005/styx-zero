@@ -113,10 +113,14 @@ First run (2026-12-06, debug build): the kernel counted 16,362
 
 Each needs a decision of its own:
 
-- Per-socket receive-buffer sizing, or applying backpressure to the
-  sender.
 - Exporting the count through the control socket (Feature 9).
-- Continuity in Feature 4. Whether Feature 4 must keep this count when it
-  replaces the plain socket I/O (GRO, batching) is for the owner to
-  decide. It is a natural carry-forward item, but it is not added without
-  the owner's decision.
+
+## Owner decisions after this record (2026-12-06)
+
+- **Continuity in Feature 4:** required. Carry-forward CF-5: the same
+  counter, the same warning, and the socket-drops netns test still
+  passing after the I/O rewrite.
+- **Overflow handling: no sender pushback.** UDP has no such mechanism.
+  Instead, carry-forward CF-6: each worker socket's receive buffer
+  becomes configurable (`SO_RCVBUFFORCE`, with a measured default), sized
+  after batched I/O lands.
