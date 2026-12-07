@@ -215,8 +215,9 @@ Rows are matched top to bottom. §4.7 gives the exact order of actions and jitte
 | `Idle`, `Connecting`, `Rekeying` | `NextPromoted` | — | Complete | `Established` |
 | `Established` | `InitiatorComplete(src)` | — | as above | `Established` |
 | `Established` | `ResponderComplete` | — | Responded (the peer rekeyed) | `Established` |
-| `Established` | `HandshakeWanted(rekey_send)` | — | Init | `Rekeying` |
-| `Established` | `HandshakeWanted(rekey_recv)` | `!lastminute_sent` | `lastminute_sent = true`; Init | `Rekeying` |
+| `Established` | `HandshakeWanted(rekey_send)` or `HandshakeWanted(rekey_recv)` | `now < last_init + 5 s` | drop: the request is stale, raised against the keypair the last handshake replaced, as WireGuard drops it (decision 0034 E2) | `Established` |
+| `Established` | `HandshakeWanted(rekey_send)` | `now ≥ last_init + 5 s` | Init | `Rekeying` |
+| `Established` | `HandshakeWanted(rekey_recv)` | `now ≥ last_init + 5 s`, `!lastminute_sent` | `lastminute_sent = true`; Init | `Rekeying` |
 | `Established` | stale | endpoint known | `ClearSourceAddress`; Init | `Rekeying` |
 | `Established`, `Rekeying` | passive or persistent keepalive due | — | `SendKeepalive`; `last_ka_sent = now`; then, in `Established`, if `current.we_initiated` and its age > 120 s, Init | same, or `Rekeying` after Init |
 | `Established` | probe due | — | Init | `Rekeying` |

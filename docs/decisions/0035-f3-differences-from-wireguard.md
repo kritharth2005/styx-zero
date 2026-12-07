@@ -40,6 +40,9 @@ Recorded so they are not re-examined:
   `TheRateLimitHoldsBackARetransmission`).
 - **New demand resets the counter even when the limit holds the initiation
   back** (trace `NewDemandResetsTheCounter`).
+- **A rekey request within 5 s of the last initiation is dropped**, not held
+  back, as `wg_packet_send_queued_handshake_initiation` drops it (decision
+  0034 E2, found by the M2 lost-handshake run).
 - **The passive keepalive counts from the first unanswered receive**, as
   WireGuard's timer is armed only if not pending (decision 0034, B2).
 - **Rekey ages:** send side `> 120 s` for the initiator only, receive side

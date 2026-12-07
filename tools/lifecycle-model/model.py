@@ -341,6 +341,10 @@ class Step:
                 s.phase = P_CONNECTING
         elif s.phase == P_CONNECTING and cause == "staged":
             self.init()
+        elif s.phase == P_ESTABLISHED and not self.rate_open():
+            # §4.5: a rekey request under REKEY_TIMEOUT after the last
+            # initiation is stale and dropped (decision 0034 E2).
+            pass
         elif s.phase == P_ESTABLISHED and cause == "rekey_send":
             if self.init():
                 s.phase = P_REKEYING

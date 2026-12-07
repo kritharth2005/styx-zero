@@ -323,6 +323,42 @@ TEST(LifecycleTable, EstablishedRekeyOnReceiveOncePerSession)
     EXPECT_EQ(p.s.phase, Phase::established);
 }
 
+// Decision 0034 E2 (owner, 2026-12-07): a worker's rekey request in
+// Established less than REKEY_TIMEOUT after the last initiation is stale
+// (it was raised against the keypair the handshake just replaced) and is
+// dropped, as WireGuard drops it, not held back for later. It changes
+// nothing: no initiation, no retry armed, no budget spent, the deadline
+// (expiry and the keyed rules) as it was.
+TEST(LifecycleTable, EstablishedRekeyRequestUnder5sAfterTheLastInitiationIsDropped)
+{
+    for (WantCause const cause : {WantCause::rekey_send, WantCause::rekey_recv}) {
+        Peer p = Peer::established();
+        ASSERT_EQ(p.s.last_init, t0);
+        p.at(MonoTime{t0.ns + rekey_timeout_ns - 1});
+        MonoTime const deadline = p.last.deadline;
+        State const before = p.s;
+        p.want(cause);
+        EXPECT_EQ(p.s.phase, Phase::established);
+        EXPECT_EQ(p.last.actions.size(), 0U);
+        EXPECT_FALSE(p.s.retrying);
+        EXPECT_FALSE(p.s.lastminute_sent) << "the session keeps its last-minute rekey";
+        EXPECT_EQ(p.s.attempts, before.attempts);
+        EXPECT_EQ(p.last.deadline, deadline);
+    }
+}
+
+TEST(LifecycleTable, EstablishedRekeyRequestAt5sAfterTheLastInitiationRekeys)
+{
+    for (WantCause const cause : {WantCause::rekey_send, WantCause::rekey_recv}) {
+        Peer p = Peer::established();
+        p.now = MonoTime{t0.ns + rekey_timeout_ns};
+        p.want(cause);
+        EXPECT_EQ(p.s.phase, Phase::rekeying);
+        EXPECT_TRUE(p.initiated(false));
+        EXPECT_EQ(p.s.lastminute_sent, cause == WantCause::rekey_recv);
+    }
+}
+
 TEST(LifecycleTable, EstablishedStaleRuleRehandshakes)
 {
     Peer p = Peer::established();
@@ -547,7 +583,9 @@ TEST(LifecycleTable, RekeyingOnDemandStopsRetryingButKeepsTheKey)
 {
     Peer p = Peer::established();
     p.o.key.created = at_s(-50); // so 19 retries fit before expiry
-    p.now = at_s(0);
+    // Not at 0: a request in the 5 s after the handshake is dropped as
+    // stale (decision 0034 E2).
+    p.now = at_s(5);
     p.want(WantCause::rekey_send);
     for (int i = 0; i < 19; ++i) {
         p.to_deadline();
@@ -565,7 +603,9 @@ TEST(LifecycleTable, RekeyingAlwaysOnBacksOff)
     Peer p = Peer::established(Intent::always_on);
     p.o.key.created = at_s(-50);
     p.s.config.probe_after_s = 0;
-    p.now = at_s(0);
+    // Not at 0: a request in the 5 s after the handshake is dropped as
+    // stale (decision 0034 E2).
+    p.now = at_s(5);
     p.want(WantCause::rekey_send);
     for (int i = 0; i < 19; ++i) {
         p.to_deadline();

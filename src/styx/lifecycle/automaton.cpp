@@ -332,6 +332,13 @@ private:
             }
             return;
         case Phase::established:
+            // Decision 0034 E2: a rekey request under REKEY_TIMEOUT after
+            // the last initiation was raised against the keypair that
+            // handshake just replaced: dropped, as WireGuard drops it, not
+            // held back. Retries, expiry and zeroing do not come here.
+            if (!rate_open()) {
+                return;
+            }
             if (cause == WantCause::rekey_send) {
                 if (init()) {
                     s_->phase = Phase::rekeying;

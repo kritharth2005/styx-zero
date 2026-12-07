@@ -159,7 +159,7 @@ preset (`-O3`), governor powersave with turbo on.
 
 | §11.1 item | Where | Result |
 |---|---|---|
-| Table tests | `tests/lifecycle/table_test.cpp` | 64 tests: every §4.5 row and guard branch |
+| Table tests | `tests/lifecycle/table_test.cpp` | 67 tests: every §4.5 row and guard branch (64 at M1, the on-demand and always-on settle test of 20f13b8, and the two E2 boundary tests) |
 | WireGuard conformance traces | `conformance_test.cpp` | 15 traces, one per C2 behaviour (point (g) is roaming, M4) |
 | Reference model, differential | `tools/lifecycle-model/`, ctest `LifecycleDifferential` | 300 traces, 1,183,165 steps, identical actions and deadlines; a one-character change on either side is caught |
 | A peer that never completes; an always-on peer retrying past 540 s | table tests | pass |
@@ -220,3 +220,32 @@ parser campaign) to about 53, almost all of it the 10^6 traces under ASan
 GitHub's 360-minute default applies. On a 2-vCPU runner the step may take
 longer than it does here. If 53 minutes per push is too much, the 10^6
 traces could move to a scheduled job; that is the owner's call.
+
+### E2. Stale rekey requests in Established (owner decision, 2026-12-07)
+
+Found by the M2 netns lost-handshake run (kernel WireGuard, W = 4, k = 1).
+A worker raised a `rekey_send` request against the old keypair. It
+reached control after the new keypair's `InitiatorComplete`, because
+control drains handshake results before worker rings. §4.5's
+Established row had no guard, and A1 held the Init back to
+`last_init + 5 s + jitter`. Styx therefore sent a second, needless
+handshake 5.2 s after the rekey had completed. WireGuard drops a
+request made within REKEY_TIMEOUT of its last sent initiation.
+
+The owner chose to drop such requests. §4.5 now has the row: in
+Established, `HandshakeWanted(rekey_send)` or `HandshakeWanted(rekey_recv)`
+with `now < last_init + 5 s` is dropped. It initiates nothing, arms
+nothing, and leaves `lastminute_sent` and the retry budget as they were.
+The guard covers only these worker requests in Established. Retries in
+Connecting and Rekeying, the always-on backoff and probe, key expiry,
+the stale rule, keepalives and 540 s zeroing do not pass through it.
+The reference model has the same row.
+
+Table tests cover both sides of the boundary:
+`EstablishedRekeyRequestUnder5sAfterTheLastInitiationIsDropped` (5 s
+less 1 ns) and `EstablishedRekeyRequestAt5sAfterTheLastInitiationRekeys`
+(5 s), each for both causes. Two Rekeying tests had requested their
+rekey at the instant of the handshake, exactly the case now dropped.
+They request it 5 s later, with their assertions unchanged. Reverting
+only the model's row fails `LifecycleDifferential`.
+
