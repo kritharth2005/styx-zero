@@ -135,5 +135,46 @@ TEST(LifecycleDriver, ActivityWithinOneTickReadsTheSameAtEveryEvaluation)
     EXPECT_EQ(r.driver.sweep_corrections(), 0U);
 }
 
+// Feature 2's rule, kept: one handshake request event per attempt. While
+// the peer is Rekeying the automaton ignores the workers' rekey requests,
+// so the request flag stays set and workers raise no more; it is cleared
+// when the peer leaves Rekeying. (Cleared at every event, the lost-
+// handshake netns runs saw thousands of events a second for the whole
+// retry period.)
+TEST(LifecycleDriver, OneRekeyRequestEventPerAttempt)
+{
+    MonoTime const t0{1'000 * ns_per_s};
+    Rig r(t0);
+    r.io.key = lc::Keys{.usable = true, .created = t0, .we_initiated = true};
+    r.driver.start(1, t0);
+    r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                 .peer = 0,
+                                                 .epoch = r.driver.state(peer0).epoch},
+                                 t0);
+    std::atomic<u8>& wanted = r.peers.activity(peer0).handshake_wanted;
+
+    MonoTime t{t0.ns + 121 * ns_per_s};
+    wanted.store(1); // as the worker's exchange left it
+    r.driver.on_worker_event(WorkerEvent{.kind = WorkerEventKind::handshake_wanted,
+                                         .detail = static_cast<u8>(WantReason::rekey_on_send),
+                                         .peer = 0},
+                             t);
+    ASSERT_EQ(r.driver.state(peer0).phase, lc::Phase::rekeying);
+    EXPECT_EQ(wanted.load(), 1) << "workers raise nothing more while the attempt runs";
+    // The safety net still checks the peer, and finds nothing wrong.
+    r.driver.sweep(MonoTime{t.ns + ms});
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
+
+    // The rekey completes: the next want raises an event again.
+    t.ns += 2 * ms;
+    r.io.key = lc::Keys{.usable = true, .created = t, .we_initiated = true};
+    r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                 .peer = 0,
+                                                 .epoch = r.driver.state(peer0).epoch},
+                                 t);
+    ASSERT_EQ(r.driver.state(peer0).phase, lc::Phase::established);
+    EXPECT_EQ(wanted.load(), 0);
+}
+
 } // namespace
 } // namespace styx::engine

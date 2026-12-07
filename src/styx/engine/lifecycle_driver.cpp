@@ -213,6 +213,10 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
         lc::State const before = p.s;
         lc::StepResult const r = lc::step(p.s, in, now, o, entropy_);
         refill();
+        if (before.phase == lc::Phase::rekeying && p.s.phase != lc::Phase::rekeying) {
+            // The attempt is over: the next want raises an event again.
+            peers_.activity(p.id).handshake_wanted.store(0, std::memory_order_relaxed);
+        }
         if (p.s.epoch != before.epoch) {
             // Published before any action, so a request queued below
             // carries it and the handshake thread sees it (§6.4).
@@ -404,14 +408,24 @@ void LifecycleDriver::on_worker_event(WorkerEvent const& e, MonoTime now) noexce
     PeerId const id{e.peer};
     Peer& p = peer_(id);
     switch (e.kind) {
-    case WorkerEventKind::handshake_wanted:
+    case WorkerEventKind::handshake_wanted: {
         // Cleared first: a packet after this point raises the next one.
-        peers_.activity(id).handshake_wanted.store(0, std::memory_order_relaxed);
+        std::atomic<u8>& wanted = peers_.activity(id).handshake_wanted;
+        wanted.store(0, std::memory_order_relaxed);
         evaluate(p,
                  Input{.kind = InputKind::handshake_wanted,
                        .cause = cause_of(static_cast<WantReason>(e.detail))},
                  now);
+        // Feature 2's rule: one request event per attempt. Rekeying ignores
+        // the workers' requests, so the flag stays set until the peer
+        // leaves Rekeying (evaluate clears it then). Cleared at every
+        // event, a rekey whose initiations are lost raised thousands a
+        // second for the whole retry period (decision 0036 B13).
+        if (p.s.phase == lc::Phase::rekeying) {
+            wanted.store(1, std::memory_order_relaxed);
+        }
         break;
+    }
     case WorkerEventKind::promoted:
         evaluate(p, Input{.kind = InputKind::next_promoted}, now);
         break;
@@ -435,9 +449,11 @@ void LifecycleDriver::sweep(MonoTime now) noexcept
         }
         PeerActivity const& a = peers_.activity(p.id);
         // An edge or a request already on its way to control is not
-        // missing: a worker took a bit we wanted, or wants a handshake.
+        // missing: a worker took a bit we wanted, or wants a handshake. (In
+        // Rekeying the request flag stays set and means nothing in flight.)
         if ((p.s.wake_wanted & ~a.wake.load(std::memory_order_seq_cst)) != 0 ||
-            a.handshake_wanted.load(std::memory_order_relaxed) != 0) {
+            (a.handshake_wanted.load(std::memory_order_relaxed) != 0 &&
+             p.s.phase != lc::Phase::rekeying)) {
             continue;
         }
         lc::State copy = p.s;
