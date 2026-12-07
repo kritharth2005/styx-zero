@@ -221,6 +221,11 @@ check_engine() {
     if grep -E ' worker-summary .* misrouted=[1-9]' "$work/styx.log" >&2; then
         fail "data packets arrived on a worker that does not own their peer"
     fi
+    # Feature 3 §6.3, §11.2: the lifecycle safety net never had to act.
+    grep -E ' lifecycle-summary ' "$work/styx.log" >&2 || fail "the engine left no lifecycle summary"
+    if grep -E ' lifecycle-summary lifecycle_sweep_corrections=[1-9]' "$work/styx.log" >&2; then
+        fail "the lifecycle sweep corrected a lost edge or a wrong deadline"
+    fi
     if [[ -n ${STYX_ALLOC_GUARD:-} ]]; then
         [[ -f $work/alloc.txt ]] || fail "the alloc guard wrote no report"
         log "alloc guard: $(tr '\n' ' ' <"$work/alloc.txt")"

@@ -225,11 +225,11 @@ public:
         if (k == nullptr) {
             return {};
         }
-        return lifecycle::Keys{
-            .usable = now - k->created < lifecycle::reject_after_time_ns &&
-                      k->send_counter.load(std::memory_order_relaxed) < proto::reject_after_messages,
-            .created = k->created,
-            .we_initiated = k->we_initiated};
+        return lifecycle::Keys{.usable = now - k->created < lifecycle::reject_after_time_ns &&
+                                         k->send_counter.load(std::memory_order_relaxed) <
+                                             proto::reject_after_messages,
+                               .created = k->created,
+                               .we_initiated = k->we_initiated};
     }
 
     bool send_keepalive(PeerId peer, sockaddr_in6 const& to, std::string_view why) noexcept override
@@ -258,7 +258,6 @@ public:
     [[nodiscard]] LifecycleDriver const& lifecycle() const noexcept { return lifecycle_; }
 
 private:
-
     // An exit code when the engine is to stop.
     std::optional<int> on_signal() noexcept
     {
@@ -520,6 +519,11 @@ int run_control(Runtime& rt, Control& control) noexcept
 {
     int const code = control.loop();
     control.poll_socket_drops(); // so the summary includes the last period
+    // Feature 3 §6.3, §11.2: the netns tests require zero corrections.
+    LifecycleDriver const& d = control.lifecycle();
+    log_event("lifecycle-summary", {"lifecycle_sweep_corrections=", Num(d.sweep_corrections()),
+                                    " keepalives_sent=", Num(d.keepalives_sent()), " stale_result=",
+                                    Num(d.counter(lifecycle::CounterId::stale_result))});
     rt.stopping.store(true, std::memory_order_release);
     rt.ring_workers();
     rt.handshake_bell->ring();
