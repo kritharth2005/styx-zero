@@ -10,8 +10,9 @@ were accepted by the owner on 2026-12-06 (Part D) and are in the document.
 backoff schedule. Sixty-three table tests cover each row of §4.5 and each
 guard's false branch. A randomized-trace harness (`tests/lifecycle/sim.hpp`)
 plays the workers, the handshake thread and the remote peer, and checks P1
-to P10 after every step. The release preset runs the spec's 10^6 traces of
-up to 2,000 inputs (228 s on mains); every other run does 2,000.
+to P10 after every step. The spec's 10^6 traces of up to 2,000 inputs run
+under the label `slow` (Part E); the release preset runs 10^5, every other
+run 2,000.
 
 ## A. Interpretations (within the document's latitude)
 
@@ -162,8 +163,8 @@ preset (`-O3`), governor powersave with turbo on.
 | WireGuard conformance traces | `conformance_test.cpp` | 15 traces, one per C2 behaviour (point (g) is roaming, M4) |
 | Reference model, differential | `tools/lifecycle-model/`, ctest `LifecycleDifferential` | 300 traces, 1,183,165 steps, identical actions and deadlines; a one-character change on either side is caught |
 | A peer that never completes; an always-on peer retrying past 540 s | table tests | pass |
-| Randomized traces | `property_test.cpp` | 10^6 traces (release, label `lifecycle-long`) in 228 s; 2,000 elsewhere |
-| Bounded explorer | `explorer_test.cpp` | depth 40: 4,962,929 states, about 93 million checked steps, 14.9 s (release, `lifecycle-long`); depth 12 elsewhere |
+| Randomized traces | `property_test.cpp` | 10^6 traces (label `slow`); 10^5 in the release preset; 2,000 elsewhere. Times in Part E |
+| Bounded explorer | `explorer_test.cpp` | depth 40 (label `slow`): 4,962,929 states, about 93 million checked steps; depth 30 in the release preset; depth 12 elsewhere. Times in Part E |
 | `step()` fuzz target | `fuzz/lifecycle_fuzz.cpp` | 200,000-input smoke run in the fuzz preset |
 | §9 table | decision 0035 | |
 | `step()` benchmark | `styx_bench`, `lifecycle/step-*` | 27.4 ns [27.3, 27.7], 86 cycles, over 784,008 recorded steps (state copy included); 20.6 ns, 71 cycles, for a quiet deadline in Established; 0 allocations. Target < 200 ns |
@@ -192,5 +193,30 @@ cover the same properties by other routes. With the same-tick keepalive
 bug put back, the explorer reports P7 at depth 4, the fuzzer within 2
 million inputs, and the randomized traces within the first 200 seeds.
 
-**Release preset time.** The two `lifecycle-long` tests add about 4
-minutes to the release preset's ctest run (and so to CI's release jobs).
+## E. Where the full runs go, and what they cost (owner request, 2026-12-07)
+
+The 10^6 traces and the depth-40 explorer carry the label `slow`, which
+every test preset leaves out. They run by hand
+(`ctest --test-dir build/release -L '^slow$'`) and in the fuzz CI job's
+slow step (`ctest --preset fuzz-slow`, ASan and UBSan, Clang 19). The
+release preset runs shorter versions of the same tests.
+
+Measured on the i7-12700H on mains power. Release: GCC 16 on the host.
+Fuzz: Clang 19 in the `styx-ci` container (`tools/ci/run-local.sh fuzz`).
+
+| Test | Preset | Time |
+|---|---|---|
+| `LifecycleProperties.Traces100k` (10^5 traces) | release | 23 s |
+| `LifecycleExplorer.Depth30` | release | 10 s |
+| `LifecycleProperties.MillionTraces` (10^6 traces) | release, by hand | 233 s |
+| `LifecycleExplorer.Depth40` | release, by hand | 14 s |
+| `LifecycleProperties.MillionTraces` | fuzz-slow (ASan, UBSan) | 2,450 s |
+| `LifecycleExplorer.Depth40` | fuzz-slow (ASan, UBSan) | 117 s |
+
+The release preset gains 33 s, against the 4 minutes the full runs cost
+there before. The fuzz job's slow step grows from 10 minutes (the config
+parser campaign) to about 53, almost all of it the 10^6 traces under ASan
+(10.5 times their release time). The job has no `timeout-minutes`, so
+GitHub's 360-minute default applies. On a 2-vCPU runner the step may take
+longer than it does here. If 53 minutes per push is too much, the 10^6
+traces could move to a scheduled job; that is the owner's call.
