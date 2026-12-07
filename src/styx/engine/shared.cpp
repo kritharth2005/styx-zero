@@ -2,6 +2,7 @@
 
 #include "styx/core/assert.hpp"
 #include "styx/core/types.hpp"
+#include "styx/engine/inject.hpp"
 #include "styx/proto/messages.hpp"
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/sessions.hpp"
@@ -39,6 +40,10 @@ void PeerTable::clear_activity(MonoTime now) noexcept
 bool InstallGateState::allows(void const* ctx, PeerId peer, bool initiator) noexcept
 {
     auto const& g = *static_cast<InstallGateState const*>(ctx);
+    // The handshake is consumed and its keypair about to be installed
+    // (§6.4): the last point at which a Disable can still stop it.
+    at_handshake_step(HandshakeStep::install_check, static_cast<u32>(peer),
+                      initiator ? g.initiated_epoch.at(static_cast<usize>(peer)) : 0);
     PeerControl const& c = g.peers->control(peer);
     if (c.enabled.load(std::memory_order_acquire) == 0) {
         return false;

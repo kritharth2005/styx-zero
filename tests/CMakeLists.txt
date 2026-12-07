@@ -217,6 +217,13 @@ add_subdirectory(testing)
 add_subdirectory(engine-testhooks)
 add_subdirectory(release)
 
+# Feature 3 §11.2: epoch cancellation, against the fault-point copy of the
+# engine, which every non-Release build has (engine-testhooks/).
+if(TARGET styx_engine_faults)
+    styx_add_test_executable(styx_engine_faults_test engine/epoch_cancel_test.cpp)
+    target_link_libraries(styx_engine_faults_test PRIVATE styx_engine_faults)
+endif()
+
 # Feature 1 M5: netns interop tools; the tests themselves only with
 # STYX_NETNS_TESTS (need root; label "netns"; `netns` presets).
 add_subdirectory(netns)
