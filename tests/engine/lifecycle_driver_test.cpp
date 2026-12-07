@@ -74,6 +74,36 @@ struct Rig {
             });
         }
     }
+    // A worker sent a data packet at `t` on a keypair created at `key`, the
+    // initiator's: past REKEY_AFTER_TIME it asks for a rekey, through the
+    // worker's own code. Returns whether an event was raised.
+    bool send(MonoTime t, MonoTime key)
+    {
+        if (t.ns - key.ns <= 120 * ns_per_s) {
+            return false;
+        }
+        bool raised = false;
+        want_handshake(peers.activity(peer0).handshake_wanted, [&]() noexcept {
+            pending.push_back(WorkerEvent{.kind = WorkerEventKind::handshake_wanted,
+                                          .detail = static_cast<u8>(WantReason::rekey_on_send),
+                                          .peer = 0});
+            raised = true;
+            return true;
+        });
+        return raised;
+    }
+    // The handshake thread takes the queued requests (nothing reaches the
+    // peer). Returns how many initiations it took.
+    usize take_requests()
+    {
+        usize n = 0;
+        for (HandshakeRequest const& q : io.requests) {
+            n += q.kind == RequestKind::initiate ? 1U : 0U;
+        }
+        io.requests.clear();
+        peers.control(peer0).queued.store(0);
+        return n;
+    }
     // Control's wakeup at `t`: worker events, then due timers.
     void control(MonoTime t)
     {
@@ -174,6 +204,52 @@ TEST(LifecycleDriver, OneRekeyRequestEventPerAttempt)
                                  t);
     ASSERT_EQ(r.driver.state(peer0).phase, lc::Phase::established);
     EXPECT_EQ(wanted.load(), 0);
+}
+
+// The regression test for 18039c0: a rekey whose initiations are all lost
+// for 40 s, with data sent every millisecond. The workers' sends raise one
+// request event for the whole attempt, however many retries it takes. The
+// next attempt, 120 s after the new keypair, goes unanswered for its last
+// 20 s and raises exactly one more.
+TEST(LifecycleDriver, SendsRaiseOneRekeyRequestPerAttemptWhileRetrying)
+{
+    MonoTime const t0{1'000 * ns_per_s};
+    Rig r(t0);
+    r.io.key = lc::Keys{.usable = true, .created = t0, .we_initiated = true};
+    r.driver.start(1, t0);
+    r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                 .peer = 0,
+                                                 .epoch = r.driver.state(peer0).epoch},
+                                 t0);
+    (void)r.take_requests();
+
+    MonoTime key = t0;
+    MonoTime const answered{t0.ns + 160 * ns_per_s};
+    MonoTime const end{answered.ns + 140 * ns_per_s};
+    usize events[2] = {};
+    usize initiations[2] = {};
+    for (MonoTime t{t0.ns + 100 * ns_per_s}; t.ns < end.ns; t.ns += ms) {
+        usize const attempt = t.ns < answered.ns ? 0 : 1;
+        events[attempt] += r.send(t, key) ? 1U : 0U;
+        r.control(t);
+        initiations[attempt] += r.take_requests();
+        if (t.ns == answered.ns) { // the last retry of the first attempt is answered
+            key = t;
+            r.io.key = lc::Keys{.usable = true, .created = key, .we_initiated = true};
+            r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                         .peer = 0,
+                                                         .epoch = r.driver.state(peer0).epoch},
+                                         t);
+            ASSERT_EQ(r.driver.state(peer0).phase, lc::Phase::established);
+        }
+    }
+    // 40 s of lost initiations: the first and a retry every 5 to 5.333 s.
+    EXPECT_GE(initiations[0], 8U) << "the first attempt never retried";
+    EXPECT_EQ(events[0], 1U) << "events raised while the first attempt retried";
+    EXPECT_GE(initiations[1], 4U) << "the second attempt never retried";
+    EXPECT_EQ(events[1], 1U) << "events raised while the second attempt retried";
+    EXPECT_EQ(r.driver.state(peer0).phase, lc::Phase::rekeying);
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
 }
 
 } // namespace

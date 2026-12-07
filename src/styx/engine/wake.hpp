@@ -43,6 +43,25 @@ inline void touch_activity(std::atomic<u32>& field, std::atomic<u8>& wake, u32 t
     }
 }
 
+// Worker side: asks control for a handshake (Feature 2 §5.5, kept by Feature
+// 3 §6). Sets the peer's `handshake_wanted` flag and calls `raise()`, which
+// pushes the HandshakeWanted event and returns false if the ring was full;
+// then the flag is cleared again, so the next packet retries. While the flag
+// is set nothing is raised: control decides when it is cleared, and so how
+// many events one attempt costs (decision 0036 B13).
+template <typename Raise>
+inline void want_handshake(std::atomic<u8>& flag, Raise&& raise) noexcept
+{
+    // A plain load first: no read-modify-write while the flag is set.
+    if (flag.load(std::memory_order_relaxed) != 0 ||
+        flag.exchange(1, std::memory_order_relaxed) != 0) {
+        return;
+    }
+    if (!raise()) {
+        flag.store(0, std::memory_order_relaxed); // raised again by the next packet
+    }
+}
+
 // The activity ticks an evaluation read (seq_cst), for arm_wake's re-check.
 struct WakeSeen {
     u32 rx_any = 0;

@@ -816,15 +816,9 @@ private:
 
     void want_handshake(PeerId peer, WantReason why) noexcept
     {
-        std::atomic<u8>& flag = peers().activity(peer).handshake_wanted;
-        // A plain load first: no read-modify-write while the flag is set.
-        if (flag.load(std::memory_order_relaxed) != 0 ||
-            flag.exchange(1, std::memory_order_relaxed) != 0) {
-            return;
-        }
-        if (!event(WorkerEventKind::handshake_wanted, peer, static_cast<u8>(why))) {
-            flag.store(0, std::memory_order_relaxed); // raised again by the next packet
-        }
+        engine::want_handshake(peers().activity(peer).handshake_wanted, [&]() noexcept {
+            return event(WorkerEventKind::handshake_wanted, peer, static_cast<u8>(why));
+        });
     }
 
     bool event(WorkerEventKind kind, PeerId peer, u8 detail) noexcept
