@@ -16,7 +16,7 @@
 #                test, build and clang-tidy parallelism, passed to jobs.sh,
 #                for hosts short of memory.
 #
-# The netns and netns-slow jobs (run each on its own, e.g.
+# The netns, netns-slow and netns-lifecycle jobs (run each on its own, e.g.
 # tools/ci/run-local.sh netns) start a --privileged container as root. That
 # changes the HOST kernel: the container's first WireGuard link and netem
 # qdisc make the kernel load the wireguard and sch_netem modules, which stay
@@ -33,7 +33,7 @@ mkdir -p "$root/build/ci-logs"
 # namespaces, TUN and WireGuard devices. Every other job runs as the caller.
 run_as=(--user "$(id -u):$(id -g)")
 for job in "$@"; do
-    if [[ $job == netns || $job == netns-slow ]]; then
+    if [[ $job == netns || $job == netns-slow || $job == netns-lifecycle ]]; then
         if (($# > 1)); then
             echo "run the $job job on its own: tools/ci/run-local.sh $job" >&2
             exit 2

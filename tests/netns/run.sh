@@ -7,7 +7,8 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure | socket-drops; by hand only: baseline
+#             backpressure | socket-drops | lost-handshake; by hand only:
+#             baseline
 #   IMPL      kernel | wggo
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -17,7 +18,8 @@
 #   to keep logs in), STYX_REKEY_STRICT (rekey only: 1, the default, fails on
 #   any loss anywhere in the stream, §10.4 as written, for quiet machines;
 #   0 judges loss only around the rekey against the stream's background, for
-#   shared CI runners. Decision 0017).
+#   shared CI runners. Decision 0017), STYX_LOST_K (lost-handshake only: the
+#   number of rekey initiations to drop).
 #
 # Engine mode (feature 2 M3; decision 0024): with STYX_NETNS_ENGINE set to
 # a styx-engine binary, Styx is the engine instead of the test peer, run
@@ -61,6 +63,9 @@ fail() {
         kill -TERM "$styx_pid" 2>/dev/null || true
         wait "$styx_pid" 2>/dev/null || true
     fi
+    # A stream test that failed: was it a receive buffer overflowing (CF-6)?
+    # Decision 0033 item 3.
+    case $scenario in rekey | lost-handshake) drops_report ;; esac
     log "--- styx.log"; cat "$work/styx.log" >&2 || true
     if [[ $impl == wggo ]]; then log "--- wireguard-go.log"; tail -50 "$work/wggo.log" >&2 || true; fi
     log "--- wg show"; ip netns exec "$nsB" wg show "$wgif" >&2 || true
@@ -407,7 +412,14 @@ stream_both_ways() { # RATE SECONDS TAG
 # rekey only if it is worse than the stream's loss elsewhere
 # (rekey_window.py); duplicates, or any data packet Styx drops for a keypair
 # reason, fail outright.
+#
+# rekey K: with K > 0, the lost-handshake scenario of feature 3 §11.3. Once
+# the first handshake is done, an nftables rule drops the next K
+# initiations from the side that will rekey (Styx if it initiated, else the
+# stock peer); the stream runs until those K retries and the rekey after
+# them are done, and loss is judged by the windowed rule.
 rekey() {
+    local k=${1:-0}
     if [[ $role == styx ]]; then
         start_styx --endpoint 192.0.2.2:51820 --initiate
         wait_for ' established'
@@ -418,6 +430,10 @@ rekey() {
     fi
     local t0
     t0=$(awk '{print $1}' /proc/uptime)
+    if ((k > 0)); then
+        drop_initiations "$k"
+        strict=0 # §11.3: Feature 2's windowed rule
+    fi
     # Calibration (decision 0016): the highest rate that streams 3 s both
     # ways with no loss. The test runs at half of it (decision 0017): at 80%
     # a loaded 2-vCPU runner lost ~0.6% all through the stream.
@@ -429,11 +445,16 @@ rekey() {
     log "loss rule: $( ((strict == 1)) && echo "strict (no loss anywhere)" || echo "windowed (around the rekey, against the background)")"
     local rate=$((best / 2))
     # Run until the first keypair is 150 s old: past REKEY_AFTER_TIME (120 s),
-    # through the new handshake and the switch to the new keypair.
+    # through the new handshake and the switch to the new keypair. With K
+    # initiations lost, until K retries (at most 5.333 s apart, §5) and 15 s
+    # more have passed: for K = 11, about 194 s, the last retry falling
+    # before the old keypair's REJECT_AFTER_TIME (180 s).
+    local age=150
+    ((k > 0)) && age=$((120 + (k * 5333 + 999) / 1000 + 15))
     local now elapsed secs
     now=$(awk '{print $1}' /proc/uptime)
     elapsed=$(awk -v a="$now" -v b="$t0" 'BEGIN{printf "%d", a-b}')
-    secs=$((150 - elapsed))
+    secs=$((age - elapsed))
     log "calibrated: best=$best pps, streaming $rate pps both ways for ${secs}s"
     local before
     before=$(count_of ' established| responded')
@@ -441,11 +462,7 @@ rekey() {
     stream_both_ways "$rate" "$secs" main || {
         main_lost=1
         log "main stream lost packets; checking where"
-        # Datagrams the kernel dropped at a full socket buffer, before any
-        # program saw them: the engine's (or the peer's) socket in A, the
-        # stream receiver's too. The namespaces are this test's alone, so
-        # the totals are this run's (decision 0027).
-        log "udp drops in A: $(udp_drops "$nsA"); in B: $(udp_drops "$nsB")"
+        drops_report
     }
     local after
     after=$(count_of ' established| responded')
@@ -453,12 +470,80 @@ rekey() {
     if [[ $role == stock ]]; then
         (($(count_of ' promoted') >= 2)) || fail "the new keypair was never promoted"
     fi
+    if ((k > 0)); then
+        check_dropped "$k"
+    fi
     rekey_window "$rate"
     # Strict mode (the default): §10.4 as written, no loss anywhere. The
     # window analysis above still ran, for the log.
     if ((strict == 1 && main_lost == 1)); then
         fail "loss in the stream (STYX_REKEY_STRICT=1: no loss allowed anywhere)"
     fi
+}
+
+# drop_initiations K: in the namespace of the side that will not rekey, an
+# nftables rule drops the next K handshake initiations arriving from the
+# side that will. An initiation is 148 bytes of UDP payload starting 01 00
+# 00 00 (type 1): an IPv4 packet of 176 bytes. `quota until Q bytes` matches
+# while the bytes it has counted, this packet's included, stay below Q, so
+# Q = 176 K + 1 matches exactly the first K; check_dropped confirms it from
+# the rule's counter.
+drop_initiations() {
+    local k=$1 ns=$nsB
+    [[ $role == stock ]] && ns=$nsA
+    ip netns exec "$ns" nft -f - <<NFT || fail "could not install the nftables rule"
+table inet styx_lost {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        udp dport 51820 ip length 176 @th,64,32 0x01000000 quota until $((176 * k + 1)) bytes counter drop
+    }
+}
+NFT
+    log "dropping the next $k initiations into $([[ $role == stock ]] && echo Styx || echo the stock peer)"
+}
+
+# check_dropped K: the rule dropped exactly K initiations, and the rekey
+# completed with the one after them. Styx as initiator: its initiations are
+# the first handshake's, the K lost ones and the one answered (no other
+# rekey fits in the stream). The stock peer as initiator: Styx answered its
+# first initiation and the one after the K lost ones.
+check_dropped() {
+    local k=$1 ns=$nsB dropped
+    [[ $role == stock ]] && ns=$nsA
+    dropped=$(ip netns exec "$ns" nft list table inet styx_lost | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
+    log "the rule dropped ${dropped:-?} initiations (wanted $k)"
+    [[ $dropped == "$k" ]] || fail "the rule dropped ${dropped:-no} initiations, not $k"
+    if [[ $role == styx ]]; then
+        local sent
+        sent=$(count_of ' initiation-sent')
+        log "Styx sent $sent initiations: 1 + $k lost + 1"
+        ((sent == k + 2)) || fail "Styx sent $sent initiations, not $((k + 2)) (1, then $k lost, then 1)"
+        (($(count_of ' established') == 2)) || fail "the rekey did not complete exactly once"
+    else
+        (($(count_of ' responded') == 2)) || fail "Styx did not answer exactly the first initiation and the one after the $k lost"
+    fi
+}
+
+# drops_report: datagrams the kernel dropped at a full socket buffer, before
+# any program saw them (RcvbufErrors; in A the stream receiver's socket
+# counts too), next to the engine's own count for its sockets (decision
+# 0028). The namespaces are this test's alone, so the totals are this run's
+# (decision 0027). The engine's figure is from its summary once it has
+# stopped, else the sum of its last udp_socket_drops warning per worker.
+drops_report() {
+    local engine_drops=""
+    if [[ -n $engine ]]; then
+        # No match is normal (the engine still running, or no drops): under
+        # set -e and pipefail a failing grep would end the script here.
+        engine_drops=$( (grep ' summary rx_data=' "$work/styx.log" || true) |
+            sed -n 's/.* socket_drops=\([0-9]*\).*/\1/p' | tail -1)
+        if [[ -z $engine_drops ]]; then
+            engine_drops=$( (grep ' warning what=udp_socket_drops' "$work/styx.log" || true) |
+                sed -n 's/.* worker=\([0-9]*\) .* n=\([0-9]*\).*/\1 \2/p' |
+                awk '{n[$1] = $2} END {t = 0; for (w in n) t += n[w]; print t}')
+        fi
+    fi
+    log "udp drops in A: $(udp_drops "$nsA"); in B: $(udp_drops "$nsB")${engine:+; engine socket_drops=${engine_drops:-0}}"
 }
 
 # rekey_window RATE: where the main stream's loss fell relative to the rekey.
@@ -986,6 +1071,10 @@ simultaneous) simultaneous ;;
 cookie) cookie ;;
 clock-back) clock_back ;;
 rekey) rekey ;;
+lost-handshake)
+    [[ -n $engine ]] || fail "lost-handshake runs in engine mode only"
+    rekey "${STYX_LOST_K:?STYX_LOST_K}"
+    ;;
 transcript) transcript ;;
 roam) roam ;;
 crashloop) crashloop ;;

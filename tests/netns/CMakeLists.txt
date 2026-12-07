@@ -129,6 +129,27 @@ foreach(workers 1 2 4)
     endforeach()
 endforeach()
 
+# Feature 3 §11.3 (M2): lost handshake at rekey. The rekey matrix's stream
+# with the first k = 1, 3 and 11 rekey initiations dropped by an nftables
+# rule, at W = 1 and 4, against both stock implementations, both roles: 24
+# runs of 3 to 4 min each. Label "lifecycle" (decision 0033: Feature 3's
+# netns tests run as their own CI job, preset netns-lifecycle) and "slow"
+# (§11.3: over 2 minutes); the netns and netns-slow presets leave them out.
+foreach(workers 1 4)
+    foreach(impl kernel wggo)
+        foreach(role styx stock)
+            foreach(k 1 3 11)
+                set(name NetnsLifecycle.w${workers}.${impl}.lost-handshake-k${k}.${role}_initiates)
+                add_test(NAME ${name}
+                    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh lost-handshake ${impl} ${role})
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "lifecycle;slow" TIMEOUT 420 RESOURCE_LOCK styx_netns_stream
+                    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=${workers};STYX_LOST_K=${k}")
+            endforeach()
+        endforeach()
+    endforeach()
+endforeach()
+
 # Feature 2 M4 (§12; decision 0025), at W = 2 against the kernel:
 # crashloop: 100 x SIGKILL at a random time during traffic, then restart;
 # traffic flows both ways within 10 s each time. sigterm: SIGTERM under

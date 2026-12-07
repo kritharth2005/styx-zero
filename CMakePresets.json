@@ -137,7 +137,15 @@
       "configurePreset": "netns",
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error", "stopOnFailure": false, "jobs": 8 },
-      "filter": { "include": { "label": "^slow$" } }
+      "filter": { "include": { "label": "^slow$" }, "exclude": { "label": "^lifecycle$" } }
+    },
+    {
+      "name": "netns-lifecycle",
+      "displayName": "Feature 3 lifecycle runs in network namespaces (root)",
+      "configurePreset": "netns",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false, "jobs": 8 },
+      "filter": { "include": { "label": "^lifecycle$" } }
     }
   ]
 }

@@ -66,10 +66,11 @@ run_job() {
         ;;
     format) CLANG_FORMAT=clang-format-19 tools/lint/check-format.sh ;;
     xcheck) tools/xcheck/run.sh ;;
-    netns | netns-slow)
+    netns | netns-slow | netns-lifecycle)
         # Root, privileged container (tools/ci/run-local.sh netns). Not in
         # the default list: CI runs them as their own privileged jobs (M5).
-        # netns-slow is the label-slow part of the matrix (decision 0024).
+        # netns-slow is the label-slow part of the matrix (decision 0024);
+        # netns-lifecycle is Feature 3's (label lifecycle, decision 0033).
         rm -rf build/netns
         cmake --preset netns &&
             cmake --build --preset netns &&

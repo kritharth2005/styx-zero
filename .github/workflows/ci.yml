@@ -80,8 +80,10 @@ jobs:
       - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
       - run: cmake --build --preset fuzz
       - run: ctest --preset fuzz
-      # Feature 2 M4: the interim config parser, 10 CPU-minutes (decision
-      # 0025). Label "slow", which the presets leave out.
+      # Label "slow", which the presets leave out: Feature 2 M4's config
+      # parser campaign, 10 CPU-minutes (decision 0025), and Feature 3's
+      # 10^6 lifecycle traces and depth-40 explorer under ASan, about 41 and
+      # 2 minutes locally (decision 0034 Part E).
       - run: ctest --preset fuzz-slow
 
   clang-tidy:
@@ -170,6 +172,11 @@ jobs:
             timeout: 40
           - preset: netns-slow
             timeout: 40
+          # Feature 3 (decision 0033 item 1): the lost-handshake matrix,
+          # label lifecycle, 24 rekey runs that cannot overlap: 66.5 min
+          # locally, so 100 here (decision 0036 Part D).
+          - preset: netns-lifecycle
+            timeout: 100
     timeout-minutes: ${{ matrix.timeout }}
     env:
       CC: gcc-13
@@ -180,7 +187,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography \
-            gcc-13 g++-13 iproute2 iputils-ping wireguard-tools
+            gcc-13 g++-13 iproute2 iputils-ping wireguard-tools nftables
       - name: Install the pinned Go
         run: |
           tools/ci/install-go.sh "$RUNNER_TEMP"
