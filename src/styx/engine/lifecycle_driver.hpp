@@ -11,6 +11,7 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/wake.hpp"
 #include "styx/lifecycle/automaton.hpp"
 #include "styx/lifecycle/events.hpp"
 #include "styx/lifecycle/intent.hpp"
@@ -96,8 +97,7 @@ public:
     void sweep(MonoTime now) noexcept;
 
     // §10.
-    lifecycle::PeerStatus set_intent(PeerId peer, lifecycle::Intent intent,
-                                     MonoTime now) noexcept;
+    lifecycle::PeerStatus set_intent(PeerId peer, lifecycle::Intent intent, MonoTime now) noexcept;
     [[nodiscard]] lifecycle::PeerStatus status(PeerId peer, MonoTime now) noexcept;
     void kick(PeerId peer, lifecycle::KickReason why, MonoTime now) noexcept;
 
@@ -123,16 +123,9 @@ private:
         MonoTime armed = lifecycle::never;
         rt::Timer timer{&LifecycleDriver::on_timer, this};
     };
-    // The activity ticks an evaluation used, for the SetWake re-check.
-    struct Seen {
-        u32 rx_any = 0;
-        u32 rx_data = 0;
-        u32 tx_data = 0;
-    };
-
     [[nodiscard]] Peer& peer_(PeerId p) noexcept;
     [[nodiscard]] Peer const& peer_(PeerId p) const noexcept;
-    lifecycle::Observed observe(PeerId peer, MonoTime now, Seen& seen) noexcept;
+    lifecycle::Observed observe(PeerId peer, MonoTime now, WakeSeen& seen) noexcept;
     // Runs one input through step() and acts on the result, then any edge
     // a SetWake found had already passed.
     void evaluate(Peer& p, lifecycle::Input const& in, MonoTime now,
@@ -140,7 +133,7 @@ private:
     // Executes one step's actions; returns the wake bits whose edge had
     // already passed when they were set.
     u8 execute(Peer& p, lifecycle::State const& before, lifecycle::StepResult const& r,
-               MonoTime now, Seen const& seen, sockaddr_in6 const* source) noexcept;
+               MonoTime now, WakeSeen const& seen, sockaddr_in6 const* source) noexcept;
     void arm(Peer& p, MonoTime deadline) noexcept;
     void queue(Peer& p, RequestKind kind) noexcept;
     void emit(Peer const& p, lifecycle::Event e, lifecycle::Reason r, MonoTime now) noexcept;

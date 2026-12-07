@@ -160,7 +160,8 @@ styx_add_test_executable(styx_engine_test
     engine/config_test.cpp
     engine/liveness_test.cpp
     engine/shared_test.cpp
-    engine/systemd_unit_test.cpp)
+    engine/systemd_unit_test.cpp
+    engine/wake_test.cpp)
 target_link_libraries(styx_engine_test PRIVATE styx::engine styx::testing)
 target_compile_definitions(styx_engine_test PRIVATE STYX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 

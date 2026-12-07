@@ -5,6 +5,7 @@
 #include "styx/core/types.hpp"
 #include "styx/engine/log.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/wake.hpp"
 #include "styx/lifecycle/automaton.hpp"
 #include "styx/lifecycle/events.hpp"
 #include "styx/lifecycle/intent.hpp"
@@ -159,7 +160,9 @@ LifecycleDriver::Peer const& LifecycleDriver::peer_(PeerId p) const noexcept
 
 void LifecycleDriver::refill() noexcept
 {
-    auto fill = [this](std::span<u8> out) noexcept { io_.fill_random(out); };
+    auto fill = [this](std::span<u8> out) noexcept {
+        io_.fill_random(out);
+    };
     pool_.refill(entropy_, fill);
 }
 
@@ -178,13 +181,11 @@ void LifecycleDriver::start(usize count, MonoTime now) noexcept
     }
 }
 
-lc::Observed LifecycleDriver::observe(PeerId peer, MonoTime now, Seen& seen) noexcept
+lc::Observed LifecycleDriver::observe(PeerId peer, MonoTime now, WakeSeen& seen) noexcept
 {
     PeerActivity const& a = peers_.activity(peer);
     // seq_cst: the SetWake re-check compares with these (§6.2).
-    seen.rx_any = a.last_rx.load(std::memory_order_seq_cst);
-    seen.rx_data = a.last_data_rx.load(std::memory_order_seq_cst);
-    seen.tx_data = a.last_data_tx.load(std::memory_order_seq_cst);
+    seen = read_wake_ticks(a);
     // Stored before tx_data by the worker, which publishes it.
     u32 const tx_first = a.tx_first_since_rx.load(std::memory_order_relaxed);
     return lc::Observed{
@@ -203,7 +204,7 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
     Input in = first;
     sockaddr_in6 const* src = source;
     for (;;) {
-        Seen seen;
+        WakeSeen seen;
         lc::Observed const o = observe(p.id, now, seen);
         lc::State const before = p.s;
         lc::StepResult const r = lc::step(p.s, in, now, o, entropy_);
@@ -231,8 +232,8 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
     }
 }
 
-u8 LifecycleDriver::execute(Peer& p, lc::State const& before, lc::StepResult const& r,
-                            MonoTime now, Seen const& seen, sockaddr_in6 const* source) noexcept
+u8 LifecycleDriver::execute(Peer& p, lc::State const& before, lc::StepResult const& r, MonoTime now,
+                            WakeSeen const& seen, sockaddr_in6 const* source) noexcept
 {
     PeerControl& c = peers_.control(p.id);
     PeerActivity& act = peers_.activity(p.id);
@@ -250,8 +251,7 @@ u8 LifecycleDriver::execute(Peer& p, lc::State const& before, lc::StepResult con
             std::string_view why = "persistent";
             if (confirm) {
                 why = "confirmation";
-            } else if (known(before.ka_from) &&
-                       now >= before.ka_from + lc::keepalive_timeout_ns) {
+            } else if (known(before.ka_from) && now >= before.ka_from + lc::keepalive_timeout_ns) {
                 why = "passive";
             }
             if (to.sin6_family != 0 && io_.send_keepalive(p.id, to, why)) {
@@ -284,29 +284,11 @@ u8 LifecycleDriver::execute(Peer& p, lc::State const& before, lc::StepResult con
             break;
         case ActionKind::clear_source_address:
             break; // decision 0032, C4: Styx keeps no per-peer source address
-        case ActionKind::set_wake: {
-            // §6.2: set the bits, then re-read the ticks the step used; an
-            // edge that already passed is taken back and evaluated now.
-            act.wake.fetch_or(a.arg, std::memory_order_seq_cst);
-            u8 moved = 0;
-            if ((a.arg & lc::wake_rx) != 0 &&
-                (act.last_rx.load(std::memory_order_seq_cst) != seen.rx_any ||
-                 act.last_data_rx.load(std::memory_order_seq_cst) != seen.rx_data)) {
-                moved |= lc::wake_rx;
-            }
-            if ((a.arg & lc::wake_tx) != 0 &&
-                act.last_data_tx.load(std::memory_order_seq_cst) != seen.tx_data) {
-                moved |= lc::wake_tx;
-            }
-            if (moved != 0) {
-                // A worker may have taken a bit meanwhile: then its event
-                // reports the edge, and only the rest is ours.
-                passed |= static_cast<u8>(
-                    act.wake.fetch_and(static_cast<u8>(~moved), std::memory_order_seq_cst) &
-                    moved);
-            }
+        case ActionKind::set_wake:
+            // §6.2: an edge that already passed is taken back and
+            // evaluated now.
+            passed |= arm_wake(act, a.arg, seen);
             break;
-        }
         case ActionKind::emit:
             emit(p, static_cast<lc::Event>(a.arg), static_cast<lc::Reason>(a.arg2), now);
             break;
@@ -456,7 +438,7 @@ void LifecycleDriver::sweep(MonoTime now) noexcept
         }
         lc::State copy = p.s;
         lc::Entropy draws = entropy_;
-        Seen seen;
+        WakeSeen seen;
         lc::Observed const o = observe(p.id, now, seen);
         lc::StepResult const r = lc::step(copy, Input{.kind = InputKind::deadline}, now, o, draws);
         // Due, but its timer has not run yet in this advance().
@@ -467,8 +449,8 @@ void LifecycleDriver::sweep(MonoTime now) noexcept
             continue;
         }
         ++sweep_corrections_;
-        log_event("warning", {"what=lifecycle_sweep_correction peer=",
-                              Num(static_cast<u32>(p.id)), " n=", Num(sweep_corrections_)});
+        log_event("warning", {"what=lifecycle_sweep_correction peer=", Num(static_cast<u32>(p.id)),
+                              " n=", Num(sweep_corrections_)});
 #ifndef NDEBUG
         // §6.3: zero in every build with assertions on.
         STYX_ASSERT(sweep_corrections_ == 0);
@@ -486,7 +468,7 @@ lc::PeerStatus LifecycleDriver::set_intent(PeerId peer, lc::Intent intent, MonoT
 lc::PeerStatus LifecycleDriver::status(PeerId peer, MonoTime now) noexcept
 {
     Peer const& p = peer_(peer);
-    Seen seen;
+    WakeSeen seen;
     lc::Observed const o = observe(peer, now, seen);
     return lc::PeerStatus{
         .intent = p.s.intent,

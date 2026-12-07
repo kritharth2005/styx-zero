@@ -7,6 +7,7 @@
 #include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/wake.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/thread.hpp"
 #include "styx/os/tun.hpp"
@@ -805,26 +806,12 @@ private:
 
     // --- rare events to control -------------------------------------------
 
-    // Feature 3 §6.2: stores a changed activity tick, then takes the wake
-    // bit for it if control asked for one. Both sides store, then load the
-    // other side's variable, so both use seq_cst (no fences: TSan).
-    void touch(PeerActivity& act, std::atomic<u32>& field, u32 tick, PeerId peer,
-               u8 bit) noexcept
+    // Feature 3 §6.2 (wake.hpp): stores a changed activity tick, then takes
+    // the wake bit for it if control asked for one.
+    void touch(PeerActivity& act, std::atomic<u32>& field, u32 tick, PeerId peer, u8 bit) noexcept
     {
-        if (field.load(std::memory_order_relaxed) == tick) {
-            return;
-        }
-        field.store(tick, std::memory_order_seq_cst);
-        std::atomic<u8>& wake = act.wake;
-        if ((wake.load(std::memory_order_seq_cst) & bit) == 0 ||
-            (wake.fetch_and(static_cast<u8>(~bit), std::memory_order_seq_cst) & bit) == 0) {
-            return;
-        }
-        // An edge is not raised again by the next packet: if the ring is
-        // full, give the bit back so the next tick change retries.
-        if (!event(WorkerEventKind::activity, peer, bit)) {
-            wake.fetch_or(bit, std::memory_order_seq_cst);
-        }
+        touch_activity(field, act.wake, tick, bit,
+                       [&]() noexcept { return event(WorkerEventKind::activity, peer, bit); });
     }
 
     void want_handshake(PeerId peer, WantReason why) noexcept
