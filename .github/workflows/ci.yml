@@ -82,8 +82,8 @@ jobs:
       - run: ctest --preset fuzz
       # Label "slow", which the presets leave out: Feature 2 M4's config
       # parser campaign, 10 CPU-minutes (decision 0025), and Feature 3's
-      # 10^6 lifecycle traces and depth-40 explorer under ASan, about 41 and
-      # 2 minutes locally (decision 0034 Part E).
+      # 10^5 lifecycle traces and depth-40 explorer under ASan (decision
+      # 0034 Part E). The 10^6 traces run nightly (nightly.yml).
       - run: ctest --preset fuzz-slow
 
   clang-tidy:

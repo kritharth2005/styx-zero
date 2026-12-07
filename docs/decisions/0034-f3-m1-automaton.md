@@ -221,6 +221,23 @@ GitHub's 360-minute default applies. On a 2-vCPU runner the step may take
 longer than it does here. If 53 minutes per push is too much, the 10^6
 traces could move to a scheduled job; that is the owner's call.
 
+**The split (owner decision, 2026-12-07).** 53 minutes per push was too
+much. Under the fuzz preset (ASan and UBSan) the runs now go:
+
+| Where | Preset, label | Runs | Time |
+|---|---|---|---|
+| Every push, the fuzz job's slow step (`ci.yml`) | `fuzz-slow`, label `slow` | `LifecycleProperties.Traces100k` (10^5 traces), `LifecycleExplorer.Depth40` | about 4 min (estimated: a tenth of the 10^6 time) and 117 s |
+| Nightly at 03:17 UTC, and by hand (`nightly.yml`, job `fuzz-nightly`) | `fuzz-nightly`, label `nightly` | `LifecycleProperties.MillionTraces` (10^6 traces) | 2,450 s; `timeout-minutes: 180` |
+
+The fuzz slow step drops back to about 16 minutes. The release preset and
+the by-hand release runs are unchanged. The `nightly` label is new; every
+test preset but `fuzz-nightly` leaves it out. Locally, the nightly job runs
+with `tools/ci/run-local.sh fuzz-nightly`, which is not in the default job
+list. A failure there shows up only in the next morning's run, not on the
+push that caused it. The 10^5 traces on push check the same properties
+on a tenth as many traces; in M1 every seeded bug was found within the
+first 200 seeds.
+
 ### E2. Stale rekey requests in Established (owner decision, 2026-12-07)
 
 Found by the M2 netns lost-handshake run (kernel WireGuard, W = 4, k = 1).

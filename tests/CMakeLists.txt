@@ -110,12 +110,15 @@ add_test(NAME LifecycleDifferential
     COMMAND sh -c "$<TARGET_FILE:styx_lifecycle_trace_dump> 1 300 lifecycle-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/lifecycle-model/replay.py lifecycle-traces.txt"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
-# §11.1's full runs, 10^6 randomized traces and the explorer at depth 40,
-# carry the label "slow" (left out by the test presets): run them by hand
-# with `ctest --test-dir build/release -L '^slow$'`, and CI runs them in the
-# fuzz job's slow step (ctest --preset fuzz-slow), under ASan and UBSan.
-# The release preset runs shorter versions, 10^5 traces and depth 30; every
-# other run does 2,000 traces and depth 12 (decision 0034).
+# §11.1's full runs, 10^6 randomized traces and the explorer at depth 40
+# (decision 0034 Part E). Release: both carry the label "slow" (left out by
+# the test presets) and run by hand with
+# `ctest --test-dir build/release -L '^slow$'`; the release preset runs 10^5
+# traces and depth 30 instead. Fuzz (ASan and UBSan): on every push the
+# fuzz job's slow step (ctest --preset fuzz-slow) runs 10^5 traces and depth
+# 40; the 10^6 traces, about 41 minutes under ASan, carry the label
+# "nightly" instead and run in the nightly workflow (ctest --preset
+# fuzz-nightly). Every other run does 2,000 traces and depth 12.
 function(styx_lifecycle_run name filter var value)
     add_test(NAME ${name} COMMAND styx_lifecycle_test --gtest_filter=${filter})
     set_tests_properties(${name} PROPERTIES ENVIRONMENT ${var}=${value} ${ARGN})
@@ -129,12 +132,18 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
         STYX_LIFECYCLE_TRACES 100000 TIMEOUT 600)
     styx_lifecycle_run(LifecycleExplorer.Depth30 LifecycleExplorer.*
         STYX_LIFECYCLE_EXPLORE_DEPTH 30 TIMEOUT 600)
-endif()
-if((CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "") OR STYX_FUZZ)
     styx_lifecycle_run(LifecycleProperties.MillionTraces LifecycleProperties.*
         STYX_LIFECYCLE_TRACES 1000000 TIMEOUT 3600 LABELS slow)
     styx_lifecycle_run(LifecycleExplorer.Depth40 LifecycleExplorer.*
         STYX_LIFECYCLE_EXPLORE_DEPTH 40 TIMEOUT 3600 LABELS slow)
+endif()
+if(STYX_FUZZ)
+    styx_lifecycle_run(LifecycleProperties.Traces100k LifecycleProperties.*
+        STYX_LIFECYCLE_TRACES 100000 TIMEOUT 1800 LABELS slow)
+    styx_lifecycle_run(LifecycleExplorer.Depth40 LifecycleExplorer.*
+        STYX_LIFECYCLE_EXPLORE_DEPTH 40 TIMEOUT 1800 LABELS slow)
+    styx_lifecycle_run(LifecycleProperties.MillionTraces LifecycleProperties.*
+        STYX_LIFECYCLE_TRACES 1000000 TIMEOUT 7200 LABELS nightly)
 endif()
 
 styx_add_test_executable(styx_rt_test
