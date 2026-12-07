@@ -43,18 +43,22 @@ constexpr i64 tick_ns = i64{1} << rt::timer_tick_shift;
     return age >= 0 && age <= max_tick_age;
 }
 
-// Ticks to times (decision 0036). A receive is placed as late as its tick
-// allows (but not after now), a send as early: so a receive in the same
+// Ticks to times (decision 0036). A receive is placed at the last
+// nanosecond of its tick, a send at the first: so a receive in the same
 // tick as a send, data or keepalive, counts as unanswered, as decision
 // 0034 B2 has it, and a send in the same tick as a receive does not start
-// the stale rule.
+// the stale rule. A tick maps to the same time at every evaluation: the
+// workers report a new tick, never a later time within one, so a time
+// that moved with now (say, a receive clamped to now) would let the §6.3
+// sweep see a change no worker reported. A receive in the current tick
+// may therefore read up to one tick after now.
 [[nodiscard]] MonoTime rx_time(MonoTime now, u32 tick) noexcept
 {
     i32 age = 0;
     if (!tick_age(now, tick, age)) {
         return never;
     }
-    return std::min(time_of_tick(now, tick) + (tick_ns - 1), now);
+    return time_of_tick(now, tick) + (tick_ns - 1);
 }
 [[nodiscard]] MonoTime tx_time(MonoTime now, u32 tick) noexcept
 {
