@@ -46,6 +46,12 @@ public:
     static constexpr usize segment_cap = 64;
 
     explicit Coalescer(CoalescerConfig const& cfg) noexcept;
+    // Holds a pointer into its own table: neither copied nor moved.
+    Coalescer(Coalescer const&) = delete;
+    Coalescer& operator=(Coalescer const&) = delete;
+    Coalescer(Coalescer&&) = delete;
+    Coalescer& operator=(Coalescer&&) = delete;
+    ~Coalescer() = default;
 
     // Offers one inner packet, exactly its IP length (no padding), with
     // the headers parse_inner found. The bytes must stay valid and
@@ -106,6 +112,7 @@ private:
     std::array<Entry, table_size> table_{};
     usize live_ = 0;
     usize used_ = 0;
+    Entry* last_ = nullptr; // the entry the last candidate went to
     u64 clock_ = 0;
     u64 coalesced_writes_ = 0;
     u64 single_writes_ = 0;

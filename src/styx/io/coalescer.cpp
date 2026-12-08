@@ -15,15 +15,14 @@ namespace styx::io {
 namespace {
 
 constexpr u8 ipv4_flags_mask = 0xE0; // reserved, DF, MF
-constexpr u64 fnv_offset = 0xcbf2'9ce4'8422'2325ULL;
-constexpr u64 fnv_prime = 0x0000'0100'0000'01b3ULL;
+// Multiply-xor hashing a word at a time: the key is 40 bytes, and a
+// byte-at-a-time hash (FNV) cost about 100 cycles per packet offered.
+constexpr u64 mix_mul = 0x9E37'79B9'7F4A'7C15ULL; // 2^64 / golden ratio
+constexpr unsigned mix_shift = 32;
 
-u64 fnv(u64 h, std::span<u8 const> bytes) noexcept
+u64 mix(u64 h, u64 w) noexcept
 {
-    for (u8 const b : bytes) {
-        h = (h ^ b) * fnv_prime;
-    }
-    return h;
+    return (h ^ w) * mix_mul;
 }
 
 // The checksum field of a packet the kernel will finish (CHECKSUM_PARTIAL):
@@ -125,11 +124,15 @@ bool Coalescer::can_merge(Entry const& e, std::span<u8 const> p,
 
 u64 Coalescer::hash_of(FlowKey const& k) noexcept
 {
-    std::array<u8, sizeof k.ports + 2> tail{};
-    std::memcpy(tail.data(), &k.ports, sizeof k.ports);
-    tail.at(sizeof k.ports) = k.family;
-    tail.back() = k.l4;
-    return fnv(fnv(fnv_offset, k.addrs), tail);
+    u64 h = 0;
+    for (usize i = 0; i < k.addrs.size(); i += sizeof(u64)) {
+        u64 w = 0;
+        std::memcpy(&w, k.addrs.data() + i, sizeof w);
+        h = mix(h, w);
+    }
+    h = mix(h, (u64{k.ports} << mix_shift) | (u64{k.family} << 8U) | k.l4);
+    // The table index takes the low bits: fold the high ones down.
+    return h ^ (h >> mix_shift);
 }
 
 Coalescer::Entry* Coalescer::find(FlowKey const& k, u64 hash) noexcept
@@ -204,8 +207,9 @@ void Coalescer::offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink
         return;
     }
     FlowKey const k = key_of(packet, h);
-    u64 const hash = hash_of(k);
-    Entry* e = find(k, hash);
+    // A bulk flow's packets arrive together: try the last entry used
+    // before hashing.
+    Entry* e = last_ != nullptr && last_->key == k ? last_ : find(k, hash_of(k));
     if (e != nullptr && e->live) {
         if (can_merge(*e, packet, h)) {
             usize const pl = h.payload_len();
@@ -222,9 +226,10 @@ void Coalescer::offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink
         }
         write_entry(*e, sink);
     } else if (e == nullptr) {
-        e = insert(k, hash, sink);
+        e = insert(k, hash_of(k), sink);
     }
     start(*e, packet, h);
+    last_ = e;
 }
 
 void Coalescer::write_single(std::span<u8 const> p, CoalescerSink& sink) noexcept
@@ -301,6 +306,7 @@ void Coalescer::flush(CoalescerSink& sink) noexcept
     }
     live_ = 0;
     used_ = 0;
+    last_ = nullptr;
 }
 
 } // namespace styx::io
