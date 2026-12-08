@@ -111,7 +111,8 @@ bool Coalescer::can_merge(Entry const& e, std::span<u8 const> p,
         if (h.l4_header_len != e.h.l4_header_len) {
             return false;
         }
-        auto const opts = p.subspan(h.l4_offset() + tcp_min_header, h.l4_header_len - tcp_min_header);
+        auto const opts =
+            p.subspan(h.l4_offset() + tcp_min_header, h.l4_header_len - tcp_min_header);
         auto const eopts =
             q.subspan(e.h.l4_offset() + tcp_min_header, e.h.l4_header_len - tcp_min_header);
         if (!std::ranges::equal(opts, eopts)) {
@@ -185,8 +186,8 @@ void Coalescer::start(Entry& e, std::span<u8> p, InnerHeaders const& h) noexcept
     e.psh = false;
     if (h.l4 == ip_proto::tcp) {
         e.ack = load_be32(p, h.l4_offset() + off::tcp_acknowledgement);
-        e.next_seq = load_be32(p, h.l4_offset() + off::tcp_sequence) +
-                     static_cast<u32>(h.payload_len());
+        e.next_seq =
+            load_be32(p, h.l4_offset() + off::tcp_sequence) + static_cast<u32>(h.payload_len());
         e.closed = (p[h.l4_offset() + off::tcp_flags] & tcp_flag::psh) != 0;
     }
 }
@@ -269,14 +270,14 @@ void Coalescer::write_entry(Entry& e, CoalescerSink& sink) noexcept
     std::memcpy(p.subspan(h.l4_offset() + csum_at, 2).data(), &ps, sizeof ps);
 
     VnetHdr const vh{.flags = vnet::needs_csum,
-                     .gso_type = h.l4 == ip_proto::udp      ? vnet::gso_udp_l4
+                     .gso_type = h.l4 == ip_proto::udp             ? vnet::gso_udp_l4
                                  : h.family == proto::IpFamily::v4 ? vnet::gso_tcpv4
                                                                    : vnet::gso_tcpv6,
                      .hdr_len = static_cast<u16>(h.payload_offset()),
                      .gso_size = e.gso_size,
                      .csum_start = h.ip_header_len,
-                     .csum_offset = h.l4 == ip_proto::tcp ? vnet::csum_offset_tcp
-                                                          : vnet::csum_offset_udp};
+                     .csum_offset =
+                         h.l4 == ip_proto::tcp ? vnet::csum_offset_tcp : vnet::csum_offset_udp};
     iov_[0] = p;
     for (usize i = 1; i < e.count; ++i) {
         iov_.at(i) = e.tails.at(i - 1);

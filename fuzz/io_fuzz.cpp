@@ -75,13 +75,15 @@ void check(bool ok)
     usize const l4_len = h.total_len - h.ip_header_len;
     std::vector<u8> pseudo;
     if (h.family == proto::IpFamily::v4) {
-        pseudo.assign(p.begin() + off::ipv4_source, p.begin() + off::ipv4_source + 8);
-        pseudo.insert(pseudo.end(), {0, h.l4, static_cast<u8>(l4_len >> 8U),
-                                     static_cast<u8>(l4_len)});
+        auto const a = p.subspan(off::ipv4_source, 8);
+        pseudo.assign(a.begin(), a.end());
+        pseudo.insert(pseudo.end(),
+                      {0, h.l4, static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len)});
     } else {
-        pseudo.assign(p.begin() + off::ipv6_source, p.begin() + off::ipv6_source + 32);
-        pseudo.insert(pseudo.end(), {0, 0, static_cast<u8>(l4_len >> 8U),
-                                     static_cast<u8>(l4_len), 0, 0, 0, h.l4});
+        auto const a = p.subspan(off::ipv6_source, 32);
+        pseudo.assign(a.begin(), a.end());
+        pseudo.insert(pseudo.end(), {0, 0, static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len),
+                                     0, 0, 0, h.l4});
     }
     // The pseudo-header is 12 or 40 bytes, so the segment's words stay aligned.
     return ones_sum(pseudo, p.subspan(h.ip_header_len, l4_len)) == 0xFFFFU;
@@ -171,8 +173,10 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
         for (usize i = 0; i < *na; ++i) {
             Segment const& s = segs_a.at(i);
             check(s.offset == segs_b.at(i).offset && s.inner_len == segs_b.at(i).inner_len);
-            auto const a = std::span<u8 const>(out_a).subspan(s.offset + layout.head_room, s.padded_len);
-            auto const b = std::span<u8 const>(out_b).subspan(s.offset + layout.head_room, s.padded_len);
+            auto const a =
+                std::span<u8 const>(out_a).subspan(s.offset + layout.head_room, s.padded_len);
+            auto const b =
+                std::span<u8 const>(out_b).subspan(s.offset + layout.head_room, s.padded_len);
             check(std::ranges::equal(a, b));
             check(s.padded_len == padded_length(s.inner_len, mtu));
             check(std::ranges::all_of(a.subspan(s.inner_len), [](u8 x) { return x == 0; }));
@@ -222,21 +226,27 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
         auto const a = h.family == proto::IpFamily::v4 ? p.subspan(off::ipv4_source, 8)
                                                        : p.subspan(off::ipv6_source, 32);
         k.insert(k.end(), a.begin(), a.end());
-        k.insert(k.end(), p.begin() + h.l4_offset(), p.begin() + h.l4_offset() + 4);
+        auto const ports = p.subspan(h.l4_offset(), 4);
+        k.insert(k.end(), ports.begin(), ports.end());
         return k;
     };
     auto payload_of = [](std::span<u8 const> p, InnerHeaders const& h) {
-        return h.l4 == 0 ? std::vector<u8>(p.begin(), p.end())
-                         : std::vector<u8>(p.begin() + static_cast<std::ptrdiff_t>(h.payload_offset()),
-                                           p.end());
+        return h.l4 == 0
+                   ? std::vector<u8>(p.begin(), p.end())
+                   : std::vector<u8>(p.begin() + static_cast<std::ptrdiff_t>(h.payload_offset()),
+                                     p.end());
     };
     std::map<FlowKey, std::vector<std::vector<u8>>> want;
     std::map<FlowKey, std::vector<std::vector<u8>>> got;
 
     class Sink final : public CoalescerSink {
     public:
-        Sink(CoalescerConfig const& c, decltype(got)& g, decltype(key_of)& k, decltype(payload_of)& pl)
-            : cfg_(c), got_(g), key_(k), payload_(pl)
+        Sink(CoalescerConfig const& c, decltype(got)& g, decltype(key_of)& k,
+             decltype(payload_of)& pl)
+            : cfg_(c)
+            , got_(g)
+            , key_(k)
+            , payload_(pl)
         {
         }
         void write(VnetHdr const& vh, std::span<std::span<u8 const> const> pieces) noexcept override
@@ -267,8 +277,8 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
                                    std::span(segs).first(sp->count));
             check(n.has_value() && *n == sp->count);
             for (usize i = 0; i < *n; ++i) {
-                auto const s = std::span<u8 const>(out).subspan(segs.at(i).offset + 16,
-                                                                segs.at(i).inner_len);
+                auto const s =
+                    std::span<u8 const>(out).subspan(segs.at(i).offset + 16, segs.at(i).inner_len);
                 auto const sh = parse_inner(s);
                 check(sh.has_value());
                 got_[key_(s, *sh)].push_back(payload_(s, *sh));

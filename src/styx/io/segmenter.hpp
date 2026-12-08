@@ -28,9 +28,9 @@ struct SegmentLayout {
 };
 
 enum class SegmentError : u8 {
-    bad_header,       // the vnet header disagrees with the packet (count as vnet_bad)
-    not_segmentable,  // GSO asked for a packet with no TCP/UDP header (inner_bad)
-    out_too_small,    // `out` cannot hold even one more segment
+    bad_header,      // the vnet header disagrees with the packet (count as vnet_bad)
+    not_segmentable, // GSO asked for a packet with no TCP/UDP header (inner_bad)
+    out_too_small,   // `out` cannot hold even one more segment
 };
 
 // One segment written to `out`.
@@ -48,8 +48,8 @@ struct SuperPacket {
 };
 
 // Checks the vnet header against the packet and counts the segments.
-[[nodiscard]] std::expected<SuperPacket, SegmentError> plan_segments(VnetHdr const& vh,
-                                                                      std::span<u8 const> packet) noexcept;
+[[nodiscard]] std::expected<SuperPacket, SegmentError>
+plan_segments(VnetHdr const& vh, std::span<u8 const> packet) noexcept;
 
 // Writes segments `first`, `first` + 1, ... of `sp` to `out`, at most
 // segs.size() of them and as many as fit, and returns how many. Every
@@ -58,8 +58,8 @@ struct SuperPacket {
 // chunking (§3.1) is the caller calling again with `first` advanced and a
 // fresh buffer.
 [[nodiscard]] std::expected<usize, SegmentError>
-segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket const& sp,
-        std::span<u8 const> packet, SegmentLayout const& layout, usize first, std::span<u8> out,
+segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket const& sp, std::span<u8 const> packet,
+        SegmentLayout const& layout, usize first, std::span<u8> out,
         std::span<Segment> segs) noexcept;
 
 // pad16's padded length for an inner packet of `len` bytes.

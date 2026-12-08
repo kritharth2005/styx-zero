@@ -30,13 +30,13 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/aead.hpp"
 #include "styx/crypto/secret.hpp"
-#include "styx/lifecycle/automaton.hpp"
-#include "styx/lifecycle/schedule.hpp"
-#include "styx/proto/constants.hpp"
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
 #include "styx/io/segmenter.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/schedule.hpp"
+#include "styx/proto/constants.hpp"
 #include "styx/rt/buffer_pool.hpp"
 #include "styx/rt/mpsc_ring.hpp"
 #include "styx/rt/push_result.hpp"
@@ -609,10 +609,46 @@ std::vector<u8> tcp4_super_packet(usize segments, usize mss)
 {
     usize const total = 40 + (segments * mss);
     std::vector<u8> p(total, 0x5A);
-    std::array<u8, 40> const h{0x45, 0, static_cast<u8>(total >> 8U), static_cast<u8>(total), 0x12,
-                               0x34, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2,
-                               0x9C, 0x40, 0x01, 0xBB, 0, 0, 0, 1, 1, 2, 3, 4, 0x50, 0x10,
-                               0xFF, 0xFF, 0, 0, 0, 0};
+    std::array<u8, 40> const h{0x45,
+                               0,
+                               static_cast<u8>(total >> 8U),
+                               static_cast<u8>(total),
+                               0x12,
+                               0x34,
+                               0x40,
+                               0,
+                               64,
+                               6,
+                               0,
+                               0,
+                               10,
+                               0,
+                               0,
+                               1,
+                               10,
+                               0,
+                               0,
+                               2,
+                               0x9C,
+                               0x40,
+                               0x01,
+                               0xBB,
+                               0,
+                               0,
+                               0,
+                               1,
+                               1,
+                               2,
+                               3,
+                               4,
+                               0x50,
+                               0x10,
+                               0xFF,
+                               0xFF,
+                               0,
+                               0,
+                               0,
+                               0};
     std::ranges::copy(h, p.begin());
     return p;
 }

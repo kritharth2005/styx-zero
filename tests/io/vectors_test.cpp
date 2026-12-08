@@ -182,8 +182,8 @@ TEST(IoVectors, CoalescerMatchesModel)
 TEST(IoVectors, SegmentThenCoalesceRoundTrips)
 {
     constexpr std::array<std::string_view, 6> names = {
-        "tcp4_id_and_seq_wrap", "tcp6_timestamps",     "tcp4_small_mss_odd_tail",
-        "udp4_three_segments",  "udp6_two_segments",   "udp4_zero_checksum_written_ffff"};
+        "tcp4_id_and_seq_wrap", "tcp6_timestamps",   "tcp4_small_mss_odd_tail",
+        "udp4_three_segments",  "udp6_two_segments", "udp4_zero_checksum_written_ffff"};
     for (auto const& c : sv::cases) {
         if (std::ranges::find(names, c.name) == names.end()) {
             continue;

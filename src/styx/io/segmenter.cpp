@@ -74,8 +74,7 @@ void write_gso_segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket cons
         store_be16(dst, off::ipv4_id,
                    static_cast<u16>(load_be16(packet, off::ipv4_id) + static_cast<u16>(i)));
         store_be16(dst, off::ipv4_checksum, 0);
-        store_csum(dst, off::ipv4_checksum,
-                   csum_fold(k.partial(dst.first(h.ip_header_len), 0)));
+        store_csum(dst, off::ipv4_checksum, csum_fold(k.partial(dst.first(h.ip_header_len), 0)));
     } else {
         store_be16(dst, off::ipv6_payload_length, static_cast<u16>(inner_len - ipv6_header));
     }

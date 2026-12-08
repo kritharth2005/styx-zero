@@ -101,15 +101,15 @@ Original make(std::mt19937& rng, proto::IpFamily f, u8 l4, usize payload, u16 ms
     } else {
         store_be16(p, o.ip_len + off::udp_length, static_cast<u16>(p.size() - o.ip_len));
     }
-    o.vh = VnetHdr{.flags = vnet::needs_csum,
-                   .gso_type = l4 == ip_proto::udp      ? vnet::gso_udp_l4
-                               : f == proto::IpFamily::v4 ? vnet::gso_tcpv4
-                                                          : vnet::gso_tcpv6,
-                   .hdr_len = static_cast<u16>(o.ip_len + o.l4_len),
-                   .gso_size = mss,
-                   .csum_start = static_cast<u16>(o.ip_len),
-                   .csum_offset = l4 == ip_proto::tcp ? vnet::csum_offset_tcp
-                                                      : vnet::csum_offset_udp};
+    o.vh =
+        VnetHdr{.flags = vnet::needs_csum,
+                .gso_type = l4 == ip_proto::udp        ? vnet::gso_udp_l4
+                            : f == proto::IpFamily::v4 ? vnet::gso_tcpv4
+                                                       : vnet::gso_tcpv6,
+                .hdr_len = static_cast<u16>(o.ip_len + o.l4_len),
+                .gso_size = mss,
+                .csum_start = static_cast<u16>(o.ip_len),
+                .csum_offset = l4 == ip_proto::tcp ? vnet::csum_offset_tcp : vnet::csum_offset_udp};
     return o;
 }
 
@@ -185,7 +185,8 @@ void check(CsumKernels const& k, Original const& o, usize limit, usize cap, usiz
             joined.insert(joined.end(), pl.begin(), pl.end());
         }
     }
-    EXPECT_TRUE(std::ranges::equal(joined, std::span<u8 const>(o.packet).subspan(o.ip_len + o.l4_len)))
+    EXPECT_TRUE(
+        std::ranges::equal(joined, std::span<u8 const>(o.packet).subspan(o.ip_len + o.l4_len)))
         << "payloads concatenate to the original";
 }
 
@@ -204,7 +205,8 @@ TEST(Segmenter, RandomSuperPacketsSplitPerSection32)
     std::uniform_int_distribution<unsigned> pick(0, 1U << 30U);
     std::array<u8, 5> const flag_sets{
         tcp_flag::ack, tcp_flag::ack | tcp_flag::psh, tcp_flag::ack | tcp_flag::fin | tcp_flag::psh,
-        tcp_flag::ack | tcp_flag::cwr, tcp_flag::ack | tcp_flag::cwr | tcp_flag::psh | tcp_flag::fin};
+        tcp_flag::ack | tcp_flag::cwr,
+        tcp_flag::ack | tcp_flag::cwr | tcp_flag::psh | tcp_flag::fin};
     for (auto const& k : kernels()) {
         for (int c = 0; c < 300; ++c) {
             auto const f = pick(rng) % 2 == 0 ? proto::IpFamily::v4 : proto::IpFamily::v6;
@@ -212,14 +214,15 @@ TEST(Segmenter, RandomSuperPacketsSplitPerSection32)
             auto const mss = static_cast<u16>(88 + (pick(rng) % (9000 - 88 + 1)));
             usize const hdr_max = 60 + 60;
             usize const payload = 1 + (pick(rng) % (65535 - hdr_max));
-            auto const o = make(rng, f, l4, payload, mss,
-                                flag_sets.at(pick(rng) % flag_sets.size()));
+            auto const o =
+                make(rng, f, l4, payload, mss, flag_sets.at(pick(rng) % flag_sets.size()));
             usize const mtu = 9200;
             // Whole, then chunked by segment count, then by buffer size.
             check(k, o, 1024, 1U << 22U, mtu);
             check(k, o, 1 + (pick(rng) % 64), 1U << 22U, mtu);
-            check(k, o, 1024, (16 + padded_length(o.ip_len + o.l4_len + mss, mtu) + 16) *
-                                  (1 + (pick(rng) % 8)), mtu);
+            check(k, o, 1024,
+                  (16 + padded_length(o.ip_len + o.l4_len + mss, mtu) + 16) * (1 + (pick(rng) % 8)),
+                  mtu);
         }
     }
 }
@@ -256,7 +259,8 @@ TEST(Segmenter, UdpChecksumZeroIsWrittenAsFfff)
                           .value_or(0),
                       1U);
             usize const pl = o.ip_len + 8;
-            u16 const c = load_be16(std::span<u8 const>(out).subspan(16), o.ip_len + off::udp_checksum);
+            u16 const c =
+                load_be16(std::span<u8 const>(out).subspan(16), o.ip_len + off::udp_checksum);
             u32 w = u32{load_be16(o.packet, pl)} + c;
             w = (w & 0xFFFFU) + (w >> 16U);
             store_be16(o.packet, pl, static_cast<u16>(w));
@@ -294,7 +298,8 @@ TEST(Segmenter, SinglePacketsKeepTheirBytesAndFinishPartialChecksums)
         auto const inner = std::span<u8 const>(out).subspan(16, p.size());
         auto const l4 = inner.subspan(40);
         EXPECT_EQ(ones_sum({ps, l4}), 0xFFFF);
-        EXPECT_TRUE(std::ranges::equal(inner.first(40 + off::tcp_checksum), std::span(p).first(56)));
+        EXPECT_TRUE(
+            std::ranges::equal(inner.first(40 + off::tcp_checksum), std::span(p).first(56)));
 
         // No flag: the bytes go out untouched.
         VnetHdr const plain{};

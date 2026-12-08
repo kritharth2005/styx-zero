@@ -34,9 +34,9 @@ public:
 };
 
 struct CoalescerConfig {
-    bool udp = false;            // merge UDP too (only with TUN_F_USO4/6 in effect)
-    u8 single_flags = 0;         // vnet flags of a packet written alone (A2: DATA_VALID or 0)
-    usize max_bytes = 65535;     // IP total length of a merged packet
+    bool udp = false;        // merge UDP too (only with TUN_F_USO4/6 in effect)
+    u8 single_flags = 0;     // vnet flags of a packet written alone (A2: DATA_VALID or 0)
+    usize max_bytes = 65535; // IP total length of a merged packet
     usize max_segments = 64;
 };
 
@@ -76,18 +76,18 @@ private:
     struct Entry {
         FlowKey key;
         u64 hash = 0;
-        u64 age = 0;          // order of creation, for oldest-first
-        bool live = false;    // holds packets
-        bool used = false;    // ever used since the last reset (probing stops at !used)
-        bool closed = false;  // ended with PSH or a short segment
-        bool psh = false;     // the last packet merged had PSH
+        u64 age = 0;         // order of creation, for oldest-first
+        bool live = false;   // holds packets
+        bool used = false;   // ever used since the last reset (probing stops at !used)
+        bool closed = false; // ended with PSH or a short segment
+        bool psh = false;    // the last packet merged had PSH
         InnerHeaders h;
-        std::span<u8> head;   // the first packet
+        std::span<u8> head; // the first packet
         u32 ack = 0;
         u32 next_seq = 0;
         u16 gso_size = 0;
-        usize ip_len = 0;     // IP total length if written now
-        usize count = 0;      // packets merged, the head included
+        usize ip_len = 0;                                     // IP total length if written now
+        usize count = 0;                                      // packets merged, the head included
         std::array<std::span<u8 const>, segment_cap> tails{}; // payloads after the head
     };
 

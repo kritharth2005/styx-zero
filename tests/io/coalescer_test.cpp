@@ -168,8 +168,8 @@ public:
             EXPECT_EQ(pieces.size(), 1U);
             EXPECT_EQ(vh.flags, single_flags);
             auto const h = parse_inner(pkt);
-            bool const whole = !h || h->l4 == 0 || !candidate_shape(pkt, *h) ||
-                               (h->l4 == ip_proto::udp && !udp);
+            bool const whole =
+                !h || h->l4 == 0 || !candidate_shape(pkt, *h) || (h->l4 == ip_proto::udp && !udp);
             out.push_back(unit_of(pkt, flows_, whole));
             return;
         }
@@ -195,9 +195,9 @@ public:
             ps.insert(ps.end(), {0, h->l4, static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len)});
         } else {
             ps.assign(pkt.begin() + 8, pkt.begin() + 40);
-            ps.insert(ps.end(), {static_cast<u8>(l4_len >> 24U), static_cast<u8>(l4_len >> 16U),
-                                 static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len), 0, 0, 0,
-                                 h->l4});
+            ps.insert(ps.end(),
+                      {static_cast<u8>(l4_len >> 24U), static_cast<u8>(l4_len >> 16U),
+                       static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len), 0, 0, 0, h->l4});
         }
         usize const at = h->l4_offset() + (h->l4 == ip_proto::tcp ? 16 : 6);
         EXPECT_EQ(load_be16(pkt, at), ones_sum(ps));
@@ -314,8 +314,8 @@ void run_case(std::mt19937& rng, bool udp, usize max_segments, usize& merged_tot
         auto& p = storage[idx];
         auto const h = parse_inner(p);
         ASSERT_TRUE(h.has_value());
-        bool const whole = h->l4 == 0 || !Recorder::candidate_shape(p, *h) ||
-                           (h->l4 == ip_proto::udp && !udp);
+        bool const whole =
+            h->l4 == 0 || !Recorder::candidate_shape(p, *h) || (h->l4 == ip_proto::udp && !udp);
         want[static_cast<usize>(fi)].push_back(unit_of(p, flows, whole));
         c.offer(p, *h, rec);
         if (r(rng) % 50 == 0) {
