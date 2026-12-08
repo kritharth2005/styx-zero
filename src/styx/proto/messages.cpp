@@ -100,6 +100,36 @@ InnerPacketView::parse(std::span<u8 const> plaintext) noexcept
     return std::unexpected(ParseError::invalid);
 }
 
+bool check_vnet_hdr(std::span<u8 const> bytes, u32 packet_len) noexcept
+{
+    auto in = input(bytes);
+    return in && WireCheckCompleteVnetHdr(packet_len, in->base, in->len) != 0;
+}
+
+bool check_inner_ipv4_header(std::span<u8 const> packet) noexcept
+{
+    auto in = input(packet);
+    return in && WireCheckCompleteInnerIpv4header(in->len, in->base, in->len) != 0;
+}
+
+bool check_inner_ipv6(std::span<u8 const> packet) noexcept
+{
+    auto in = input(packet);
+    return in && WireCheckCompleteInnerIpv6(in->len, in->base, in->len) != 0;
+}
+
+bool check_inner_tcp(std::span<u8 const> segment) noexcept
+{
+    auto in = input(segment);
+    return in && WireCheckCompleteInnerTcp(in->len, in->base, in->len) != 0;
+}
+
+bool check_inner_udp(std::span<u8 const> segment) noexcept
+{
+    auto in = input(segment);
+    return in && WireCheckCompleteInnerUdp(in->len, in->base, in->len) != 0;
+}
+
 } // namespace styx::proto
 
 // Called by the generated wrappers (WireWrapper.c) with a static type name,

@@ -101,3 +101,87 @@ typedef struct _InnerIpv6 (UINT32 plaintext_len)
     UINT8    destination[16];
     UINT8    rest[plaintext_len - 40];
 } InnerIpv6;
+
+/* Feature 4 §2.1 and §7: the 10-byte virtio-net header in front of every
+   TUN read and write, little-endian (the engine sets TUNSETVNETLE).
+   `packet_len` is the length of the IP packet that follows it. Only the
+   values §2.1 allows pass: flags NEEDS_CSUM (1) or DATA_VALID (2) or
+   neither; GSO types NONE (0), TCPV4 (1), TCPV6 (4) and UDP_L4 (5), so any
+   ECN bit (0x80) fails; a GSO packet has a segment size and a partial
+   checksum; a partial checksum is a TCP (offset 16) or UDP (offset 6)
+   field that lies inside the packet. hdr_len is a hint and is not
+   checked. */
+entrypoint
+typedef struct _VnetHdr (UINT32 packet_len)
+{
+    UINT8  flags { flags <= 2 };
+    UINT8  gso_type { (gso_type == 0 || gso_type == 1 || gso_type == 4 || gso_type == 5) &&
+                      (gso_type == 0 || flags == 1) };
+    UINT16 hdr_len;
+    UINT16 gso_size { gso_type == 0 || gso_size > 0 };
+    UINT16 csum_start;
+    UINT16 csum_offset { flags != 1 ||
+                         ((csum_offset == 6 || csum_offset == 16) &&
+                          (UINT32) csum_start <= packet_len &&
+                          (UINT32) csum_offset + 2 <= packet_len - (UINT32) csum_start) };
+} VnetHdr;
+
+/* Feature 4 §7: an inner IPv4 header for the segmenter and the coalescer,
+   stricter than InnerIpv4: IHL at least 5 (20 bytes), the options inside
+   the packet, and a total length that covers the header and fits.
+   `packet_len` is the bytes available from the header on. */
+entrypoint
+typedef struct _InnerIpv4Header (UINT32 packet_len)
+    where (packet_len >= 20)
+{
+    UINT8    version_ihl { version_ihl >= 0x45 && version_ihl <= 0x4F &&
+                           (UINT32) ((version_ihl - 0x40) * 4) <= packet_len };
+    UINT8    tos;
+    UINT16BE total_length { (UINT32) total_length <= packet_len &&
+                            total_length >= (UINT16) ((version_ihl - 0x40) * 4) };
+    UINT16BE identification;
+    UINT16BE flags_fragment;
+    UINT8    ttl;
+    UINT8    protocol;
+    UINT16BE header_checksum;
+    UINT8    source[4];
+    UINT8    destination[4];
+    UINT8    options[(UINT32) ((version_ihl - 0x40) * 4) - 20];
+    UINT8    rest[packet_len - (UINT32) ((version_ihl - 0x40) * 4)];
+} InnerIpv4Header;
+
+/* Feature 4 §7: an inner TCP header. `segment_len` is the bytes from the
+   TCP header on; the data offset is 5 to 15 words and the options lie
+   inside them. */
+entrypoint
+typedef struct _InnerTcp (UINT32 segment_len)
+    where (segment_len >= 20)
+{
+    UINT16BE source_port;
+    UINT16BE destination_port;
+    UINT32BE sequence;
+    UINT32BE acknowledgement;
+    UINT8    data_offset { data_offset >= 0x50 &&
+                           (UINT32) ((data_offset / 16) * 4) <= segment_len };
+    UINT8    tcp_flags;
+    UINT16BE window;
+    UINT16BE checksum;
+    UINT16BE urgent;
+    UINT8    options[(UINT32) ((data_offset / 16) * 4) - 20];
+    UINT8    payload[segment_len - (UINT32) ((data_offset / 16) * 4)];
+} InnerTcp;
+
+/* Feature 4 §7: an inner UDP header. `segment_len` is the bytes from the
+   UDP header on; the length field covers the header and fits. (A UDP_L4
+   super-packet's segments get their length rewritten by the segmenter;
+   the coalescer also requires it to equal `segment_len`.) */
+entrypoint
+typedef struct _InnerUdp (UINT32 segment_len)
+    where (segment_len >= 8)
+{
+    UINT16BE source_port;
+    UINT16BE destination_port;
+    UINT16BE length { length >= 8 && (UINT32) length <= segment_len };
+    UINT16BE checksum;
+    UINT8    payload[segment_len - 8];
+} InnerUdp;

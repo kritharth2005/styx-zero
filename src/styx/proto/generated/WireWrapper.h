@@ -43,6 +43,22 @@ BOOLEAN WireCheckCompleteInnerIpv4(uint32_t plaintext_len, uint8_t *base, uint32
 BOOLEAN WireCheckInnerIpv6(uint32_t plaintext_len, uint8_t *base, uint32_t len);
 
 BOOLEAN WireCheckCompleteInnerIpv6(uint32_t plaintext_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckVnetHdr(uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteVnetHdr(uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerIpv4header(uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerIpv4header(uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerTcp(uint32_t segment_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerTcp(uint32_t segment_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t len);
 #ifdef __cplusplus
 }
 #endif
