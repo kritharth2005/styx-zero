@@ -58,7 +58,10 @@ public:
     static constexpr usize capacity = 1024;
 
     void push(lifecycle::TransitionEvent e) noexcept;
-    [[nodiscard]] usize size() const noexcept { return n_ < capacity ? n_ : capacity; }
+    [[nodiscard]] usize size() const noexcept
+    {
+        return n_ < capacity ? static_cast<usize>(n_) : capacity;
+    }
     // The i-th oldest event still held.
     [[nodiscard]] lifecycle::TransitionEvent const& at(usize i) const noexcept;
     [[nodiscard]] u64 next_seq() const noexcept { return n_ + 1; }
@@ -128,7 +131,7 @@ private:
     lifecycle::Observed observe(PeerId peer, MonoTime now, WakeSeen& seen) noexcept;
     // Runs one input through step() and acts on the result, then any edge
     // a SetWake found had already passed.
-    void evaluate(Peer& p, lifecycle::Input const& in, MonoTime now,
+    void evaluate(Peer& p, lifecycle::Input const& first, MonoTime now,
                   sockaddr_in6 const* source = nullptr) noexcept;
     // Executes one step's actions; returns the wake bits whose edge had
     // already passed when they were set.

@@ -8,6 +8,7 @@
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/engine/wake.hpp"
+#include "styx/lifecycle/automaton.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/thread.hpp"
 #include "styx/os/tun.hpp"

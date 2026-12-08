@@ -4,6 +4,8 @@
 #include "styx/crypto/secret.hpp"
 #include "styx/crypto/x25519.hpp"
 #include "styx/engine/config.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/constants.hpp"
 #include "styx/os/error.hpp"
 #include "styx/os/file.hpp"
 #include "styx/os/tun.hpp"
@@ -449,6 +451,30 @@ private:
         }
     }
 
+    void styx_peer_mode(std::string_view value, lifecycle::Intent& out)
+    {
+        if (iequals(value, "on-demand")) {
+            out = lifecycle::Intent::on_demand;
+        } else if (iequals(value, "always-on")) {
+            out = lifecycle::Intent::always_on;
+        } else if (iequals(value, "disabled")) {
+            out = lifecycle::Intent::disabled;
+        } else {
+            fail("Mode must be on-demand, always-on or disabled");
+        }
+    }
+
+    void styx_peer_roam(std::string_view value, bool& out)
+    {
+        if (iequals(value, "on")) {
+            out = true;
+        } else if (iequals(value, "off")) {
+            out = false;
+        } else {
+            fail("Roam must be on or off");
+        }
+    }
+
     // Feature 3 §10.1.
     void styx_peer_key(Field f)
     {
@@ -463,25 +489,11 @@ private:
             }
         } else if (iequals(key, "Mode")) {
             if (once(k_mode, "Mode")) {
-                if (iequals(value, "on-demand")) {
-                    sp.intent = lifecycle::Intent::on_demand;
-                } else if (iequals(value, "always-on")) {
-                    sp.intent = lifecycle::Intent::always_on;
-                } else if (iequals(value, "disabled")) {
-                    sp.intent = lifecycle::Intent::disabled;
-                } else {
-                    fail("Mode must be on-demand, always-on or disabled");
-                }
+                styx_peer_mode(value, sp.intent);
             }
         } else if (iequals(key, "Roam")) {
             if (once(k_roam, "Roam")) {
-                if (iequals(value, "on")) {
-                    sp.roam = true;
-                } else if (iequals(value, "off")) {
-                    sp.roam = false;
-                } else {
-                    fail("Roam must be on or off");
-                }
+                styx_peer_roam(value, sp.roam);
             }
         } else if (iequals(key, "ProbeAfter")) {
             if (once(k_probe_after, "ProbeAfter")) {

@@ -176,10 +176,10 @@ struct alignas(rt::cache_line) PeerActivity {
 // which the handshake thread also clears; a cache line of its own, apart
 // from the workers' activity stores.
 struct alignas(rt::cache_line) PeerControl {
-    std::atomic<u32> epoch{0};        // read by the handshake thread (§6.4)
+    std::atomic<u32> epoch{0};          // read by the handshake thread (§6.4)
     std::atomic<u32> initiate_epoch{0}; // the epoch of the latest initiate wanted
-    std::atomic<u32> staged_gen{0};   // bumped to purge staged packets (§6.5)
-    std::atomic<u8> enabled{0};       // 0: workers drop, the handshake thread refuses
+    std::atomic<u32> staged_gen{0};     // bumped to purge staged packets (§6.5)
+    std::atomic<u8> enabled{0};         // 0: workers drop, the handshake thread refuses
     // request_bit(kind) set while a request of that kind is queued: set by
     // control, cleared by the handshake thread as it takes the request.
     std::atomic<u8> queued{0};
@@ -189,7 +189,8 @@ struct alignas(rt::cache_line) PeerControl {
 // ticks (about 52 days) after `now`.
 [[nodiscard]] inline u32 never_tick(MonoTime now) noexcept
 {
-    return tick_of(now) - (u32{1} << 31U);
+    constexpr u32 never_shift = 31; // 2^31 back: older than 2^30 for 2^30 ticks
+    return tick_of(now) - (u32{1} << never_shift);
 }
 
 // The relaxed store-on-change of §2.

@@ -7,17 +7,18 @@
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
+#include "styx/proto/constants.hpp"
+#include "styx/session/cookie.hpp"
+#include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
 #include "styx/session/random.hpp"
 #include "styx/session/rcu.hpp"
-#include "styx/session/tai64n.hpp"
 
 #include "test_support.hpp"
 
 #include <gtest/gtest.h>
 
 #include <array>
-#include <vector>
 
 namespace styx::session {
 namespace {

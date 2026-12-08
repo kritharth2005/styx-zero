@@ -23,43 +23,64 @@
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/lifecycle/automaton.hpp"
-#include "styx/lifecycle/intent.hpp"
+#include "styx/lifecycle/constants.hpp"
 #include "styx/os/clock.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/fd.hpp"
+#include "styx/os/inject.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/rt/clock.hpp"
 #include "styx/rt/doorbell.hpp"
 #include "styx/rt/mpsc_ring.hpp"
 #include "styx/rt/spsc_ring.hpp"
 #include "styx/rt/timer_wheel.hpp"
+#include "styx/session/cookie.hpp"
 #include "styx/session/handshake.hpp"
 #include "styx/session/index_table.hpp"
+#include "styx/session/keypair.hpp"
+#include "styx/session/noise.hpp"
 #include "styx/session/random.hpp"
 #include "styx/session/rcu.hpp"
 #include "styx/session/sessions.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <poll.h>
+#include <sys/poll.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace styx::engine {
 namespace {
 
 namespace lc = styx::lifecycle;
+
+// A ring the test cannot run without.
+template <typename R>
+R must(std::optional<R> r)
+{
+    if (!r) {
+        ADD_FAILURE() << "ring allocation failed";
+        std::abort();
+    }
+    return std::move(*r);
+}
 
 // --- the event log --------------------------------------------------------
 
@@ -253,6 +274,8 @@ public:
         auto const s = rt_.sessions->slots(peer0);
         return s.previous == nullptr && s.current == nullptr && s.next == nullptr;
     }
+    // Not const: cancel_pending() changes the engine behind the pointer.
+    // NOLINTNEXTLINE(readability-make-member-function-const)
     [[nodiscard]] bool pending_left() { return rt_.handshake->cancel_pending(peer0); }
 
     // --- DriverIo -----------------------------------------------------------
@@ -308,11 +331,11 @@ private:
                 rng_, *rt_.indices, *rt_.sessions)
                 .value());
         rt_.handshake_jobs = std::make_unique<rt::MpscRing<HandshakeJob>>(
-            rt::MpscRing<HandshakeJob>::create(64).value());
+            must(rt::MpscRing<HandshakeJob>::create(64)));
         rt_.handshake_results = std::make_unique<rt::SpscRing<HandshakeResult>>(
-            rt::SpscRing<HandshakeResult>::create(64).value());
+            must(rt::SpscRing<HandshakeResult>::create(64)));
         rt_.requests = std::make_unique<rt::SpscRing<HandshakeRequest>>(
-            rt::SpscRing<HandshakeRequest>::create(request_kinds * max_peers).value());
+            must(rt::SpscRing<HandshakeRequest>::create(request_kinds * max_peers)));
         rt_.handshake_bell = std::make_unique<rt::Doorbell>(rt::Doorbell::create().value());
         rt_.control_bell = std::make_unique<rt::Doorbell>(rt::Doorbell::create().value());
         sockaddr_in6 local{};
@@ -320,7 +343,7 @@ private:
         remote_sock_ = udp_socket(remote_addr_);
         rt_.worker_slots.push_back(std::make_unique<WorkerSlot>(
             0, std::move(udp), os::Fd{}, rt::Doorbell::create().value(),
-            rt::SpscRing<WorkerEvent>::create(16).value()));
+            must(rt::SpscRing<WorkerEvent>::create(16))));
         local_addr_ = local;
     }
 
@@ -331,7 +354,7 @@ private:
                          .length = static_cast<u16>(bytes.size()),
                          .worker = 0,
                          .bytes = {}};
-        std::copy(bytes.begin(), bytes.end(), job.bytes.begin());
+        std::ranges::copy(bytes, job.bytes.begin());
         EXPECT_TRUE(rt_.handshake_jobs->try_push(job));
     }
 

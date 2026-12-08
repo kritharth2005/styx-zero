@@ -21,8 +21,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <optional>
+#include <cstdlib>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace styx::engine {
 namespace {
@@ -39,13 +41,19 @@ struct Counts {
     u64 give_backs = 0; // worker pushes that found the ring full
 };
 
-class WakeHarness {
+class WakeHarness { // NOLINT(clang-analyzer-optin.performance.Padding): a test harness
 public:
     explicit WakeHarness(bool force_full)
         : force_full_(force_full)
     {
-        for (auto& r : rings_) {
-            r = rt::SpscRing<WorkerEvent>::create(4);
+        rings_.reserve(workers);
+        for (usize i = 0; i < workers; ++i) {
+            auto r = rt::SpscRing<WorkerEvent>::create(4);
+            if (!r) {
+                ADD_FAILURE() << "ring allocation failed";
+                std::abort();
+            }
+            rings_.push_back(std::move(*r));
         }
     }
 
@@ -82,7 +90,7 @@ public:
 private:
     void worker(usize i)
     {
-        rt::SpscRing<WorkerEvent>& ring = *rings_.at(i);
+        rt::SpscRing<WorkerEvent>& ring = rings_.at(i);
         u32 x = 0x9E3779B9U * static_cast<u32>(i + 1);
         u64 n = 0;
         while (!stop_.load(std::memory_order_relaxed)) {
@@ -165,7 +173,7 @@ private:
     {
         for (auto& r : rings_) {
             WorkerEvent e;
-            while (r->try_pop(e)) {
+            while (r.try_pop(e)) {
                 if (e.kind != WorkerEventKind::activity) {
                     continue; // filler
                 }
@@ -186,7 +194,7 @@ private:
 
     bool const force_full_;
     PeerActivity act_;
-    std::array<std::optional<rt::SpscRing<WorkerEvent>>, workers> rings_;
+    std::vector<rt::SpscRing<WorkerEvent>> rings_;
     std::atomic<u32> clock_{0};
     std::atomic<bool> stop_{false};
     std::atomic<bool> filling_{true};

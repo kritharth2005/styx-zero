@@ -37,6 +37,7 @@ void worker_fault_point(u32 worker) noexcept;
 void handshake_fault_point(HandshakeStep step, u32 peer, u32 epoch) noexcept;
 #endif
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 inline void at_handshake_step([[maybe_unused]] HandshakeStep step, [[maybe_unused]] u32 peer,
                               [[maybe_unused]] u32 epoch) noexcept
 {

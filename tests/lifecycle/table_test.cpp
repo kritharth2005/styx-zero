@@ -6,6 +6,7 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/constants.hpp"
 #include "styx/lifecycle/events.hpp"
 #include "styx/lifecycle/schedule.hpp"
 

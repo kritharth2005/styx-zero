@@ -7,6 +7,7 @@
 #include "styx/engine/shared.hpp"
 #include "styx/engine/wake.hpp"
 #include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/constants.hpp"
 #include "styx/lifecycle/events.hpp"
 #include "styx/lifecycle/intent.hpp"
 #include "styx/lifecycle/schedule.hpp"
@@ -114,7 +115,7 @@ constexpr i64 tick_ns = i64{1} << rt::timer_tick_shift;
 void TransitionLog::push(lc::TransitionEvent e) noexcept
 {
     e.seq = next_seq();
-    ring_.at(n_ % capacity) = e;
+    ring_.at(static_cast<usize>(n_ % capacity)) = e;
     ++n_;
 }
 
@@ -122,7 +123,7 @@ lc::TransitionEvent const& TransitionLog::at(usize i) const noexcept
 {
     STYX_ASSERT(i < size());
     u64 const first = n_ - size();
-    return ring_.at((first + i) % capacity);
+    return ring_.at(static_cast<usize>((first + i) % capacity));
 }
 
 // --- LifecycleDriver ---------------------------------------------------------

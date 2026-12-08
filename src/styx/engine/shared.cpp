@@ -1,6 +1,7 @@
 #include "styx/engine/shared.hpp"
 
 #include "styx/core/assert.hpp"
+#include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/inject.hpp"
 #include "styx/proto/messages.hpp"
@@ -8,6 +9,7 @@
 #include "styx/session/sessions.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <span>

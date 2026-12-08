@@ -12,12 +12,14 @@
 #include "styx/lifecycle/intent.hpp"
 #include "styx/rt/timer_wheel.hpp"
 
-#include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -140,7 +142,7 @@ TEST(LifecycleDriver, ActivityWithinOneTickReadsTheSameAtEveryEvaluation)
     ASSERT_EQ(r.driver.state(peer0).phase, lc::Phase::established);
 
     // Past REKEY_AFTER_TIME, a send asks for a rekey; nothing answers it.
-    MonoTime t{t0.ns + 121 * ns_per_s};
+    MonoTime t{t0.ns + (121 * ns_per_s)};
     r.driver.on_worker_event(WorkerEvent{.kind = WorkerEventKind::handshake_wanted,
                                          .detail = static_cast<u8>(WantReason::rekey_on_send),
                                          .peer = 0},
@@ -148,7 +150,7 @@ TEST(LifecycleDriver, ActivityWithinOneTickReadsTheSameAtEveryEvaluation)
     ASSERT_EQ(r.driver.state(peer0).phase, lc::Phase::rekeying);
 
     bool flagged = false;
-    for (; t.ns < t0.ns + 140 * ns_per_s; t.ns += ms) {
+    for (; t.ns < t0.ns + (140 * ns_per_s); t.ns += ms) {
         r.receive(t);
         r.control(t);
         TransitionLog const& log = r.driver.transitions();
@@ -183,7 +185,7 @@ TEST(LifecycleDriver, OneRekeyRequestEventPerAttempt)
                                  t0);
     std::atomic<u8>& wanted = r.peers.activity(peer0).handshake_wanted;
 
-    MonoTime t{t0.ns + 121 * ns_per_s};
+    MonoTime t{t0.ns + (121 * ns_per_s)};
     wanted.store(1); // as the worker's exchange left it
     r.driver.on_worker_event(WorkerEvent{.kind = WorkerEventKind::handshake_wanted,
                                          .detail = static_cast<u8>(WantReason::rekey_on_send),
@@ -224,15 +226,15 @@ TEST(LifecycleDriver, SendsRaiseOneRekeyRequestPerAttemptWhileRetrying)
     (void)r.take_requests();
 
     MonoTime key = t0;
-    MonoTime const answered{t0.ns + 160 * ns_per_s};
-    MonoTime const end{answered.ns + 140 * ns_per_s};
-    usize events[2] = {};
-    usize initiations[2] = {};
-    for (MonoTime t{t0.ns + 100 * ns_per_s}; t.ns < end.ns; t.ns += ms) {
+    MonoTime const answered{t0.ns + (160 * ns_per_s)};
+    MonoTime const end{answered.ns + (140 * ns_per_s)};
+    std::array<usize, 2> events{};
+    std::array<usize, 2> initiations{};
+    for (MonoTime t{t0.ns + (100 * ns_per_s)}; t.ns < end.ns; t.ns += ms) {
         usize const attempt = t.ns < answered.ns ? 0 : 1;
-        events[attempt] += r.send(t, key) ? 1U : 0U;
+        events.at(attempt) += r.send(t, key) ? 1U : 0U;
         r.control(t);
-        initiations[attempt] += r.take_requests();
+        initiations.at(attempt) += r.take_requests();
         if (t.ns == answered.ns) { // the last retry of the first attempt is answered
             key = t;
             r.io.key = lc::Keys{.usable = true, .created = key, .we_initiated = true};

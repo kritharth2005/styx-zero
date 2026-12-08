@@ -49,7 +49,7 @@ struct WorkerSlot {
     SocketDrops socket_drops;         // written by control (decision 0028)
 };
 
-struct Runtime {
+struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per process
     // Fixed by the config.
     std::string interface_name;
     u32 workers = 1;

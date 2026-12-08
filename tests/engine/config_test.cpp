@@ -6,6 +6,7 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/secret.hpp"
 #include "styx/crypto/x25519.hpp"
+#include "styx/lifecycle/automaton.hpp"
 
 #include <gtest/gtest.h>
 
@@ -236,8 +237,8 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
 // peer without one keeps the defaults (on-demand, roaming on, 30 s).
 TEST_F(InterimConfig, StyxPeerSetsModeRoamAndProbe)
 {
-    std::string const text = minimal() + "[Peer]\nPublicKey = " + pub2 + "\n[Peer]\nPublicKey = " +
-                             pub3 + "\n[StyxPeer]\nPublicKey = " + pub3 +
+    std::string const text = minimal() + "[Peer]\nPublicKey = " + pub2 +
+                             "\n[Peer]\nPublicKey = " + pub3 + "\n[StyxPeer]\nPublicKey = " + pub3 +
                              "\nMode = always-on\nRoam = off\nProbeAfter = 0\n"
                              "[styxpeer] ; any case, as wg(8)\npublickey = " +
                              pub2 + "\nmode = Disabled\n";
@@ -261,9 +262,9 @@ TEST_F(InterimConfig, StyxPeerSetsModeRoamAndProbe)
 // A [StyxPeer] may come before its [Peer]; the match is by key.
 TEST_F(InterimConfig, StyxPeerMayPrecedeItsPeer)
 {
-    auto const r = parse_config(minimal() + "[StyxPeer]\nPublicKey = " + pub2 +
-                                "\nMode = on-demand\nProbeAfter = 45\n[Peer]\nPublicKey = " + pub2 +
-                                "\n");
+    auto const r =
+        parse_config(minimal() + "[StyxPeer]\nPublicKey = " + pub2 +
+                     "\nMode = on-demand\nProbeAfter = 45\n[Peer]\nPublicKey = " + pub2 + "\n");
     ASSERT_TRUE(r.has_value()) << r.error().message;
     EXPECT_EQ(r->peers[0].probe_after_s, 45);
 }
@@ -275,6 +276,12 @@ TEST_F(InterimConfig, StyxPeerErrors)
     std::string const peer = "[Peer]\nPublicKey = " + pub2 + "\n";
     std::string const sp = "[StyxPeer]\nPublicKey = " + pub2 + "\n";
     struct Case {
+        Case(std::string t, u32 l, std::string_view s)
+            : text(std::move(t))
+            , line(l)
+            , says(s)
+        {
+        }
         std::string text;
         u32 line;
         std::string_view says;

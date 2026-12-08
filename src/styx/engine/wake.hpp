@@ -16,6 +16,7 @@
 #include "styx/lifecycle/automaton.hpp"
 
 #include <atomic>
+#include <utility>
 
 namespace styx::engine {
 
@@ -26,6 +27,7 @@ namespace styx::engine {
 // unlike Feature 2's other rare events, an edge is not raised again by the
 // next packet.
 template <typename Raise>
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 inline void touch_activity(std::atomic<u32>& field, std::atomic<u8>& wake, u32 tick, u8 bit,
                            Raise&& raise) noexcept
 {
@@ -38,7 +40,7 @@ inline void touch_activity(std::atomic<u32>& field, std::atomic<u8>& wake, u32 t
         (wake.fetch_and(static_cast<u8>(~bit), std::memory_order_seq_cst) & bit) == 0) {
         return;
     }
-    if (!raise()) {
+    if (!std::forward<Raise>(raise)()) {
         wake.fetch_or(bit, std::memory_order_seq_cst);
     }
 }
@@ -57,7 +59,7 @@ inline void want_handshake(std::atomic<u8>& flag, Raise&& raise) noexcept
         flag.exchange(1, std::memory_order_relaxed) != 0) {
         return;
     }
-    if (!raise()) {
+    if (!std::forward<Raise>(raise)()) {
         flag.store(0, std::memory_order_relaxed); // raised again by the next packet
     }
 }

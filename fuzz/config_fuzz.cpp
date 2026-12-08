@@ -6,6 +6,7 @@
 
 #include "styx/engine/config.hpp"
 #include "styx/engine/interim_config.hpp"
+#include "styx/lifecycle/automaton.hpp"
 #include "styx/os/tun.hpp"
 
 #include <cstddef>
