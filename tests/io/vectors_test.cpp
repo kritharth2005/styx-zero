@@ -3,6 +3,7 @@
 // tests/vectors/io/. Also the round trip: segmenting a super-packet and
 // coalescing its segments gives back the super-packet and its vnet header.
 
+#include "must.hpp"
 #include "styx/core/types.hpp"
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
@@ -16,14 +17,18 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace styx::io {
 namespace {
+
+using test::must;
 
 namespace sv = styx::vectors::io_segment;
 namespace cv = styx::vectors::io_coalesce;
@@ -76,8 +81,10 @@ struct Segmented {
     std::vector<usize> padded;
 };
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 Segmented run_segmenter(CsumKernels const& k, std::span<u8 const> vnet_bytes,
                         std::span<u8 const> packet, usize mtu, usize per_call)
+// NOLINTEND(bugprone-easily-swappable-parameters)
 {
     Segmented r;
     auto const vh = parse_vnet_hdr(vnet_bytes.first<vnet::size>(), packet.size());
@@ -121,7 +128,7 @@ TEST(IoVectors, SegmenterMatchesModel)
             SCOPED_TRACE(std::string(c.name) + " / " + k.name);
             auto const vnet_bytes = hex(c.vnet);
             auto const packet = hex(c.packet);
-            for (usize per_call : {usize{64}, usize{1}, usize{3}}) {
+            for (usize const per_call : {usize{64}, usize{1}, usize{3}}) {
                 Segmented const r = run_segmenter(k, vnet_bytes, packet, c.mtu, per_call);
                 EXPECT_EQ(r.error, c.error);
                 ASSERT_EQ(r.inner.size(), c.count);
@@ -165,9 +172,8 @@ TEST(IoVectors, CoalescerMatchesModel)
         }
         Recorder rec;
         for (auto& p : inputs) {
-            auto const h = parse_inner(p);
-            ASSERT_TRUE(h.has_value());
-            co.offer(p, *h, rec);
+            auto const h = must(parse_inner(p));
+            co.offer(p, h, rec);
         }
         co.flush(rec);
         ASSERT_EQ(rec.writes.size(), c.writes);
@@ -196,9 +202,8 @@ TEST(IoVectors, SegmentThenCoalesceRoundTrips)
         Coalescer co(CoalescerConfig{.udp = true});
         Recorder rec;
         for (auto& p : r.inner) {
-            auto const h = parse_inner(p);
-            ASSERT_TRUE(h.has_value());
-            co.offer(p, *h, rec);
+            auto const h = must(parse_inner(p));
+            co.offer(p, h, rec);
         }
         co.flush(rec);
         ASSERT_EQ(rec.writes.size(), 1U);

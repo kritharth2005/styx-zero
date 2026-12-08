@@ -8,6 +8,7 @@
 
 #include "styx/io/segmenter.hpp"
 
+#include "must.hpp"
 #include "styx/core/types.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
@@ -17,12 +18,15 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <random>
 #include <span>
 #include <vector>
 
 namespace styx::io {
 namespace {
+
+using test::must;
 
 // RFC 1071 over the concatenation of `parts`, byte by byte (all parts but
 // the last have even length). Returns the folded sum, not complemented:
@@ -32,7 +36,7 @@ u16 ones_sum(std::initializer_list<std::span<u8 const>> parts)
     u64 sum = 0;
     usize pos = 0;
     for (auto p : parts) {
-        for (u8 b : p) {
+        for (u8 const b : p) {
             sum += (pos % 2 == 0) ? (u32{b} << 8U) : u32{b};
             ++pos;
         }
@@ -43,6 +47,7 @@ u16 ones_sum(std::initializer_list<std::span<u8 const>> parts)
     return static_cast<u16>(sum);
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::vector<u8> pseudo(std::span<u8 const> ip, proto::IpFamily f, u8 proto_, usize l4_len)
 {
     std::vector<u8> b;
@@ -72,6 +77,7 @@ struct Original {
     usize l4_len = 0;
 };
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 Original make(std::mt19937& rng, proto::IpFamily f, u8 l4, usize payload, u16 mss, u8 tcp_flags)
 {
     std::uniform_int_distribution<unsigned> byte(0, 255);
@@ -101,11 +107,13 @@ Original make(std::mt19937& rng, proto::IpFamily f, u8 l4, usize payload, u16 ms
     } else {
         store_be16(p, o.ip_len + off::udp_length, static_cast<u16>(p.size() - o.ip_len));
     }
+    u8 gso_type = f == proto::IpFamily::v4 ? vnet::gso_tcpv4 : vnet::gso_tcpv6;
+    if (l4 == ip_proto::udp) {
+        gso_type = vnet::gso_udp_l4;
+    }
     o.vh =
         VnetHdr{.flags = vnet::needs_csum,
-                .gso_type = l4 == ip_proto::udp        ? vnet::gso_udp_l4
-                            : f == proto::IpFamily::v4 ? vnet::gso_tcpv4
-                                                       : vnet::gso_tcpv6,
+                .gso_type = gso_type,
                 .hdr_len = static_cast<u16>(o.ip_len + o.l4_len),
                 .gso_size = mss,
                 .csum_start = static_cast<u16>(o.ip_len),
@@ -115,6 +123,7 @@ Original make(std::mt19937& rng, proto::IpFamily f, u8 l4, usize payload, u16 ms
 
 // Segments `o` with kernel set `k`, `limit` segments per call and an
 // output buffer of `cap` bytes, and checks everything §3.2 says.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void check(CsumKernels const& k, Original const& o, usize limit, usize cap, usize mtu)
 {
     auto const sp = plan_segments(o.vh, o.packet);
@@ -145,19 +154,18 @@ void check(CsumKernels const& k, Original const& o, usize limit, usize cap, usiz
             EXPECT_TRUE(std::ranges::all_of(seg.subspan(g.inner_len), [](u8 b) { return b == 0; }))
                 << "pad16 zeros";
             auto const inner = seg.first(g.inner_len);
-            auto const h = parse_inner(inner);
-            ASSERT_TRUE(h.has_value()) << "segment " << i;
-            ASSERT_EQ(h->l4, o.l4);
-            EXPECT_EQ(h->total_len, g.inner_len);
+            auto const h = must(parse_inner(inner)); // "segment " << i
+            ASSERT_EQ(h.l4, o.l4);
+            EXPECT_EQ(h.total_len, g.inner_len);
             if (!last) {
-                EXPECT_EQ(h->payload_len(), o.vh.gso_size);
+                EXPECT_EQ(h.payload_len(), o.vh.gso_size);
             }
             if (o.family == proto::IpFamily::v4) {
-                EXPECT_EQ(ones_sum({inner.first(h->ip_header_len)}), 0xFFFF) << "IPv4 header csum";
+                EXPECT_EQ(ones_sum({inner.first(h.ip_header_len)}), 0xFFFF) << "IPv4 header csum";
                 EXPECT_EQ(load_be16(inner, off::ipv4_id),
                           static_cast<u16>(load_be16(o.packet, off::ipv4_id) + i));
             }
-            auto const l4 = inner.subspan(h->ip_header_len);
+            auto const l4 = inner.subspan(h.ip_header_len);
             auto const ps = pseudo(inner, o.family, o.l4, l4.size());
             EXPECT_EQ(ones_sum({ps, l4}), 0xFFFF) << "transport csum, segment " << i;
             if (o.l4 == ip_proto::tcp) {
@@ -181,7 +189,7 @@ void check(CsumKernels const& k, Original const& o, usize limit, usize cap, usiz
                 EXPECT_EQ(load_be16(l4, off::udp_length), l4.size());
                 EXPECT_NE(load_be16(l4, off::udp_checksum), 0) << "0 is written as 0xFFFF";
             }
-            auto const pl = inner.subspan(h->payload_offset());
+            auto const pl = inner.subspan(h.payload_offset());
             joined.insert(joined.end(), pl.begin(), pl.end());
         }
     }
@@ -201,7 +209,7 @@ std::vector<CsumKernels> kernels()
 
 TEST(Segmenter, RandomSuperPacketsSplitPerSection32)
 {
-    std::mt19937 rng(332);
+    std::mt19937 rng(332); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     std::uniform_int_distribution<unsigned> pick(0, 1U << 30U);
     std::array<u8, 5> const flag_sets{
         tcp_flag::ack, tcp_flag::ack | tcp_flag::psh, tcp_flag::ack | tcp_flag::fin | tcp_flag::psh,
@@ -229,7 +237,7 @@ TEST(Segmenter, RandomSuperPacketsSplitPerSection32)
 
 TEST(Segmenter, SmallMssAndPadToMtu)
 {
-    std::mt19937 rng(536);
+    std::mt19937 rng(536); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     for (auto const& k : kernels()) {
         // 64 KiB at MSS 536: 123 segments (§3.1's example).
         usize const payload = 65535 - 60;
@@ -249,7 +257,7 @@ TEST(Segmenter, UdpChecksumZeroIsWrittenAsFfff)
     // Make a UDP segment whose checksum computes to 0: segment once, then
     // add the checksum found to the 2-byte payload, which brings the sum
     // to 0xFFFF and the checksum to 0.
-    std::mt19937 rng(768);
+    std::mt19937 rng(768); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     for (auto const& k : kernels()) {
         for (auto const f : {proto::IpFamily::v4, proto::IpFamily::v6}) {
             auto o = make(rng, f, ip_proto::udp, 2, 1400, 0);
@@ -276,7 +284,7 @@ TEST(Segmenter, UdpChecksumZeroIsWrittenAsFfff)
 
 TEST(Segmenter, SinglePacketsKeepTheirBytesAndFinishPartialChecksums)
 {
-    std::mt19937 rng(1);
+    std::mt19937 rng(1); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     for (auto const& k : kernels()) {
         auto o = make(rng, proto::IpFamily::v6, ip_proto::tcp, 300, 1400, tcp_flag::ack);
         // A partial checksum as the kernel leaves it: the pseudo-header
@@ -310,7 +318,7 @@ TEST(Segmenter, SinglePacketsKeepTheirBytesAndFinishPartialChecksums)
 
 TEST(Segmenter, RefusesHeadersThatDisagree)
 {
-    std::mt19937 rng(2);
+    std::mt19937 rng(2); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     auto o = make(rng, proto::IpFamily::v4, ip_proto::tcp, 3000, 1000, tcp_flag::ack);
     auto with = [&](auto change) {
         VnetHdr vh = o.vh;

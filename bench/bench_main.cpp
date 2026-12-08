@@ -579,7 +579,10 @@ void bench_io_csum(Cycles const& cyc)
         for (usize const n : {usize{64}, usize{1400}, usize{65535}}) {
             std::vector<u8> src(n, 0x5A);
             std::vector<u8> dst(n, 0);
-            usize const rounds = g_quick ? 4 : (n > 4096 ? 256 : 4096);
+            usize rounds = n > 4096 ? 256 : 4096;
+            if (g_quick) {
+                rounds = 4;
+            }
             io::CsumPartial sink = 0;
             g_rows.push_back(measure(
                 std::format("io/csum/{}/{}", k.name, n), rounds, static_cast<double>(n),
@@ -670,7 +673,7 @@ void bench_io_segment_coalesce(Cycles const& cyc)
                          .csum_offset = io::vnet::csum_offset_tcp};
     auto const sp = io::plan_segments(vh, packet);
     if (!sp || sp->count != segments) {
-        std::fputs("bench: the super-packet fixture does not plan\n", stderr);
+        (void)std::fputs("bench: the super-packet fixture does not plan\n", stderr);
         return;
     }
     io::SegmentLayout const layout{};
@@ -701,14 +704,21 @@ void bench_io_segment_coalesce(Cycles const& cyc)
     // flushed. The head is rewritten in place at flush, so each round
     // restores it (40 bytes, counted in the row).
     std::vector<std::vector<u8>> pkts;
+    pkts.reserve(segments);
     for (usize i = 0; i < segments; ++i) {
         auto const s = std::span<u8 const>(out).subspan(segs.at(i).offset + layout.head_room,
                                                         segs.at(i).inner_len);
         pkts.emplace_back(s.begin(), s.end());
     }
     std::vector<io::InnerHeaders> hs;
+    hs.reserve(pkts.size());
     for (auto const& p : pkts) {
-        hs.push_back(*io::parse_inner(p));
+        auto const h = io::parse_inner(p);
+        if (!h) {
+            (void)std::fputs("bench: a segment does not parse\n", stderr);
+            return;
+        }
+        hs.push_back(*h);
     }
     std::array<u8, 40> const head0 = [&] {
         std::array<u8, 40> a{};
@@ -717,7 +727,8 @@ void bench_io_segment_coalesce(Cycles const& cyc)
     }();
     struct NullSink final : io::CoalescerSink {
         usize writes = 0;
-        void write(io::VnetHdr const&, std::span<std::span<u8 const> const>) noexcept override
+        void write(io::VnetHdr const& /*vh*/,
+                   std::span<std::span<u8 const> const> /*pieces*/) noexcept override
         {
             ++writes;
         }

@@ -6,6 +6,7 @@
 // field values; nothing casts a buffer to a struct.
 
 #include "styx/core/types.hpp"
+#include "styx/io/csum.hpp"
 #include "styx/proto/messages.hpp"
 
 #include <optional>
@@ -85,6 +86,7 @@ inline constexpr usize ipv4_min_header = 20;
 inline constexpr usize ipv6_header = 40;
 inline constexpr usize tcp_min_header = 20;
 inline constexpr usize udp_header = 8;
+inline constexpr usize max_ip_len = 65535; // the IPv4 total length field's maximum
 
 // What the parser found in an inner packet. `l4` is tcp or udp only when
 // its header validated, the packet is not an IPv4 fragment, and (IPv6) the
@@ -107,6 +109,12 @@ struct InnerHeaders {
     [[nodiscard]] usize payload_len() const noexcept { return total_len - payload_offset(); }
 };
 
+// The pseudo-header sum (RFC 9293 §3.1 and RFC 768 for IPv4, RFC 8200
+// §8.1 for IPv6) of a transport segment of `l4_len` bytes, taking the
+// addresses from the IP header in `ip` and the protocol from `h`.
+[[nodiscard]] CsumPartial pseudo_header_sum(CsumKernels const& k, std::span<u8 const> ip,
+                                            InnerHeaders const& h, usize l4_len) noexcept;
+
 // Parses an inner IP packet (bytes may run past its end, e.g. padding).
 // Empty if the IP header does not validate.
 [[nodiscard]] std::optional<InnerHeaders> parse_inner(std::span<u8 const> packet) noexcept;
@@ -123,12 +131,12 @@ struct InnerHeaders {
 inline void store_be16(std::span<u8> b, usize at, u16 v) noexcept
 {
     b[at] = static_cast<u8>(v >> 8U);
-    b[at + 1] = static_cast<u8>(v & 0xFFU);
+    b[at + 1] = static_cast<u8>(v); // the low byte
 }
 inline void store_be32(std::span<u8> b, usize at, u32 v) noexcept
 {
     store_be16(b, at, static_cast<u16>(v >> 16U));
-    store_be16(b, at + 2, static_cast<u16>(v & 0xFFFFU));
+    store_be16(b, at + 2, static_cast<u16>(v)); // the low half
 }
 
 } // namespace styx::io

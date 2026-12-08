@@ -38,9 +38,10 @@ using CsumPartial = u32;
 // a checksum field (host order as loaded, see above).
 [[nodiscard]] constexpr u16 csum_fold(CsumPartial sum) noexcept
 {
-    u32 s = (sum & 0xFFFFU) + (sum >> 16U);
-    s = (s & 0xFFFFU) + (s >> 16U);
-    return static_cast<u16>(~s & 0xFFFFU);
+    constexpr u32 low16 = 0xFFFFU;
+    u32 s = (sum & low16) + (sum >> 16U);
+    s = (s & low16) + (s >> 16U);
+    return static_cast<u16>(~s & low16);
 }
 
 // The two kernels one implementation provides. A worker picks one set at

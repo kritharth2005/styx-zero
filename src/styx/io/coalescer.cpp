@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <span>
 
@@ -29,19 +30,15 @@ u64 fnv(u64 h, std::span<u8 const> bytes) noexcept
 // the pseudo-header sum, folded, not complemented.
 u16 partial_pseudo(std::span<u8 const> ip, InnerHeaders const& h, usize l4_len) noexcept
 {
-    CsumKernels const k = csum_scalar();
-    if (h.family == proto::IpFamily::v4) {
-        std::array<u8, 12> b{};
-        std::ranges::copy(ip.subspan(off::ipv4_source, 8), b.begin());
-        b[9] = h.l4;
-        store_be16(b, 10, static_cast<u16>(l4_len));
-        return static_cast<u16>(~csum_fold(k.partial(b, 0)));
+    return static_cast<u16>(~csum_fold(pseudo_header_sum(csum_scalar(), ip, h, l4_len)));
+}
+
+u8 gso_type_of(InnerHeaders const& h) noexcept
+{
+    if (h.l4 == ip_proto::udp) {
+        return vnet::gso_udp_l4;
     }
-    std::array<u8, 40> b{};
-    std::ranges::copy(ip.subspan(off::ipv6_source, 32), b.begin());
-    store_be32(b, 32, static_cast<u32>(l4_len));
-    b[39] = h.l4;
-    return static_cast<u16>(~csum_fold(k.partial(b, 0)));
+    return h.family == proto::IpFamily::v4 ? vnet::gso_tcpv4 : vnet::gso_tcpv6;
 }
 
 } // namespace
@@ -128,17 +125,17 @@ bool Coalescer::can_merge(Entry const& e, std::span<u8 const> p,
 
 u64 Coalescer::hash_of(FlowKey const& k) noexcept
 {
-    std::array<u8, 6> tail{};
+    std::array<u8, sizeof k.ports + 2> tail{};
     std::memcpy(tail.data(), &k.ports, sizeof k.ports);
-    tail[4] = k.family;
-    tail[5] = k.l4;
+    tail.at(sizeof k.ports) = k.family;
+    tail.back() = k.l4;
     return fnv(fnv(fnv_offset, k.addrs), tail);
 }
 
 Coalescer::Entry* Coalescer::find(FlowKey const& k, u64 hash) noexcept
 {
     for (usize n = 0, i = hash % table_size; n < table_size; ++n, i = (i + 1) % table_size) {
-        Entry& e = table_[i];
+        Entry& e = table_.at(i);
         if (!e.used) {
             return nullptr;
         }
@@ -152,7 +149,7 @@ Coalescer::Entry* Coalescer::find(FlowKey const& k, u64 hash) noexcept
 Coalescer::Entry* Coalescer::insert(FlowKey const& k, u64 hash, CoalescerSink& sink) noexcept
 {
     for (usize n = 0, i = hash % table_size; n < table_size; ++n, i = (i + 1) % table_size) {
-        Entry& e = table_[i];
+        Entry& e = table_.at(i);
         if (!e.used || !e.live) {
             used_ += e.used ? 0U : 1U;
             e.used = true;
@@ -162,7 +159,7 @@ Coalescer::Entry* Coalescer::insert(FlowKey const& k, u64 hash, CoalescerSink& s
         }
     }
     // Every slot holds packets: write the oldest and take its slot.
-    Entry* oldest = &table_[0];
+    Entry* oldest = table_.data();
     for (Entry& e : table_) {
         oldest = e.age < oldest->age ? &e : oldest;
     }
@@ -270,9 +267,7 @@ void Coalescer::write_entry(Entry& e, CoalescerSink& sink) noexcept
     std::memcpy(p.subspan(h.l4_offset() + csum_at, 2).data(), &ps, sizeof ps);
 
     VnetHdr const vh{.flags = vnet::needs_csum,
-                     .gso_type = h.l4 == ip_proto::udp             ? vnet::gso_udp_l4
-                                 : h.family == proto::IpFamily::v4 ? vnet::gso_tcpv4
-                                                                   : vnet::gso_tcpv6,
+                     .gso_type = gso_type_of(h),
                      .hdr_len = static_cast<u16>(h.payload_offset()),
                      .gso_size = e.gso_size,
                      .csum_start = h.ip_header_len,

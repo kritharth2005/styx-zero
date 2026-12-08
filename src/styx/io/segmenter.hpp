@@ -24,7 +24,8 @@ namespace styx::io {
 struct SegmentLayout {
     usize head_room = 16; // the data header (type, receiver index, counter)
     usize tail_room = 16; // the AEAD tag
-    usize mtu = 1420;     // pad16 pads to min(ALIGN(len, 16), mtu) (Feature 1 §1.5)
+    usize mtu = 1420;     // NOLINT(readability-magic-numbers): WireGuard's default tunnel MTU
+    // pad16 pads to min(ALIGN(len, 16), mtu) (Feature 1 §1.5)
 };
 
 enum class SegmentError : u8 {
@@ -63,7 +64,9 @@ segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket const& sp, std::spa
         std::span<Segment> segs) noexcept;
 
 // pad16's padded length for an inner packet of `len` bytes.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): named at every call
 [[nodiscard]] constexpr usize padded_length(usize len, usize mtu) noexcept
+// NOLINTEND(bugprone-easily-swappable-parameters)
 {
     constexpr usize block = 16;
     usize const aligned = (len + block - 1) / block * block;

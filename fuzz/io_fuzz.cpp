@@ -16,17 +16,18 @@
 //                     writes obey §6's limits
 
 #include "styx/core/types.hpp"
-#include "styx/io/coalescer.hpp"
-#include "styx/io/csum.hpp"
+#include "styx/io/coalescer.hpp" // IWYU pragma: keep (some variants)
+#include "styx/io/csum.hpp"      // IWYU pragma: keep (some variants)
 #include "styx/io/headers.hpp"
-#include "styx/io/segmenter.hpp"
+#include "styx/io/segmenter.hpp" // IWYU pragma: keep (some variants)
 #include "styx/proto/messages.hpp"
 
-#include <algorithm>
-#include <array>
+#include <algorithm> // IWYU pragma: keep (some variants)
+#include <array>     // IWYU pragma: keep (some variants)
 #include <cstddef>
 #include <cstdint>
-#include <map>
+#include <map> // IWYU pragma: keep (some variants)
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -35,11 +36,25 @@ namespace {
 using namespace styx;
 using namespace styx::io;
 
+[[maybe_unused]] constexpr u32 low16 = 0xFFFFU;
+[[maybe_unused]] constexpr usize out_cap = 70000; // one 64 KiB packet's segments with room
+[[maybe_unused]] constexpr usize max_packets = 200;
+
 void check(bool ok)
 {
     if (!ok) {
         __builtin_trap();
     }
+}
+
+// The value of an optional the oracle requires.
+template <typename T>
+[[maybe_unused]] T must(std::optional<T> const& o)
+{
+    if (!o) {
+        __builtin_trap();
+    }
+    return *o;
 }
 
 [[maybe_unused]] usize be16(std::span<u8 const> b, usize at)
@@ -64,7 +79,7 @@ void check(bool ok)
         }
     }
     while ((sum >> 16U) != 0) {
-        sum = (sum & 0xFFFFU) + (sum >> 16U);
+        sum = (sum & low16) + (sum >> 16U);
     }
     return static_cast<u32>(sum);
 }
@@ -86,81 +101,30 @@ void check(bool ok)
                                      0, 0, 0, h.l4});
     }
     // The pseudo-header is 12 or 40 bytes, so the segment's words stay aligned.
-    return ones_sum(pseudo, p.subspan(h.ip_header_len, l4_len)) == 0xFFFFU;
+    return ones_sum(pseudo, p.subspan(h.ip_header_len, l4_len)) == low16;
 }
 
-} // namespace
-
-extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size)
+#if STYX_FUZZ_IO == 4
+// Segmenter (§3.2).
+void fuzz_segment(std::span<u8 const> in)
 {
-    std::span<u8 const> const in{data, size};
-
-#if STYX_FUZZ_IO == 0 // vnet header (§2.1)
-    if (size < vnet::size) {
-        return 0;
-    }
-    // The packet length comes from the next two bytes, so it is small enough
-    // to interact with csum_start and csum_offset.
-    usize const packet_len = size >= vnet::size + 2 ? le16(in, vnet::size) : 0;
-    auto const v = parse_vnet_hdr(in.first<vnet::size>(), packet_len);
-    u8 const flags = in[0];
-    u8 const gso = in[1];
-    usize const gso_size = le16(in, 4);
-    usize const cs = le16(in, 6);
-    usize const co = le16(in, 8);
-    bool const ok = flags <= 2 && (gso == 0 || gso == 1 || gso == 4 || gso == 5) &&
-                    (gso == 0 || (flags == 1 && gso_size > 0)) &&
-                    (flags != 1 || ((co == 6 || co == 16) && cs + co + 2 <= packet_len));
-    check(v.has_value() == ok);
-    if (v) {
-        check(v->flags == flags && v->gso_type == gso && v->hdr_len == le16(in, 2) &&
-              v->gso_size == gso_size && v->csum_start == cs && v->csum_offset == co);
-        std::array<u8, vnet::size> out{};
-        write_vnet_hdr(out, *v);
-        check(std::ranges::equal(out, in.first<vnet::size>()));
-    }
-#elif STYX_FUZZ_IO == 1 // inner IPv4 header (§7)
-    usize const ihl = size > 0 ? (in[0] & 0x0FU) * 4U : 0;
-    bool const ok = size >= ipv4_min_header && (in[0] >> 4U) == 4 && ihl >= ipv4_min_header &&
-                    ihl <= size && be16(in, off::ipv4_total_length) <= size &&
-                    be16(in, off::ipv4_total_length) >= ihl;
-    check(proto::check_inner_ipv4_header(in) == ok);
-    auto const h = parse_inner(in);
-    if ((size > 0 && (in[0] >> 4U) == 4) && size <= 65535) {
-        check(h.has_value() == ok);
-    }
-    if (h && h->family == proto::IpFamily::v4) {
-        check(h->ip_header_len == ihl && h->total_len == be16(in, off::ipv4_total_length));
-        check(h->payload_offset() <= h->total_len);
-        bool const frag = (be16(in, off::ipv4_flags_fragment) & 0x3FFFU) != 0;
-        check(h->fragment == frag && (!frag || h->l4 == 0));
-    }
-#elif STYX_FUZZ_IO == 2 // inner TCP (§7)
-    usize const doff = size > 12 ? (in[12] >> 4U) * 4U : 0;
-    bool const ok = size >= tcp_min_header && doff >= tcp_min_header && doff <= size;
-    check(proto::check_inner_tcp(in) == ok);
-#elif STYX_FUZZ_IO == 3 // inner UDP (§7)
-    bool const ok = size >= udp_header && be16(in, off::udp_length) >= udp_header &&
-                    be16(in, off::udp_length) <= size;
-    check(proto::check_inner_udp(in) == ok);
-#elif STYX_FUZZ_IO == 4 // segmenter (§3.2)
-    if (size < vnet::size + 1) {
-        return 0;
+    if (in.size() < vnet::size + 1) {
+        return;
     }
     usize const mtu = 1280 + ((usize{in[0]} * 8U) % 7800);
     auto const packet = in.subspan(vnet::size + 1);
     auto const vh = parse_vnet_hdr(in.subspan(1).first<vnet::size>(), packet.size());
     if (!vh) {
-        return 0;
+        return;
     }
     auto const sp = plan_segments(*vh, packet);
     if (!sp) {
-        return 0;
+        return;
     }
     check(sp->count >= 1);
     SegmentLayout const layout{.mtu = mtu};
-    static std::vector<u8> out_a(70000);
-    static std::vector<u8> out_b(70000);
+    static std::vector<u8> out_a(out_cap);
+    static std::vector<u8> out_b(out_cap);
     std::array<Segment, 4> segs_a{};
     std::array<Segment, 4> segs_b{};
     CsumKernels const scalar = csum_scalar();
@@ -185,22 +149,29 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
                 check(s.inner_len == packet.size());
                 continue;
             }
-            auto const h = parse_inner(inner);
-            check(h.has_value() && h->l4 == sp->inner.l4 && h->total_len == s.inner_len);
-            if (h->family == proto::IpFamily::v4) {
-                check(ones_sum(inner.first(h->ip_header_len)) == 0xFFFFU);
+            auto const h = must(parse_inner(inner));
+            check(h.l4 == sp->inner.l4 && h.total_len == s.inner_len);
+            if (h.family == proto::IpFamily::v4) {
+                check(ones_sum(inner.first(h.ip_header_len)) == low16);
             }
-            check(transport_verifies(inner, *h));
+            check(transport_verifies(inner, h));
             usize const at = sp->inner.payload_offset() + ((first + i) * vh->gso_size);
-            check(std::ranges::equal(inner.subspan(h->payload_offset()),
-                                     packet.subspan(at, h->payload_len())));
+            check(std::ranges::equal(inner.subspan(h.payload_offset()),
+                                     packet.subspan(at, h.payload_len())));
             ++done;
         }
     }
     check(vh->gso_type == vnet::gso_none || done == sp->count);
-#elif STYX_FUZZ_IO == 5 // coalescer (§6)
-    if (size < 2) {
-        return 0;
+}
+#endif
+
+#if STYX_FUZZ_IO == 5
+// Coalescer (§6). The oracle is inline so a trap shows its state.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void fuzz_coalesce(std::span<u8 const> in)
+{
+    if (in.size() < 2) {
+        return;
     }
     CoalescerConfig const cfg{.udp = (in[0] & 1U) != 0,
                               .max_bytes = 1000 + ((usize{in[1]} * 300U) % 64536),
@@ -209,8 +180,9 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     // flushes before offering.
     std::vector<std::vector<u8>> packets;
     std::vector<bool> flush_before;
-    for (usize pos = 2; pos + 2 <= size && packets.size() < 200;) {
-        usize const len = std::min(((usize{in[pos]} & 0x7FU) << 8U) | in[pos + 1], size - pos - 2);
+    for (usize pos = 2; pos + 2 <= in.size() && packets.size() < max_packets;) {
+        usize const len =
+            std::min(((usize{in[pos]} & 0x7FU) << 8U) | in[pos + 1], in.size() - pos - 2);
         flush_before.push_back((in[pos] & 0x80U) != 0);
         auto const p = in.subspan(pos + 2, len);
         packets.emplace_back(p.begin(), p.end());
@@ -257,31 +229,29 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
             }
             if (vh.gso_type == vnet::gso_none) {
                 check(pieces.size() == 1 && vh.flags == cfg_.single_flags);
-                auto const h = parse_inner(p);
-                check(h.has_value());
-                got_[key_(p, *h)].push_back(payload_(p, *h));
+                auto const h = must(parse_inner(p));
+                got_[key_(p, h)].push_back(payload_(p, h));
                 return;
             }
             check(pieces.size() >= 2 && pieces.size() <= cfg_.max_segments);
             check(p.size() <= cfg_.max_bytes && vh.flags == vnet::needs_csum);
-            auto const h = parse_inner(p);
-            check(h.has_value() && h->total_len == p.size() && h->l4 != 0);
-            if (h->family == proto::IpFamily::v4) {
-                check(ones_sum(std::span<u8 const>(p).first(h->ip_header_len)) == 0xFFFFU);
+            auto const h = must(parse_inner(p));
+            check(h.total_len == p.size() && h.l4 != 0);
+            if (h.family == proto::IpFamily::v4) {
+                check(ones_sum(std::span<u8 const>(p).first(h.ip_header_len)) == low16);
             }
             auto const sp = plan_segments(vh, p);
             check(sp.has_value() && sp->count == pieces.size());
-            std::vector<u8> out(70000);
+            std::vector<u8> out(out_cap);
             std::array<Segment, 64> segs{};
-            auto const n = segment(csum_scalar(), vh, *sp, p, SegmentLayout{.mtu = 65535}, 0, out,
-                                   std::span(segs).first(sp->count));
+            auto const n = segment(csum_scalar(), vh, *sp, p, SegmentLayout{.mtu = max_ip_len}, 0,
+                                   out, std::span(segs).first(sp->count));
             check(n.has_value() && *n == sp->count);
             for (usize i = 0; i < *n; ++i) {
                 auto const s =
                     std::span<u8 const>(out).subspan(segs.at(i).offset + 16, segs.at(i).inner_len);
-                auto const sh = parse_inner(s);
-                check(sh.has_value());
-                got_[key_(s, *sh)].push_back(payload_(s, *sh));
+                auto const sh = must(parse_inner(s));
+                got_[key_(s, sh)].push_back(payload_(s, sh));
             }
         }
 
@@ -308,6 +278,67 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     }
     co.flush(sink);
     check(want == got);
+}
+#endif
+
+} // namespace
+
+extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size)
+{
+    std::span<u8 const> const in{data, size};
+
+#if STYX_FUZZ_IO == 0 // vnet header (§2.1)
+    if (size < vnet::size) {
+        return 0;
+    }
+    // The packet length comes from the next two bytes, so it is small enough
+    // to interact with csum_start and csum_offset.
+    usize const packet_len = size >= vnet::size + 2 ? le16(in, vnet::size) : 0;
+    auto const v = parse_vnet_hdr(in.first<vnet::size>(), packet_len);
+    u8 const flags = in[0];
+    u8 const gso = in[1];
+    usize const gso_size = le16(in, 4);
+    usize const cs = le16(in, 6);
+    usize const co = le16(in, 8);
+    bool const ok = flags <= 2 && (gso == 0 || gso == 1 || gso == 4 || gso == 5) &&
+                    (gso == 0 || (flags == 1 && gso_size > 0)) &&
+                    (flags != 1 || ((co == 6 || co == 16) && cs + co + 2 <= packet_len));
+    check(v.has_value() == ok);
+    if (v) {
+        check(v->flags == flags && v->gso_type == gso && v->hdr_len == le16(in, 2) &&
+              v->gso_size == gso_size && v->csum_start == cs && v->csum_offset == co);
+        std::array<u8, vnet::size> out{};
+        write_vnet_hdr(out, *v);
+        check(std::ranges::equal(out, in.first<vnet::size>()));
+    }
+#elif STYX_FUZZ_IO == 1 // inner IPv4 header (§7)
+    usize const ihl = size > 0 ? (in[0] & 0x0FU) * 4U : 0;
+    bool const ok = size >= ipv4_min_header && (in[0] >> 4U) == 4 && ihl >= ipv4_min_header &&
+                    ihl <= size && be16(in, off::ipv4_total_length) <= size &&
+                    be16(in, off::ipv4_total_length) >= ihl;
+    check(proto::check_inner_ipv4_header(in) == ok);
+    auto const h = parse_inner(in);
+    if ((size > 0 && (in[0] >> 4U) == 4) && size <= max_ip_len) {
+        check(h.has_value() == ok);
+    }
+    if (h && h->family == proto::IpFamily::v4) {
+        check(h->ip_header_len == ihl && h->total_len == be16(in, off::ipv4_total_length));
+        check(h->payload_offset() <= h->total_len);
+        bool const frag = (be16(in, off::ipv4_flags_fragment) & 0x3FFFU) != 0;
+        check(h->fragment == frag && (!frag || h->l4 == 0));
+    }
+#elif STYX_FUZZ_IO == 2 // inner TCP (§7)
+    usize const doff = size > 12 ? (in[12] >> 4U) * 4U : 0;
+    bool const ok = size >= tcp_min_header && doff >= tcp_min_header && doff <= size;
+    check(proto::check_inner_tcp(in) == ok);
+#elif STYX_FUZZ_IO == 3 // inner UDP (§7)
+    bool const ok = size >= udp_header && be16(in, off::udp_length) >= udp_header &&
+                    be16(in, off::udp_length) <= size;
+    check(proto::check_inner_udp(in) == ok);
+#elif STYX_FUZZ_IO == 4
+    fuzz_segment(in);
+#elif STYX_FUZZ_IO == 5
+    fuzz_coalesce(in);
 #else
 #error "STYX_FUZZ_IO must select a target"
 #endif

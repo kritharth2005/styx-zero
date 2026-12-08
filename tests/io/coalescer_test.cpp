@@ -9,6 +9,7 @@
 
 #include "styx/io/coalescer.hpp"
 
+#include "must.hpp"
 #include "styx/core/types.hpp"
 #include "styx/io/headers.hpp"
 #include "styx/proto/messages.hpp"
@@ -17,20 +18,23 @@
 
 #include <algorithm>
 #include <array>
-#include <map>
+#include <cstddef>
 #include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace styx::io {
 namespace {
+
+using test::must;
 
 u16 ones_sum(std::span<u8 const> a, std::span<u8 const> b = {})
 {
     u64 sum = 0;
     usize pos = 0;
     for (auto part : {a, b}) {
-        for (u8 x : part) {
+        for (u8 const x : part) {
             sum += (pos % 2 == 0) ? (u32{x} << 8U) : u32{x};
             ++pos;
         }
@@ -66,8 +70,10 @@ struct Flow {
     usize tcp_opts = 0;
 };
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): header fields, named at each call
 std::vector<u8> build(Flow const& f, std::span<u8 const> payload, u8 flags, u8 tos, u8 ttl,
                       std::span<u8 const> opts, usize ip_opts, u32 seq)
+// NOLINTEND(bugprone-easily-swappable-parameters)
 {
     usize const ihl = f.family == proto::IpFamily::v4 ? 20 + ip_opts : 40;
     usize const l4h = f.l4 == ip_proto::tcp ? 20 + opts.size() : 8;
@@ -142,7 +148,7 @@ Unit unit_of(std::span<u8 const> p, std::vector<Flow> const& flows, bool whole)
     if (h->l4 == ip_proto::tcp) {
         u.seq = load_be32(p, h->l4_offset() + 4);
         u.flags = p[h->l4_offset() + 13];
-        auto const o = p.subspan(h->l4_offset() + 20, h->l4_header_len - 20u);
+        auto const o = p.subspan(h->l4_offset() + 20, h->l4_header_len - 20U);
         u.options.assign(o.begin(), o.end());
     }
     auto const pl = p.subspan(h->payload_offset(), h->payload_len());
@@ -176,33 +182,37 @@ public:
         ++merged;
         EXPECT_LE(pieces.size(), max_segments_);
         EXPECT_LE(pkt.size(), 65535U);
-        auto const h = parse_inner(pkt);
-        ASSERT_TRUE(h.has_value());
-        EXPECT_EQ(h->total_len, pkt.size());
+        auto const parsed = parse_inner(pkt);
+        if (!parsed) { // noexcept: report, do not throw
+            ADD_FAILURE() << "a merged write does not parse";
+            return;
+        }
+        InnerHeaders const& h = *parsed;
+        EXPECT_EQ(h.total_len, pkt.size());
         EXPECT_EQ(vh.flags, vnet::needs_csum);
-        EXPECT_EQ(vh.csum_start, h->ip_header_len);
-        EXPECT_EQ(vh.hdr_len, h->payload_offset());
-        auto const hdrs = std::span<u8 const>(pkt).first(h->payload_offset());
-        if (h->family == proto::IpFamily::v4) {
-            EXPECT_EQ(vh.gso_type, h->l4 == ip_proto::tcp ? vnet::gso_tcpv4 : vnet::gso_udp_l4);
-            EXPECT_EQ(ones_sum(hdrs.first(h->ip_header_len)), 0xFFFF) << "IPv4 header checksum";
+        EXPECT_EQ(vh.csum_start, h.ip_header_len);
+        EXPECT_EQ(vh.hdr_len, h.payload_offset());
+        auto const hdrs = std::span<u8 const>(pkt).first(h.payload_offset());
+        if (h.family == proto::IpFamily::v4) {
+            EXPECT_EQ(vh.gso_type, h.l4 == ip_proto::tcp ? vnet::gso_tcpv4 : vnet::gso_udp_l4);
+            EXPECT_EQ(ones_sum(hdrs.first(h.ip_header_len)), 0xFFFF) << "IPv4 header checksum";
         }
         // The transport field: the pseudo-header sum (not complemented).
         std::vector<u8> ps;
-        usize const l4_len = pkt.size() - h->ip_header_len;
-        if (h->family == proto::IpFamily::v4) {
+        usize const l4_len = pkt.size() - h.ip_header_len;
+        if (h.family == proto::IpFamily::v4) {
             ps.assign(pkt.begin() + 12, pkt.begin() + 20);
-            ps.insert(ps.end(), {0, h->l4, static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len)});
+            ps.insert(ps.end(), {0, h.l4, static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len)});
         } else {
             ps.assign(pkt.begin() + 8, pkt.begin() + 40);
             ps.insert(ps.end(),
                       {static_cast<u8>(l4_len >> 24U), static_cast<u8>(l4_len >> 16U),
-                       static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len), 0, 0, 0, h->l4});
+                       static_cast<u8>(l4_len >> 8U), static_cast<u8>(l4_len), 0, 0, 0, h.l4});
         }
-        usize const at = h->l4_offset() + (h->l4 == ip_proto::tcp ? 16 : 6);
+        usize const at = h.l4_offset() + (h.l4 == ip_proto::tcp ? 16 : 6);
         EXPECT_EQ(load_be16(pkt, at), ones_sum(ps));
         // Split back as the kernel does and record each segment.
-        usize const pl = h->payload_len();
+        usize const pl = h.payload_len();
         usize const n = (pl + vh.gso_size - 1) / vh.gso_size;
         EXPECT_EQ(n, pieces.size());
         Unit const head = unit_of(pkt, flows_, false);
@@ -212,7 +222,7 @@ public:
             usize const len = std::min<usize>(vh.gso_size, pl - from);
             u.payload.assign(head.payload.begin() + static_cast<std::ptrdiff_t>(from),
                              head.payload.begin() + static_cast<std::ptrdiff_t>(from + len));
-            if (h->l4 == ip_proto::tcp) {
+            if (h.l4 == ip_proto::tcp) {
                 u.seq = head.seq + static_cast<u32>(from);
                 if (i + 1 != n) {
                     u.flags = static_cast<u8>(u.flags & ~tcp_flag::psh);
@@ -234,16 +244,19 @@ public:
         return true;
     }
 
-    std::vector<Unit> out;
-    usize merged = 0;
-    u8 single_flags = 0;
-    bool udp = false;
+    // Read and set by the test directly: this is a test recorder.
+    std::vector<Unit> out; // NOLINT(*-non-private-member-variables-in-classes)
+    usize merged = 0;      // NOLINT(*-non-private-member-variables-in-classes)
+    u8 single_flags = 0;   // NOLINT(*-non-private-member-variables-in-classes)
+    bool udp = false;      // NOLINT(*-non-private-member-variables-in-classes)
 
 private:
     std::vector<Flow> const& flows_;
     usize max_segments_;
 };
 
+// One random interleaving, its checks inline so a failure shows its state.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void run_case(std::mt19937& rng, bool udp, usize max_segments, usize& merged_total)
 {
     std::uniform_int_distribution<unsigned> r(0, 1U << 30U);
@@ -312,12 +325,11 @@ void run_case(std::mt19937& rng, bool udp, usize max_segments, usize& merged_tot
     Coalescer c({.udp = udp, .single_flags = rec.single_flags, .max_segments = max_segments});
     for (auto const& [fi, idx] : plan) {
         auto& p = storage[idx];
-        auto const h = parse_inner(p);
-        ASSERT_TRUE(h.has_value());
+        auto const h = must(parse_inner(p));
         bool const whole =
-            h->l4 == 0 || !Recorder::candidate_shape(p, *h) || (h->l4 == ip_proto::udp && !udp);
+            h.l4 == 0 || !Recorder::candidate_shape(p, h) || (h.l4 == ip_proto::udp && !udp);
         want[static_cast<usize>(fi)].push_back(unit_of(p, flows, whole));
-        c.offer(p, *h, rec);
+        c.offer(p, h, rec);
         if (r(rng) % 50 == 0) {
             c.flush(rec);
         }
@@ -340,7 +352,7 @@ void run_case(std::mt19937& rng, bool udp, usize max_segments, usize& merged_tot
 
 TEST(Coalescer, RandomInterleavingsKeepEveryFlowsStream)
 {
-    std::mt19937 rng(6);
+    std::mt19937 rng(6); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     usize merged = 0;
     for (int c = 0; c < 100; ++c) {
         run_case(rng, false, 64, merged);
@@ -358,6 +370,7 @@ TEST(Coalescer, MergesAFlowUpToTheLimits)
     f.dport = 2;
     f.mss = 1400;
     std::vector<std::vector<u8>> pk;
+    pk.reserve(100);
     std::vector<u8> const payload(1400, 0x42);
     for (u32 i = 0; i < 100; ++i) {
         pk.push_back(build(f, payload, tcp_flag::ack, 0, 64, {}, 0, i * 1400));
@@ -366,7 +379,7 @@ TEST(Coalescer, MergesAFlowUpToTheLimits)
     Recorder rec(flows, 64);
     Coalescer c({});
     for (auto& p : pk) {
-        c.offer(p, *parse_inner(p), rec);
+        c.offer(p, must(parse_inner(p)), rec);
     }
     c.flush(rec);
     // 65,535 bytes hold 46 segments of 1,400 + 40 header bytes.
@@ -394,7 +407,7 @@ TEST(Coalescer, AFullTableWritesItsOldestEntry)
     Recorder rec(flows, 64);
     Coalescer c({});
     for (auto& p : pk) {
-        c.offer(p, *parse_inner(p), rec);
+        c.offer(p, must(parse_inner(p)), rec);
     }
     c.flush(rec);
     EXPECT_EQ(rec.out.size(), 120U);

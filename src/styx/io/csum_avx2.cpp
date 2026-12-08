@@ -23,6 +23,8 @@
 #include <cstring>
 #include <span>
 
+// This file is the x86-64 AVX2 kernel; the portable one is csum.cpp.
+// NOLINTBEGIN(portability-simd-intrinsics)
 namespace styx::io {
 namespace {
 
@@ -119,7 +121,7 @@ STYX_AVX2 CsumPartial avx2_copy(std::span<u8> dst, std::span<u8 const> src,
 
 CsumKernels csum_avx2() noexcept
 {
-    if (__builtin_cpu_supports("avx2") == 0) {
+    if (!__builtin_cpu_supports("avx2")) {
         return {};
     }
     return {.partial = &avx2_partial, .copy = &avx2_copy, .name = "avx2"};
@@ -137,5 +139,6 @@ CsumKernels csum_avx2() noexcept
 }
 
 } // namespace styx::io
+// NOLINTEND(portability-simd-intrinsics)
 
 #endif

@@ -97,7 +97,7 @@ TEST(Csum, Rfc1071WorkedExample)
 
 TEST(Csum, EveryLengthUpTo300AtEveryAlignment)
 {
-    std::mt19937 rng(1071);
+    std::mt19937 rng(1071); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     for (auto const& k : kernels()) {
         for (usize len = 0; len <= 300; ++len) {
             for (usize so = 0; so < 32; ++so) {
@@ -109,7 +109,7 @@ TEST(Csum, EveryLengthUpTo300AtEveryAlignment)
 
 TEST(Csum, RandomLengthsUpTo65535)
 {
-    std::mt19937 rng(65535);
+    std::mt19937 rng(65535); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     std::uniform_int_distribution<usize> length(0, 65535);
     std::uniform_int_distribution<usize> offset(0, 63);
     for (auto const& k : kernels()) {
@@ -127,7 +127,7 @@ TEST(Csum, RandomLengthsUpTo65535)
 TEST(Csum, FoldEdges)
 {
     for (auto const& k : kernels()) {
-        for (usize len : {0U, 1U, 2U, 31U, 64U, 1400U, 65534U}) {
+        for (usize const len : {0U, 1U, 2U, 31U, 64U, 1400U, 65534U}) {
             std::vector<u8> const zeros(len, 0);
             std::vector<u8> const ones(len, 0xFF);
             EXPECT_EQ(as_network(csum_fold(k.partial(zeros, 0))), reference(zeros)) << k.name;
@@ -142,7 +142,7 @@ TEST(Csum, FoldEdges)
 // csum_add combines sums taken separately.
 TEST(Csum, ChainsThroughTheSeed)
 {
-    std::mt19937 rng(42);
+    std::mt19937 rng(42); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     std::uniform_int_distribution<usize> half(0, 900);
     auto const all = kernels();
     for (int i = 0; i < 300; ++i) {

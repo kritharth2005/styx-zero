@@ -35,10 +35,11 @@ u16 reference(std::span<u8 const> data)
     if (data.size() % 2 != 0) {
         sum += u32{data.back()} << 8U;
     }
+    constexpr u64 low16 = 0xFFFFU;
     while ((sum >> 16U) != 0) {
-        sum = (sum & 0xFFFFU) + (sum >> 16U);
+        sum = (sum & low16) + (sum >> 16U);
     }
-    return static_cast<u16>(~sum & 0xFFFFU);
+    return static_cast<u16>(~sum & low16);
 }
 
 u16 as_network(u16 folded)
@@ -50,8 +51,11 @@ u16 as_network(u16 folded)
 
 constexpr usize max_len = 65536;
 constexpr usize slack = 32;
-std::array<u8, max_len + slack> g_src{};
-std::array<u8, max_len + slack> g_dst{};
+// Scratch buffers, static so an input costs no allocation.
+std::array<u8, max_len + slack>
+    g_src{}; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+std::array<u8, max_len + slack>
+    g_dst{}; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 } // namespace
 

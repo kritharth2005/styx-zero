@@ -5,11 +5,13 @@
 
 #include "styx/io/headers.hpp"
 
+#include "must.hpp"
 #include "styx/core/types.hpp"
 #include "styx/proto/messages.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <random>
@@ -18,6 +20,8 @@
 
 namespace styx::io {
 namespace {
+
+using test::must;
 
 // §2.1's rules, written out independently of Wire.3d.
 bool vnet_oracle(std::span<u8 const, vnet::size> b, usize packet_len)
@@ -66,12 +70,11 @@ TEST(VnetHdr, RoundTripsLittleEndian)
     auto const b = bytes_of(h);
     EXPECT_EQ(b[2], 0x34);
     EXPECT_EQ(b[3], 0x01);
-    auto const p = parse_vnet_hdr(b, 65535);
-    ASSERT_TRUE(p.has_value());
-    EXPECT_EQ(p->gso_size, 1380);
-    EXPECT_EQ(p->csum_start, 20);
-    EXPECT_EQ(p->csum_offset, 16);
-    EXPECT_EQ(p->hdr_len, 0x0134);
+    auto const p = must(parse_vnet_hdr(b, 65535));
+    EXPECT_EQ(p.gso_size, 1380);
+    EXPECT_EQ(p.csum_start, 20);
+    EXPECT_EQ(p.csum_offset, 16);
+    EXPECT_EQ(p.hdr_len, 0x0134);
 }
 
 TEST(VnetHdr, RejectsWhatSection21Forbids)
@@ -102,7 +105,7 @@ TEST(VnetHdr, RejectsWhatSection21Forbids)
 
 TEST(VnetHdr, MatchesTheOracleOnRandomHeaders)
 {
-    std::mt19937 rng(10);
+    std::mt19937 rng(10); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     std::uniform_int_distribution<unsigned> byte(0, 255);
     std::uniform_int_distribution<usize> len(0, 70000);
     std::array<u8, 6> const flags_pool{0, 1, 2, 3, 0x80, 1};
@@ -131,6 +134,7 @@ TEST(VnetHdr, MatchesTheOracleOnRandomHeaders)
 
 // --- inner headers -------------------------------------------------------
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::vector<u8> ipv4_tcp(usize payload, usize ip_options = 0, usize tcp_options = 0)
 {
     usize const ihl = 20 + ip_options;
@@ -161,26 +165,24 @@ TEST(InnerHeaders, ParsesTcpOverIpv4WithOptions)
 {
     auto p = ipv4_tcp(100, 8, 12);
     p.resize(p.size() + 13, 0); // pad16 zeros after the packet
-    auto const h = parse_inner(p);
-    ASSERT_TRUE(h.has_value());
-    EXPECT_EQ(h->family, proto::IpFamily::v4);
-    EXPECT_EQ(h->ip_header_len, 28);
-    EXPECT_EQ(h->l4, ip_proto::tcp);
-    EXPECT_EQ(h->l4_header_len, 32);
-    EXPECT_EQ(h->total_len, 28 + 32 + 100);
-    EXPECT_EQ(h->payload_len(), 100U);
-    EXPECT_FALSE(h->fragment);
+    auto const h = must(parse_inner(p));
+    EXPECT_EQ(h.family, proto::IpFamily::v4);
+    EXPECT_EQ(h.ip_header_len, 28);
+    EXPECT_EQ(h.l4, ip_proto::tcp);
+    EXPECT_EQ(h.l4_header_len, 32);
+    EXPECT_EQ(h.total_len, 28 + 32 + 100);
+    EXPECT_EQ(h.payload_len(), 100U);
+    EXPECT_FALSE(h.fragment);
 }
 
 TEST(InnerHeaders, ParsesUdpOverIpv6)
 {
     auto const p = ipv6_udp(1200);
-    auto const h = parse_inner(p);
-    ASSERT_TRUE(h.has_value());
-    EXPECT_EQ(h->family, proto::IpFamily::v6);
-    EXPECT_EQ(h->l4, ip_proto::udp);
-    EXPECT_EQ(h->payload_offset(), 48U);
-    EXPECT_EQ(h->payload_len(), 1200U);
+    auto const h = must(parse_inner(p));
+    EXPECT_EQ(h.family, proto::IpFamily::v6);
+    EXPECT_EQ(h.l4, ip_proto::udp);
+    EXPECT_EQ(h.payload_offset(), 48U);
+    EXPECT_EQ(h.payload_len(), 1200U);
 }
 
 TEST(InnerHeaders, RejectsOrDowngradesBrokenHeaders)
@@ -204,36 +206,34 @@ TEST(InnerHeaders, RejectsOrDowngradesBrokenHeaders)
     {
         auto p = ipv4_tcp(10);
         p[20 + 12] = 0x40; // data offset 4 words
-        auto const h = parse_inner(p);
-        ASSERT_TRUE(h.has_value()) << "a valid IP packet with a bad TCP header";
-        EXPECT_EQ(h->l4, 0);
+        auto const h = must(parse_inner(p), "a valid IP packet with a bad TCP header");
+        EXPECT_EQ(h.l4, 0);
     }
     {
         auto p = ipv4_tcp(10);
         p[20 + 12] = 0xF0; // 60-byte header in a 30-byte segment
-        EXPECT_EQ(parse_inner(p)->l4, 0);
+        EXPECT_EQ(must(parse_inner(p)).l4, 0);
     }
     {
         auto p = ipv4_tcp(10);
         store_be16(p, off::ipv4_flags_fragment, 0x2000); // MF
-        auto const h = parse_inner(p);
-        ASSERT_TRUE(h.has_value());
-        EXPECT_TRUE(h->fragment);
-        EXPECT_EQ(h->l4, 0);
+        auto const h = must(parse_inner(p));
+        EXPECT_TRUE(h.fragment);
+        EXPECT_EQ(h.l4, 0);
     }
     {
         auto p = ipv6_udp(10);
         store_be16(p, ipv6_header + off::udp_length, 7);
-        EXPECT_EQ(parse_inner(p)->l4, 0) << "UDP length below the header";
+        EXPECT_EQ(must(parse_inner(p)).l4, 0) << "UDP length below the header";
         store_be16(p, ipv6_header + off::udp_length, 19);
-        EXPECT_EQ(parse_inner(p)->l4, 0) << "UDP length past the segment";
+        EXPECT_EQ(must(parse_inner(p)).l4, 0) << "UDP length past the segment";
         store_be16(p, ipv6_header + off::udp_length, 12);
-        EXPECT_EQ(parse_inner(p)->l4, ip_proto::udp) << "shorter is allowed (§7)";
+        EXPECT_EQ(must(parse_inner(p)).l4, ip_proto::udp) << "shorter is allowed (§7)";
     }
     {
         auto p = ipv6_udp(10);
         p[off::ipv6_next_header] = 0; // hop-by-hop options first
-        EXPECT_EQ(parse_inner(p)->l4, 0);
+        EXPECT_EQ(must(parse_inner(p)).l4, 0);
     }
     EXPECT_FALSE(parse_inner({}).has_value());
     std::vector<u8> const v5(40, 0x50);
@@ -276,10 +276,10 @@ std::optional<InnerHeaders> inner_oracle_v4(std::span<u8 const> p)
 
 TEST(InnerHeaders, MatchesTheOracleOnMutatedIpv4)
 {
-    std::mt19937 rng(7);
+    std::mt19937 rng(7); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     std::uniform_int_distribution<unsigned> byte(0, 255);
     for (int i = 0; i < 100000; ++i) {
-        auto p = ipv4_tcp(byte(rng) % 64, 4 * (byte(rng) % 3), 4 * (byte(rng) % 4));
+        auto p = ipv4_tcp(byte(rng) % 64, usize{4} * (byte(rng) % 3), usize{4} * (byte(rng) % 4));
         p.resize(p.size() + (byte(rng) % 20), 0);
         // Mutate 1 to 3 bytes of the first 48.
         unsigned const k = 1 + (byte(rng) % 3);
@@ -295,7 +295,7 @@ TEST(InnerHeaders, MatchesTheOracleOnMutatedIpv4)
         auto const got = parse_inner(p);
         auto const want = inner_oracle_v4(p);
         ASSERT_EQ(got.has_value(), want.has_value()) << "case " << i;
-        if (got) {
+        if (got && want) {
             EXPECT_EQ(got->ip_header_len, want->ip_header_len) << i;
             EXPECT_EQ(got->total_len, want->total_len) << i;
             EXPECT_EQ(got->fragment, want->fragment) << i;

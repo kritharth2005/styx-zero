@@ -6,7 +6,7 @@
 #include "styx/proto/messages.hpp"
 
 #include <algorithm>
-#include <array>
+#include <cstddef>
 #include <cstring>
 #include <expected>
 #include <span>
@@ -14,28 +14,9 @@
 namespace styx::io {
 namespace {
 
-constexpr usize v4_addrs = 8;  // source and destination
-constexpr usize v6_addrs = 32; // source and destination
-
-// The pseudo-header sum (RFC 793/768 for IPv4, RFC 8200 §8.1 for IPv6) of
-// a transport segment of `l4_len` bytes, in the representation csum.hpp
-// uses: the bytes laid out as on the wire, summed by the kernel.
-CsumPartial pseudo_header(CsumKernels const& k, std::span<u8 const> ip, proto::IpFamily f,
-                          u8 protocol, usize l4_len) noexcept
-{
-    if (f == proto::IpFamily::v4) {
-        std::array<u8, v4_addrs + 4> b{};
-        std::ranges::copy(ip.subspan(off::ipv4_source, v4_addrs), b.begin());
-        b[v4_addrs + 1] = protocol;
-        store_be16(b, v4_addrs + 2, static_cast<u16>(l4_len));
-        return k.partial(b, 0);
-    }
-    std::array<u8, v6_addrs + 8> b{};
-    std::ranges::copy(ip.subspan(off::ipv6_source, v6_addrs), b.begin());
-    store_be32(b, v6_addrs, static_cast<u32>(l4_len));
-    b[v6_addrs + 7] = protocol;
-    return k.partial(b, 0);
-}
+// A computed UDP checksum of 0 is sent as 0xffff: 0 means "no checksum"
+// (RFC 768) and is forbidden over IPv6 (RFC 8200 §8.1).
+constexpr u16 udp_zero_checksum = 0xFFFF;
 
 void store_csum(std::span<u8> b, usize at, u16 folded) noexcept
 {
@@ -97,13 +78,13 @@ void write_gso_segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket cons
     }
     store_be16(l4, csum_at, 0);
 
-    CsumPartial sum = pseudo_header(k, dst, h.family, h.l4, h.l4_header_len + seg_payload);
+    CsumPartial sum = pseudo_header_sum(k, dst, h, h.l4_header_len + seg_payload);
     sum = k.partial(l4, sum);
     sum = k.copy(dst.subspan(hdrs, seg_payload),
                  packet.subspan(hdrs + (i * vh.gso_size), seg_payload), sum);
     u16 folded = csum_fold(sum);
     if (h.l4 == ip_proto::udp && folded == 0) {
-        folded = 0xFFFF; // 0 means "no checksum" (RFC 768; forbidden over IPv6)
+        folded = udp_zero_checksum;
     }
     store_csum(l4, csum_at, folded);
 }
@@ -124,7 +105,7 @@ void write_single(CsumKernels const& k, VnetHdr const& vh, std::span<u8 const> p
                                    packet.subspan(vh.csum_start), 0);
     u16 folded = csum_fold(sum);
     if (vh.csum_offset == vnet::csum_offset_udp && folded == 0) {
-        folded = 0xFFFF;
+        folded = udp_zero_checksum;
     }
     store_csum(dst, usize{vh.csum_start} + vh.csum_offset, folded);
 }

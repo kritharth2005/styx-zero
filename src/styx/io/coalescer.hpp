@@ -34,9 +34,9 @@ public:
 };
 
 struct CoalescerConfig {
-    bool udp = false;        // merge UDP too (only with TUN_F_USO4/6 in effect)
-    u8 single_flags = 0;     // vnet flags of a packet written alone (A2: DATA_VALID or 0)
-    usize max_bytes = 65535; // IP total length of a merged packet
+    bool udp = false;             // merge UDP too (only with TUN_F_USO4/6 in effect)
+    u8 single_flags = 0;          // vnet flags of a packet written alone (A2: DATA_VALID or 0)
+    usize max_bytes = max_ip_len; // IP total length of a merged packet
     usize max_segments = 64;
 };
 

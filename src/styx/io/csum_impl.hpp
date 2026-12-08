@@ -45,6 +45,7 @@ namespace styx::io::detail {
 
 // Scalar sum of every byte from `at` on, added to `acc`. Used by the scalar
 // kernel and for the AVX2 kernel's tail.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): an offset and a sum, named at each call
 [[nodiscard]] inline u64 scalar_sum_from(std::span<u8 const> data, usize at, u64 acc) noexcept
 {
     constexpr usize word = 4;
