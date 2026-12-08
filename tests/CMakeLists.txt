@@ -160,6 +160,18 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND STYX_SANITIZE STREQUAL "")
         PROPERTIES COMPILE_DEFINITIONS STYX_TIMING_GATE=1)
 endif()
 
+# Feature 4: the data path's pure kernels (§11.1), no sockets.
+styx_add_test_executable(styx_io_test
+    io/csum_test.cpp
+    io/headers_test.cpp
+    io/segmenter_test.cpp
+    io/coalescer_test.cpp
+    io/vectors_test.cpp)
+target_link_libraries(styx_io_test PRIVATE styx::io)
+# Vectors rendered as C++ by tools/io-model/gen_io_vectors.py.
+target_include_directories(styx_io_test SYSTEM PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/vectors/io/generated")
+
 # Feature 2: the engine's start path. Argument parsing in-process; the
 # program itself (lock, READY=1, signals, restart after SIGKILL) as a
 # process, with $RUNTIME_DIRECTORY pointing at a private directory so no
@@ -189,6 +201,12 @@ if(NOT styx_have_py_cryptography EQUAL 0)
 endif()
 add_test(NAME Refimpl.TestsAndVectorFreshness
     COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${PROJECT_SOURCE_DIR}/tools/refimpl)
+
+# Feature 4 §11: the segmenter and coalescer reference model's tests and a
+# check that tests/vectors/io/ matches what tools/io-model/gen_io_vectors.py
+# produces (standard library only).
+add_test(NAME IoModel.TestsAndVectorFreshness
+    COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -s ${PROJECT_SOURCE_DIR}/tools/io-model)
 
 styx_add_test_executable(styx_proto_test
     proto/messages_test.cpp)
