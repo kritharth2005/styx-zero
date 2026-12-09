@@ -56,6 +56,23 @@ struct UdpOptions {
 // One getsockopt; for the control thread's stats poll, not the data path.
 [[nodiscard]] std::expected<u32, Error> socket_drops(int fd) noexcept;
 
+// Feature 4 §2.2: UDP generic segmentation offload on send. Whether this
+// socket takes UDP_SEGMENT (setsockopt with size 0 is a no-op the kernel
+// accepts when it supports GSO: Linux 4.18+). Decision 0038 (D4): at most
+// 128 segments and 65,507 bytes per send on 7.3.6.
+[[nodiscard]] bool udp_gso_supported(int fd) noexcept;
+
+// Control-message room for one UDP_SEGMENT size, per message.
+inline constexpr usize gso_cmsg_space = 24; // CMSG_SPACE(sizeof(u16)) on LP64 and ILP32
+
+// Points `h` at `room` holding a UDP_SEGMENT control message of
+// `segment_size`: the message's payload is sent as datagrams of that size,
+// the last one possibly shorter. `room` must outlive the send.
+void set_udp_segment(msghdr& h, std::span<u8, gso_cmsg_space> room, u16 segment_size) noexcept;
+
+// Removes any control message from `h`.
+void clear_control(msghdr& h) noexcept;
+
 // The address in IPv4-mapped form for an IPv4 address, unchanged for an
 // IPv6 one.
 [[nodiscard]] sockaddr_in6 mapped(sockaddr_in const& v4) noexcept;

@@ -117,7 +117,8 @@ TEST_F(InterimConfig, ParsesAFullConfig)
                              "Workers = 4\n"
                              "MaxPeers = 8\n"
                              "PoolLarge = 16\n"
-                             "PoolSmall = 512\n";
+                             "PoolSmall = 512\n"
+                             "Offload = off\n";
     auto const r = parse_config(text);
     ASSERT_TRUE(r.has_value()) << r.error().line << ": " << r.error().message;
     auto const& c = *r;
@@ -151,6 +152,7 @@ TEST_F(InterimConfig, ParsesAFullConfig)
     EXPECT_EQ(c.max_peers, 8U);
     EXPECT_EQ(c.pool_large, 16U);
     EXPECT_EQ(c.pool_small, 512U);
+    EXPECT_FALSE(c.offload);
 }
 
 TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
@@ -163,6 +165,7 @@ TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
     EXPECT_EQ(r->max_peers, 64U);
     EXPECT_EQ(r->pool_large, 64U);
     EXPECT_EQ(r->pool_small, 1024U);
+    EXPECT_TRUE(r->offload) << "Feature 4 A1: offloads on unless Offload = off";
     EXPECT_TRUE(r->peers.empty());
 }
 
@@ -187,6 +190,8 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
         {minimal() + "ListenPort = 2\n", 4, "ListenPort given twice"},
         {minimal() + "[Interface]\n", 4, "a second [Interface]"},
         {minimal() + "[Styx]\n[Styx]\n", 5, "a second [Styx]"},
+        {minimal() + "[Styx]\nOffload = on\n", 5, "Offload must be auto or off"},
+        {minimal() + "[Styx]\nOffload = off\nOffload = auto\n", 6, "Offload given twice"},
         {minimal() + "[Styx\n", 4, "unterminated"},
         {minimal() + "just words\n", 4, "expected 'Key = value'"},
         {"[Interface]\nPrivateKey = " + priv1.substr(1) + "\nListenPort = 1\n", 2, "PrivateKey"},

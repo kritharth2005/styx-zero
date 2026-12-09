@@ -48,6 +48,7 @@ docker run --rm \
     -e CTEST_PARALLEL_LEVEL="${CTEST_PARALLEL_LEVEL:-}" \
     -e CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-}" \
     -e JOBS="${JOBS:-}" \
+    -e STYX_ENGINE_OFFLOAD="${STYX_ENGINE_OFFLOAD:-}" \
     "${run_as[@]}" -e HOME=/tmp \
     styx-ci:24.04 bash -c '
         git config --global --add safe.directory "*"

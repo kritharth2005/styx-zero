@@ -324,6 +324,13 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter pool_exhausted;
     Counter send_blocked; // a send batch found the UDP buffer full: wait for EPOLLOUT
     Counter events_dropped;
+    // Feature 4 §8.4.
+    Counter tx_superpackets;  // TUN reads that carried more than one segment
+    Counter tx_segments;      // segments those super-packets were split into
+    Counter tx_gso_messages;  // UDP messages sent with UDP_SEGMENT
+    Counter tx_gso_fallbacks; // UDP_SEGMENT refused: GSO off on this socket (§2.2)
+    Counter vnet_bad;         // a TUN read whose virtio-net header breaks §2.1
+    Counter inner_bad;        // a super-packet whose inner headers do not validate
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.

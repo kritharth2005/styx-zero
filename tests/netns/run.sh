@@ -19,7 +19,8 @@
 #   any loss anywhere in the stream, §10.4 as written, for quiet machines;
 #   0 judges loss only around the rekey against the stream's background, for
 #   shared CI runners. Decision 0017), STYX_LOST_K (lost-handshake only: the
-#   number of rekey initiations to drop).
+#   number of rekey initiations to drop), STYX_ENGINE_OFFLOAD (engine mode:
+#   auto or off, written as [Styx] Offload; unset leaves the default, auto).
 #
 # Engine mode (feature 2 M3; decision 0024): with STYX_NETNS_ENGINE set to
 # a styx-engine binary, Styx is the engine instead of the test peer, run
@@ -184,6 +185,9 @@ start_engine() {
         printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.2/32\n' "$stock_pub" "$psk"
         if [[ -n $endpoint ]]; then printf 'Endpoint = %s\n' "$endpoint"; fi
         printf '\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\nMaxPeers = 4\n' "$tun" "$mtu" "$workers"
+        # Feature 4 §11.2: the matrix runs with offloads on (the default)
+        # and again with STYX_ENGINE_OFFLOAD=off.
+        if [[ -n ${STYX_ENGINE_OFFLOAD:-} ]]; then printf 'Offload = %s\n' "$STYX_ENGINE_OFFLOAD"; fi
     } >"$work/engine.conf"
     chmod 600 "$work/engine.conf"
     if ((under_load)); then

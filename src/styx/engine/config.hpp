@@ -53,6 +53,10 @@ struct EngineConfig {
     u32 max_peers = 64; // peer arrays are sized from it (§7)
     u32 pool_large = 64;
     u32 pool_small = 1024;
+    // Feature 4 §10 (A1): `Offload = auto` (true) probes TUN offloads and
+    // UDP GSO at startup and uses what the kernel accepts; `off` (false)
+    // keeps one packet per TUN read and one datagram per UDP message.
+    bool offload = true;
 };
 
 // Limits the parser enforces.

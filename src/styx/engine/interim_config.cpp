@@ -36,7 +36,7 @@ namespace {
 enum class Section : u8 { none, interface, peer, styx, styx_peer };
 
 // Bits for "this key was already given in this section".
-enum Key : u16 {
+enum Key : u32 {
     k_private_key = 1U << 0,
     k_listen_port = 1U << 1,
     k_fwmark = 1U << 2,
@@ -53,6 +53,7 @@ enum Key : u16 {
     k_mode = 1U << 13,
     k_roam = 1U << 14,
     k_probe_after = 1U << 15,
+    k_offload = 1U << 16,
 };
 
 constexpr std::string_view whitespace = " \t\r";
@@ -445,6 +446,18 @@ private:
             if (once(k_pool_small, "PoolSmall")) {
                 number(cfg_.pool_small, {.key = "PoolSmall", .value = value},
                        {.min = 1, .max = max_pool_count});
+            }
+        } else if (iequals(key, "Offload")) {
+            // Feature 4 §10, A1: auto probes the kernel's offloads; off
+            // keeps single-datagram I/O.
+            if (once(k_offload, "Offload")) {
+                if (iequals(value, "auto")) {
+                    cfg_.offload = true;
+                } else if (iequals(value, "off")) {
+                    cfg_.offload = false;
+                } else {
+                    fail("Offload must be auto or off");
+                }
             }
         } else {
             fail("unknown key in [Styx]");

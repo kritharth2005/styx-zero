@@ -95,7 +95,7 @@ struct DropCounter {
     std::string_view name;
     Counter WorkerCounters::* field;
 };
-constexpr std::array<DropCounter, 9> drop_counters = {{
+constexpr std::array<DropCounter, 11> drop_counters = {{
     {.name = "misrouted", .field = &WorkerCounters::misrouted},
     {.name = "malformed", .field = &WorkerCounters::malformed},
     {.name = "no_route", .field = &WorkerCounters::no_route},
@@ -105,6 +105,8 @@ constexpr std::array<DropCounter, 9> drop_counters = {{
     {.name = "tun_write_drop", .field = &WorkerCounters::tun_write_drop},
     {.name = "handshake_ring_full", .field = &WorkerCounters::handshake_ring_full},
     {.name = "events_dropped", .field = &WorkerCounters::events_dropped},
+    {.name = "vnet_bad", .field = &WorkerCounters::vnet_bad},
+    {.name = "inner_bad", .field = &WorkerCounters::inner_bad},
 }};
 
 u64 sum(Runtime const& rt, Counter WorkerCounters::* f) noexcept
@@ -540,16 +542,38 @@ void log_summary(Runtime const& rt) noexcept
     // One line per worker, then the totals; counts only.
     for (auto const& w : rt.worker_slots) {
         WorkerCounters const& c = w->counters;
-        log_event("worker-summary", {"worker=",          Num(w->id),
-                                     " rx_data=",        Num(c.rx_data.get()),
-                                     " rx_keepalive=",   Num(c.rx_keepalive.get()),
-                                     " tx_data=",        Num(c.tx_data.get()),
-                                     " handshake_jobs=", Num(c.handshake_jobs.get()),
-                                     " misrouted=",      Num(c.misrouted.get()),
-                                     " staged=",         Num(c.staged.get()),
-                                     " send_blocked=",   Num(c.send_blocked.get()),
-                                     " wakeups=",        Num(w->heartbeat.beats.get()),
-                                     " socket_drops=",   Num(w->socket_drops.total.get())});
+        log_event("worker-summary", {"worker=",
+                                     Num(w->id),
+                                     " rx_data=",
+                                     Num(c.rx_data.get()),
+                                     " rx_keepalive=",
+                                     Num(c.rx_keepalive.get()),
+                                     " tx_data=",
+                                     Num(c.tx_data.get()),
+                                     " handshake_jobs=",
+                                     Num(c.handshake_jobs.get()),
+                                     " misrouted=",
+                                     Num(c.misrouted.get()),
+                                     " staged=",
+                                     Num(c.staged.get()),
+                                     " send_blocked=",
+                                     Num(c.send_blocked.get()),
+                                     " wakeups=",
+                                     Num(w->heartbeat.beats.get()),
+                                     " socket_drops=",
+                                     Num(w->socket_drops.total.get()),
+                                     " tx_superpackets=",
+                                     Num(c.tx_superpackets.get()),
+                                     " tx_segments=",
+                                     Num(c.tx_segments.get()),
+                                     " tx_gso_messages=",
+                                     Num(c.tx_gso_messages.get()),
+                                     " tx_gso_fallbacks=",
+                                     Num(c.tx_gso_fallbacks.get()),
+                                     " vnet_bad=",
+                                     Num(c.vnet_bad.get()),
+                                     " inner_bad=",
+                                     Num(c.inner_bad.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

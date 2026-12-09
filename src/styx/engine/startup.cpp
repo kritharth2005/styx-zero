@@ -84,13 +84,29 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
     // TUN queues, one per worker (§3.4, K3), then the MTU and link.
     std::vector<os::Fd> tun;
     for (u32 i = 0; i < rt.workers; ++i) {
-        auto fd = os::open_tun_queue(cfg.interface_name, true);
+        auto fd = os::open_tun_queue(cfg.interface_name, true, cfg.offload);
         if (!fd) {
             log_error("tun", fd.error());
             return false;
         }
+        if (cfg.offload) {
+            // Feature 4 §2.1: the virtio-net header, then the offloads
+            // the kernel accepts (A1: refused ones are turned off, not
+            // fatal).
+            if (auto r = os::set_tun_vnet_header(fd->get()); !r) {
+                log_error("tun", r.error());
+                return false;
+            }
+            auto const flags = os::set_tun_offloads(fd->get(), true);
+            if (!flags) {
+                log_error("tun", flags.error());
+                return false;
+            }
+            rt.io.tun_offloads = *flags;
+        }
         tun.push_back(std::move(*fd));
     }
+    rt.io.vnet_hdr = cfg.offload;
     if (auto r = os::set_mtu_and_up(cfg.interface_name, cfg.mtu); !r) {
         log_error("tun", r.error());
         return false;
@@ -104,6 +120,9 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
             log_error("udp", udp.error());
             return false;
         }
+        // §2.2: GSO on send when every socket takes it.
+        bool const gso = cfg.offload && os::udp_gso_supported(udp->get());
+        rt.io.udp_gso = i == 0 ? gso : rt.io.udp_gso && gso;
         auto bell = rt::Doorbell::create();
         auto events = rt::SpscRing<WorkerEvent>::create(worker_event_ring_capacity);
         if (!bell || !events) {
@@ -113,6 +132,10 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
         rt.worker_slots.push_back(std::make_unique<WorkerSlot>(
             i, std::move(*udp), std::move(tun[i]), std::move(*bell), std::move(*events)));
     }
+    // §2.3: one line with what the kernel accepted (the same for every
+    // worker: offloads are per device, GSO per kernel).
+    log({"io: vnet_hdr=", Num(rt.io.vnet_hdr ? 1 : 0), " tun_offloads=", Num(rt.io.tun_offloads),
+         " udp_gso=", Num(rt.io.udp_gso ? 1 : 0), " workers=", Num(rt.workers)});
     auto const program = os::steering_program(rt.workers);
     if (auto r = os::attach_reuseport_cbpf(rt.worker(0).udp.get(), program); !r) {
         log_error("steering", r.error());

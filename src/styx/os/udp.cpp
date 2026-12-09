@@ -7,9 +7,11 @@
 
 #include <linux/sock_diag.h> // SK_MEMINFO_*
 #include <netinet/in.h>
+#include <netinet/udp.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
@@ -28,6 +30,37 @@ std::expected<void, Error> set_int(int fd, int level, int name, int value, char 
 }
 
 } // namespace
+
+#ifndef UDP_SEGMENT
+#define UDP_SEGMENT 103 // NOLINT(cppcoreguidelines-macro-usage): linux/udp.h's value
+#endif
+
+static_assert(CMSG_SPACE(sizeof(u16)) <= gso_cmsg_space);
+
+bool udp_gso_supported(int fd) noexcept
+{
+    int const zero = 0;
+    return !injected("setsockopt UDP_SEGMENT") &&
+           ::setsockopt(fd, SOL_UDP, UDP_SEGMENT, &zero, sizeof zero) == 0;
+}
+
+void set_udp_segment(msghdr& h, std::span<u8, gso_cmsg_space> room, u16 segment_size) noexcept
+{
+    std::ranges::fill(room, u8{0});
+    h.msg_control = room.data();
+    h.msg_controllen = CMSG_SPACE(sizeof segment_size);
+    cmsghdr* const c = CMSG_FIRSTHDR(&h);
+    c->cmsg_level = SOL_UDP;
+    c->cmsg_type = UDP_SEGMENT;
+    c->cmsg_len = CMSG_LEN(sizeof segment_size);
+    std::memcpy(CMSG_DATA(c), &segment_size, sizeof segment_size);
+}
+
+void clear_control(msghdr& h) noexcept
+{
+    h.msg_control = nullptr;
+    h.msg_controllen = 0;
+}
 
 std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
 {

@@ -49,6 +49,14 @@ struct WorkerSlot {
     SocketDrops socket_drops;         // written by control (decision 0028)
 };
 
+// Feature 4 §2.3: what the kernel accepted at startup. Set before the
+// workers start; read-only after.
+struct IoCapabilities {
+    bool vnet_hdr = false; // TUN queues carry the virtio-net header
+    u32 tun_offloads = 0;  // TUNSETOFFLOAD flags in effect (os::tun_offload)
+    bool udp_gso = false;  // UDP_SEGMENT accepted on the worker sockets
+};
+
 struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per process
     // Fixed by the config.
     std::string interface_name;
@@ -56,6 +64,7 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     u32 mtu = default_mtu;
     u32 pool_small = 1024;
     u32 pool_large = 64;
+    IoCapabilities io;
 
     // Feature 1's state. sessions and handshake refer to indices and rng.
     session::RandomSource* rng = nullptr; // not owned; outlives the engine
