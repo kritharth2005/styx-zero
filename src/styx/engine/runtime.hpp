@@ -55,6 +55,7 @@ struct IoCapabilities {
     bool vnet_hdr = false; // TUN queues carry the virtio-net header
     u32 tun_offloads = 0;  // TUNSETOFFLOAD flags in effect (os::tun_offload)
     bool udp_gso = false;  // UDP_SEGMENT accepted on the worker sockets
+    bool udp_gro = false;  // UDP_GRO on for every worker socket
 };
 
 struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per process

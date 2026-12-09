@@ -243,6 +243,22 @@ std::expected<usize, Error> read_packetv(int fd, std::span<iovec const> iov) noe
     }
 }
 
+std::expected<bool, Error> write_packetv(int fd, std::span<iovec const> iov) noexcept
+{
+    for (;;) {
+        ssize_t const n = ::writev(fd, iov.data(), static_cast<int>(iov.size()));
+        if (n >= 0) {
+            return true;
+        }
+        if (errno == EAGAIN) {
+            return false;
+        }
+        if (errno != EINTR) {
+            return std::unexpected(Error{.call = "write tun", .code = errno});
+        }
+    }
+}
+
 std::expected<bool, Error> write_packet(int fd, std::span<u8 const> pkt) noexcept
 {
     for (;;) {

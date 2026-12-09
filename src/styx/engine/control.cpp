@@ -573,7 +573,15 @@ void log_summary(Runtime const& rt) noexcept
                                      " vnet_bad=",
                                      Num(c.vnet_bad.get()),
                                      " inner_bad=",
-                                     Num(c.inner_bad.get())});
+                                     Num(c.inner_bad.get()),
+                                     " rx_gro_messages=",
+                                     Num(c.rx_gro_messages.get()),
+                                     " rx_gro_segments=",
+                                     Num(c.rx_gro_segments.get()),
+                                     " tun_writes=",
+                                     Num(c.tun_writes.get()),
+                                     " tun_coalesced=",
+                                     Num(c.tun_coalesced.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

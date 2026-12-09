@@ -73,6 +73,20 @@ void set_udp_segment(msghdr& h, std::span<u8, gso_cmsg_space> room, u16 segment_
 // Removes any control message from `h`.
 void clear_control(msghdr& h) noexcept;
 
+// Feature 4 §2.2: UDP generic receive offload. Turns UDP_GRO on or off for
+// this socket (Linux 5.0+); false if the kernel refuses. With it on, one
+// receive may return several datagrams from one source, all of one size
+// but the last, and every receive buffer must hold 65,535 bytes or the
+// rest of a batch is lost (decision 0038, D3).
+[[nodiscard]] bool set_udp_gro(int fd, bool on) noexcept;
+
+// Control-message room for the UDP_GRO segment size, per message.
+inline constexpr usize gro_cmsg_space = 24; // CMSG_SPACE(sizeof(int)) on LP64 and ILP32
+
+// The segment size a receive reported in its UDP_GRO control message, or
+// 0 if there is none (a single datagram).
+[[nodiscard]] u16 gro_segment_size(msghdr const& h) noexcept;
+
 // The address in IPv4-mapped form for an IPv4 address, unchanged for an
 // IPv6 one.
 [[nodiscard]] sockaddr_in6 mapped(sockaddr_in const& v4) noexcept;

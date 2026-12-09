@@ -69,4 +69,8 @@ inline constexpr u32 uso6 = 0x40;
 // waiting.
 [[nodiscard]] std::expected<usize, Error> read_packetv(int fd, std::span<iovec const> iov) noexcept;
 
+// Feature 4 §4.2: one packet written from `iov` (writev); false when the
+// queue is full (EAGAIN).
+[[nodiscard]] std::expected<bool, Error> write_packetv(int fd, std::span<iovec const> iov) noexcept;
+
 } // namespace styx::os

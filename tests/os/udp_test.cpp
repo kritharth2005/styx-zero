@@ -5,11 +5,13 @@
 
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/uio.h> // IWYU pragma: keep (struct iovec)
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <span>
+#include <vector>
 
 namespace styx::os {
 namespace {
@@ -55,6 +57,52 @@ TEST(UdpTest, SocketDropsCountsAFullReceiveBuffer)
     ASSERT_TRUE(drops.has_value()) << drops.error().call;
     EXPECT_GT(*drops, 0U);
     EXPECT_LT(*drops, static_cast<u32>(sent)); // some fit
+}
+
+// Feature 4 §2.2: a UDP_SEGMENT send over loopback to a socket with
+// UDP_GRO on arrives as one receive, its control message giving the
+// segment size; with GRO off it arrives as separate datagrams.
+TEST(UdpTest, GsoSendArrivesAsOneGroReceive)
+{
+    auto const tx = open_udp_reuseport(UdpOptions{});
+    auto const rx = open_udp_reuseport(UdpOptions{});
+    ASSERT_TRUE(tx.has_value() && rx.has_value());
+    if (!udp_gso_supported(tx->get()) || !set_udp_gro(rx->get(), true)) {
+        GTEST_SKIP() << "kernel without UDP GSO or GRO";
+    }
+    sockaddr_in6 to = loopback_of(*rx);
+    constexpr usize seg = 100;
+    constexpr usize len = (4 * seg) + 50; // four full segments and a short one
+    std::vector<u8> payload(len);
+    for (usize i = 0; i < len; ++i) {
+        payload.at(i) = static_cast<u8>(i);
+    }
+    iovec out{.iov_base = payload.data(), .iov_len = len};
+    msghdr h{};
+    h.msg_name = &to;
+    h.msg_namelen = sizeof to;
+    h.msg_iov = &out;
+    h.msg_iovlen = 1;
+    std::array<u8, gso_cmsg_space> ctl{};
+    set_udp_segment(h, ctl, static_cast<u16>(seg));
+    ASSERT_EQ(::sendmsg(tx->get(), &h, 0), static_cast<ssize_t>(len));
+
+    std::vector<u8> in(65535);
+    iovec iov{.iov_base = in.data(), .iov_len = in.size()};
+    std::array<u8, gro_cmsg_space> rctl{};
+    msghdr r{};
+    r.msg_iov = &iov;
+    r.msg_iovlen = 1;
+    r.msg_control = rctl.data();
+    r.msg_controllen = rctl.size();
+    ASSERT_EQ(::recvmsg(rx->get(), &r, 0), static_cast<ssize_t>(len));
+    EXPECT_EQ(gro_segment_size(r), seg);
+    in.resize(len);
+    EXPECT_EQ(in, payload);
+
+    // No control message: a single datagram.
+    msghdr none{};
+    EXPECT_EQ(gro_segment_size(none), 0U);
 }
 
 } // namespace

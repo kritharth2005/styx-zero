@@ -123,6 +123,8 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
         // §2.2: GSO on send when every socket takes it.
         bool const gso = cfg.offload && os::udp_gso_supported(udp->get());
         rt.io.udp_gso = i == 0 ? gso : rt.io.udp_gso && gso;
+        bool const gro = cfg.offload && os::set_udp_gro(udp->get(), true);
+        rt.io.udp_gro = i == 0 ? gro : rt.io.udp_gro && gro;
         auto bell = rt::Doorbell::create();
         auto events = rt::SpscRing<WorkerEvent>::create(worker_event_ring_capacity);
         if (!bell || !events) {
@@ -132,10 +134,19 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
         rt.worker_slots.push_back(std::make_unique<WorkerSlot>(
             i, std::move(*udp), std::move(tun[i]), std::move(*bell), std::move(*events)));
     }
+    // §2.2: GRO is on for every socket or for none. A worker arms 64 KiB
+    // receive buffers only with it on, and a GRO batch received into a
+    // Small buffer would be cut short.
+    if (cfg.offload && !rt.io.udp_gro) {
+        for (auto const& w : rt.worker_slots) {
+            (void)os::set_udp_gro(w->udp.get(), false);
+        }
+    }
     // §2.3: one line with what the kernel accepted (the same for every
     // worker: offloads are per device, GSO per kernel).
     log({"io: vnet_hdr=", Num(rt.io.vnet_hdr ? 1 : 0), " tun_offloads=", Num(rt.io.tun_offloads),
-         " udp_gso=", Num(rt.io.udp_gso ? 1 : 0), " workers=", Num(rt.workers)});
+         " udp_gso=", Num(rt.io.udp_gso ? 1 : 0), " udp_gro=", Num(rt.io.udp_gro ? 1 : 0),
+         " workers=", Num(rt.workers)});
     auto const program = os::steering_program(rt.workers);
     if (auto r = os::attach_reuseport_cbpf(rt.worker(0).udp.get(), program); !r) {
         log_error("steering", r.error());

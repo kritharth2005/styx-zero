@@ -34,6 +34,9 @@ std::expected<void, Error> set_int(int fd, int level, int name, int value, char 
 #ifndef UDP_SEGMENT
 #define UDP_SEGMENT 103 // NOLINT(cppcoreguidelines-macro-usage): linux/udp.h's value
 #endif
+#ifndef UDP_GRO
+#define UDP_GRO 104 // NOLINT(cppcoreguidelines-macro-usage): linux/udp.h's value
+#endif
 
 static_assert(CMSG_SPACE(sizeof(u16)) <= gso_cmsg_space);
 
@@ -60,6 +63,30 @@ void clear_control(msghdr& h) noexcept
 {
     h.msg_control = nullptr;
     h.msg_controllen = 0;
+}
+
+static_assert(CMSG_SPACE(sizeof(int)) <= gro_cmsg_space);
+
+bool set_udp_gro(int fd, bool on) noexcept
+{
+    int const v = on ? 1 : 0;
+    return !injected("setsockopt UDP_GRO") && ::setsockopt(fd, SOL_UDP, UDP_GRO, &v, sizeof v) == 0;
+}
+
+u16 gro_segment_size(msghdr const& h) noexcept
+{
+    // NOLINTBEGIN(*-pointer-arithmetic,*-reinterpret-cast,*-cstyle-cast): the cmsg macros
+    for (cmsghdr const* c = CMSG_FIRSTHDR(&h); c != nullptr;
+         c = CMSG_NXTHDR(const_cast<msghdr*>(&h), const_cast<cmsghdr*>(c))) {
+        if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO &&
+            c->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            int size = 0;
+            std::memcpy(&size, CMSG_DATA(c), sizeof size);
+            return size > 0 && size <= 0xFFFF ? static_cast<u16>(size) : u16{0};
+        }
+    }
+    // NOLINTEND(*-pointer-arithmetic,*-reinterpret-cast,*-cstyle-cast)
+    return 0;
 }
 
 std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
