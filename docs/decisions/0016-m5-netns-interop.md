@@ -45,7 +45,7 @@ and flushed on `established` or `promoted`. These are the seams of features
 **Events, not packet contents.** The harness prints one line per event
 (`established`, `responded`, `promoted`, `cookie-stored`, `rekey-wanted`,
 ...) with a monotonic timestamp, and counters on exit. No keys, addresses or
-payloads (CLAUDE.md).
+payloads (docs/ENGINEERING.md).
 
 **Builds.** The three tools build with every test build, so the sanitizer,
 32-bit, clang-tidy and format jobs check them. The tests themselves are
@@ -97,7 +97,7 @@ has no `<print>`.
 
   The step uploads `build/netns/tests/netns/logs/` (STYX_NETNS_LOGS) unless
   the run was cancelled, without `*.key`, `psk` and `ephemeral`. Those are
-  per-run throwaway keys, but logs carry no keys (CLAUDE.md). Without them
+  per-run throwaway keys, but logs carry no keys (docs/ENGINEERING.md). Without them
   the §10.1 transcript check cannot be re-run offline from the artifact.
 
 ## Scenarios
@@ -287,7 +287,7 @@ The control was too weak, not the pass.
 be buildable only with `SystemRandom`. These are done-when items for
 feature 2, where the binary is first built, re-checked in feature 9.
 Recorded as CF-1 to CF-3 in `docs/features/carry-forward.md`, since
-neither feature has a document yet (CLAUDE.md).
+neither feature has a document yet (docs/ENGINEERING.md).
 
 **What remains a seam.** `session::RandomSource` itself is an interface
 (the handshake engine takes one), so a caller can always pass a source of

@@ -3,7 +3,7 @@
 // The engine's log lines: "styx-engine: " followed by the parts, one
 // write(2) to stderr, where systemd's journal collects them. Messages name
 // the startup step or event and never contain keys, packet bytes or
-// addresses from inside the tunnel (CLAUDE.md).
+// addresses from inside the tunnel (docs/ENGINEERING.md).
 
 #include "styx/core/types.hpp"
 #include "styx/os/error.hpp"

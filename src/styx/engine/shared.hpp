@@ -6,7 +6,7 @@
 //
 // Every mutable field names its writer. Fields written by more than one
 // thread, or read by others while one writes, sit on cache lines of their
-// own (CLAUDE.md, Concurrency).
+// own (docs/ENGINEERING.md, Concurrency).
 
 #include "styx/core/assert.hpp"
 #include "styx/core/time.hpp"

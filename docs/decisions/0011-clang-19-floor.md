@@ -1,12 +1,12 @@
 # 0011: Minimum Clang raised from 18 to 19
 
-**Status:** decided by the owner, 2026-11-24. CLAUDE.md updated. Supersedes
+**Status:** decided by the owner, 2026-11-24. docs/ENGINEERING.md updated. Supersedes
 the floor (not the liburcu findings) of decision 0004.
 **Date:** 2026-11-24
 
 ## Context
 
-CLAUDE.md requires `std::expected` for fallible operations, and M2's crypto
+docs/ENGINEERING.md requires `std::expected` for fallible operations, and M2's crypto
 wrappers are the first code to use it. In the local CI image (`ubuntu:24.04`
 with the runner's packages), all seven Clang 18 jobs failed with
 `no template named 'expected' in namespace 'std'`. GCC 13 and the i386 job
@@ -32,12 +32,12 @@ passed.
 2. Keep Clang 18 with libc++ 18. That works, but it means two standard
    libraries to support, and every C++ target, GoogleTest included, would
    have to agree on one.
-3. A `styx::expected` stand-in. That contradicts CLAUDE.md and adds code to
+3. A `styx::expected` stand-in. That contradicts docs/ENGINEERING.md and adds code to
    maintain.
 
 ## Outcome
 
-- CLAUDE.md: "Clang 19+".
+- docs/ENGINEERING.md: "Clang 19+".
 - `cmake/StyxToolchainCheck.cmake` fails configure on Clang < 19 and points
   here.
 - CI, the local CI image and `tools/ci/jobs.sh` use clang-19, llvm-19,

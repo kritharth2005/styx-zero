@@ -21,7 +21,7 @@ endif()
 # so not even an explicit -D can produce it.
 if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
     message(FATAL_ERROR "STYX_NETNS_TEST_HOOKS builds styx-engine-testhooks; "
-        "it is not allowed in a ${CMAKE_BUILD_TYPE} build (CLAUDE.md invariant 11).")
+        "it is not allowed in a ${CMAKE_BUILD_TYPE} build (docs/ENGINEERING.md invariant 11).")
 endif()
 
 # The fault-point build (feature 2 §11, M4; decision 0025): styx::os, and

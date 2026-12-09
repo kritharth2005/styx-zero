@@ -1,4 +1,4 @@
-# Feature 2 §10 (CF-2, CF-3) and CLAUDE.md invariant 11: the styx-engine
+# Feature 2 §10 (CF-2, CF-3) and docs/ENGINEERING.md invariant 11: the styx-engine
 # program never links test code. Its link closure, followed through every
 # library it links directly or transitively, must not contain the test-only
 # libraries. Checked at the end of configuration, so it sees every target
@@ -51,7 +51,7 @@ function(styx_check_engine_links)
     foreach(lib IN LISTS STYX_ENGINE_FORBIDDEN_LIBS)
         if(lib IN_LIST closure)
             message(FATAL_ERROR "styx-engine links the test-only library ${lib} "
-                "(CLAUDE.md invariant 11; feature 2 §10). Link closure: ${closure}")
+                "(docs/ENGINEERING.md invariant 11; feature 2 §10). Link closure: ${closure}")
         endif()
     endforeach()
     list(LENGTH closure n)

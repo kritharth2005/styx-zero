@@ -104,7 +104,7 @@ InnerPacketView::parse(std::span<u8 const> plaintext) noexcept
 
 // Called by the generated wrappers (WireWrapper.c) with a static type name,
 // field name and reason when validation fails. Deliberately empty: a bad
-// datagram is a normal drop, not an error to log (CLAUDE.md), and nothing
+// datagram is a normal drop, not an error to log (docs/ENGINEERING.md), and nothing
 // about packet contents may be logged. Counting drops belongs to
 // observability (feature 10).
 extern "C" void WireEverParseError(char const* /*struct_name*/, char const* /*field_name*/,

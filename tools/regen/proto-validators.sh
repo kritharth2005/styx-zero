@@ -3,7 +3,7 @@
 # src/styx/proto/Wire.3d with the pinned EverParse image
 # (tools/regen/everparse/, decision 0009).
 #
-# The only supported way to change that directory (CLAUDE.md, "Generated
+# The only supported way to change that directory (docs/ENGINEERING.md, "Generated
 # code"). EverParse verifies the generated code with F* and z3 as part of
 # this run. Only the C files are kept; the F* intermediates stay in a
 # scratch directory under build/. MANIFEST records the hash of the Wire.3d

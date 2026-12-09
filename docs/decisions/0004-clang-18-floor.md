@@ -1,6 +1,6 @@
 # 0004: Minimum Clang raised from 17 to 18
 
-**Status:** decided by the owner, 2026-10-19. CLAUDE.md updated. The floor is now Clang 19 (decision 0011, 2026-11-24); the findings below still stand.
+**Status:** decided by the owner, 2026-10-19. docs/ENGINEERING.md updated. The floor is now Clang 19 (decision 0011, 2026-11-24); the findings below still stand.
 **Date:** 2026-10-19
 
 ## Context
@@ -52,7 +52,7 @@ Update 2026-11-18:
 
 ## Outcome
 
-- CLAUDE.md: "Clang 18+" (was 17+).
+- docs/ENGINEERING.md: "Clang 18+" (was 17+).
 - `cmake/StyxToolchainCheck.cmake` fails configure on Clang < 18 with
   "Clang 18+ required", before any liburcu header is compiled.
 - `cmake/StyxLiburcu.cmake` adds a configure-time check, in C and in C++23,

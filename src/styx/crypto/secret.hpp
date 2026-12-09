@@ -1,6 +1,6 @@
 #pragma once
 
-// Secret key material (CLAUDE.md, Ownership; invariant 6).
+// Secret key material (docs/ENGINEERING.md, Ownership; invariant 6).
 //
 // Secret<N> holds N bytes inline, is non-copyable, and zeroizes with a
 // non-elidable zeroize (HACL*'s Lib_Memzero0_memzero0, which is

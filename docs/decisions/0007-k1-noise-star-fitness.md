@@ -43,7 +43,7 @@ Two further problems:
 
 Using it would mean regenerating it from Noise\* sources with an F\* and
 KaRaMeL toolchain matching our HACL\*, patching generated code (forbidden by
-CLAUDE.md), or vendoring a second, older HACL\* next to ours. Each costs more
+docs/ENGINEERING.md), or vendoring a second, older HACL\* next to ours. Each costs more
 than the roughly 300 lines §2.2 needs. Criterion (b) was therefore not
 pursued.
 

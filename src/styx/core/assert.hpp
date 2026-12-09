@@ -2,7 +2,7 @@
 
 // STYX_ASSERT(cond): abort the process if `cond` is false.
 //
-// Enabled in every build type and independent of NDEBUG (CLAUDE.md,
+// Enabled in every build type and independent of NDEBUG (docs/ENGINEERING.md,
 // invariant 8). The condition is evaluated exactly once.
 //
 // Cost when the condition holds: one compare and one branch the compiler

@@ -11,7 +11,7 @@ function(styx_target_defaults target)
     target_compile_features(${target} PUBLIC cxx_std_23)
 endfunction()
 
-# Engine code: as above, plus no exceptions (CLAUDE.md, "Errors").
+# Engine code: as above, plus no exceptions (docs/ENGINEERING.md, "Errors").
 function(styx_engine_target target)
     styx_target_defaults(${target})
     target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)

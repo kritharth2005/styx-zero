@@ -3,7 +3,7 @@
 // Read-only views over messages that the generated EverParse validators
 // (Wire.3d) have accepted (invariant 7). parse() validates; the accessors
 // then read fields at fixed offsets with explicit little-endian loads, never
-// by casting the buffer to a struct (CLAUDE.md, Integers).
+// by casting the buffer to a struct (docs/ENGINEERING.md, Integers).
 //
 // A view borrows the buffer: it must outlive the view and stay unchanged.
 // Rejection is a normal result: the caller drops the datagram.

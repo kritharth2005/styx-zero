@@ -10,7 +10,7 @@ buffer was full, and the engine never saw them:
 
 - Its counters and `drop` events cover only packets a worker has read.
 - So the tunnel could lose traffic with nothing in the engine's log.
-- That breaks the first priority in CLAUDE.md: the tunnel must not fail
+- That breaks the first priority in docs/ENGINEERING.md: the tunnel must not fail
   silently.
 
 **The owner's decision:** close the gap in Feature 2.
