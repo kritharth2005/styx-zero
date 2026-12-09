@@ -3,6 +3,7 @@
 // lengths up to 65,535, chaining, and RFC 1071's worked example.
 
 #include "styx/io/csum.hpp"
+#include "styx/io/short_copy.hpp"
 
 #include "styx/core/types.hpp"
 
@@ -176,6 +177,30 @@ TEST(Csum, SelectPrefersAvx2WhenTheCpuHasIt)
         EXPECT_EQ(chosen, "avx2");
     } else {
         EXPECT_EQ(chosen, "scalar");
+    }
+}
+
+// short_copy (decision 0037) copies exactly n bytes for every n it takes,
+// at every source and destination alignment, and writes nothing past n.
+TEST(ShortCopy, EveryLengthAndAlignment)
+{
+    std::array<u8, 512> src{};
+    for (usize i = 0; i < src.size(); ++i) {
+        src.at(i) = static_cast<u8>((i * 131U) + 7U);
+    }
+    for (usize n = 0; n <= detail::short_copy_max; ++n) {
+        for (usize sa = 0; sa < 16; ++sa) {
+            for (usize da = 0; da < 16; ++da) {
+                std::array<u8, 512> dst{};
+                dst.fill(0xEE);
+                detail::short_copy(std::span(dst).subspan(da, n),
+                                   std::span<u8 const>(src).subspan(sa, n));
+                for (usize i = 0; i < dst.size(); ++i) {
+                    u8 const want = i >= da && i < da + n ? src.at(sa + i - da) : u8{0xEE};
+                    ASSERT_EQ(dst.at(i), want) << "n=" << n << " sa=" << sa << " da=" << da;
+                }
+            }
+        }
     }
 }
 

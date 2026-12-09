@@ -16,6 +16,7 @@
 
 #include "styx/core/assert.hpp"
 #include "styx/io/csum_impl.hpp"
+#include "styx/io/short_copy.hpp"
 
 #include <immintrin.h>
 
@@ -110,7 +111,7 @@ STYX_AVX2 CsumPartial avx2_copy(std::span<u8> dst, std::span<u8 const> src,
     u64 const sum = blocks<true>(dst, src, done);
     usize const rest = src.size() - done;
     if (rest != 0) {
-        std::memcpy(dst.subspan(done).data(), src.subspan(done).data(), rest);
+        detail::short_copy(dst.subspan(done), src.subspan(done)); // rest < 32
     }
     return detail::fold64(detail::scalar_sum_from(src, done, sum + seed));
 }

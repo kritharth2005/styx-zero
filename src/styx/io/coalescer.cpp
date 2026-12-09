@@ -172,6 +172,39 @@ Coalescer::Entry* Coalescer::insert(FlowKey const& k, u64 hash, CoalescerSink& s
     return oldest;
 }
 
+// Whether `p` belongs to the flow whose head `e` holds: family, protocol,
+// addresses and ports, read straight from both packets with fixed-size
+// loads. Candidates have no IPv4 options and no IPv6 extension headers, so
+// the offsets are the same in both.
+bool Coalescer::same_flow(Entry const& e, std::span<u8 const> p, InnerHeaders const& h) noexcept
+{
+    if (e.h.family != h.family || e.h.l4 != h.l4 || e.h.ip_header_len != h.ip_header_len) {
+        return false;
+    }
+    std::span<u8 const> const q = e.head;
+    u64 diff = 0;
+    auto const word = [](std::span<u8 const> b, usize at) noexcept {
+        u64 w = 0;
+        std::memcpy(&w, b.subspan(at, sizeof w).data(), sizeof w);
+        return w;
+    };
+    auto const word32 = [](std::span<u8 const> b, usize at) noexcept {
+        u32 w = 0;
+        std::memcpy(&w, b.subspan(at, sizeof w).data(), sizeof w);
+        return w;
+    };
+    if (h.family == proto::IpFamily::v4) {
+        diff = word(p, off::ipv4_source) ^ word(q, off::ipv4_source);
+    } else {
+        constexpr usize w = sizeof(u64);
+        for (usize i = 0; i < 4; ++i) {
+            diff |= word(p, off::ipv6_source + (i * w)) ^ word(q, off::ipv6_source + (i * w));
+        }
+    }
+    diff |= word32(p, h.l4_offset()) ^ word32(q, h.l4_offset());
+    return diff == 0;
+}
+
 void Coalescer::start(Entry& e, std::span<u8> p, InnerHeaders const& h) noexcept
 {
     e.live = true;
@@ -194,6 +227,39 @@ void Coalescer::start(Entry& e, std::span<u8> p, InnerHeaders const& h) noexcept
 
 void Coalescer::offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink& sink) noexcept
 {
+    // The common case first, with no key on the stack: a bulk flow's
+    // packets arrive together, so compare against the last entry's head
+    // directly. Everything else goes through offer_slow.
+    if (last_ != nullptr && last_->live && candidate(packet, h) && same_flow(*last_, packet, h)) {
+        Entry& e = *last_;
+        if (can_merge(e, packet, h)) {
+            append(e, packet, h);
+            return;
+        }
+        write_entry(e, sink);
+        start(e, packet, h);
+        return;
+    }
+    offer_slow(packet, h, sink);
+}
+
+void Coalescer::append(Entry& e, std::span<u8> packet, InnerHeaders const& h) noexcept
+{
+    usize const pl = h.payload_len();
+    e.tails.at(e.count - 1) = std::span<u8 const>(packet).subspan(h.payload_offset(), pl);
+    ++e.count;
+    e.ip_len += pl;
+    if (h.l4 == ip_proto::tcp) {
+        e.next_seq += static_cast<u32>(pl);
+        e.psh = (packet[h.l4_offset() + off::tcp_flags] & tcp_flag::psh) != 0;
+        e.closed = e.psh;
+    }
+    e.closed = e.closed || pl < e.gso_size;
+}
+
+void Coalescer::offer_slow(std::span<u8> packet, InnerHeaders const& h,
+                           CoalescerSink& sink) noexcept
+{
     if (!candidate(packet, h)) {
         if (h.l4 != 0) {
             // Keep this flow's order: what it has merged goes first.
@@ -207,21 +273,10 @@ void Coalescer::offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink
         return;
     }
     FlowKey const k = key_of(packet, h);
-    // A bulk flow's packets arrive together: try the last entry used
-    // before hashing.
-    Entry* e = last_ != nullptr && last_->key == k ? last_ : find(k, hash_of(k));
+    Entry* e = find(k, hash_of(k));
     if (e != nullptr && e->live) {
         if (can_merge(*e, packet, h)) {
-            usize const pl = h.payload_len();
-            e->tails.at(e->count - 1) = std::span<u8 const>(packet).subspan(h.payload_offset(), pl);
-            ++e->count;
-            e->ip_len += pl;
-            if (h.l4 == ip_proto::tcp) {
-                e->next_seq += static_cast<u32>(pl);
-                e->psh = (packet[h.l4_offset() + off::tcp_flags] & tcp_flag::psh) != 0;
-                e->closed = e->psh;
-            }
-            e->closed = e->closed || pl < e->gso_size;
+            append(*e, packet, h);
             return;
         }
         write_entry(*e, sink);

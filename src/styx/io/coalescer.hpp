@@ -99,11 +99,15 @@ private:
 
     [[nodiscard]] static u64 hash_of(FlowKey const& k) noexcept;
     [[nodiscard]] static FlowKey key_of(std::span<u8 const> p, InnerHeaders const& h) noexcept;
+    [[nodiscard]] static bool same_flow(Entry const& e, std::span<u8 const> p,
+                                        InnerHeaders const& h) noexcept;
     [[nodiscard]] bool candidate(std::span<u8 const> p, InnerHeaders const& h) const noexcept;
     [[nodiscard]] bool can_merge(Entry const& e, std::span<u8 const> p,
                                  InnerHeaders const& h) const noexcept;
     Entry* find(FlowKey const& k, u64 hash) noexcept;
     Entry* insert(FlowKey const& k, u64 hash, CoalescerSink& sink) noexcept;
+    void offer_slow(std::span<u8> packet, InnerHeaders const& h, CoalescerSink& sink) noexcept;
+    static void append(Entry& e, std::span<u8> packet, InnerHeaders const& h) noexcept;
     void start(Entry& e, std::span<u8> p, InnerHeaders const& h) noexcept;
     void write_entry(Entry& e, CoalescerSink& sink) noexcept;
     void write_single(std::span<u8 const> p, CoalescerSink& sink) noexcept;
