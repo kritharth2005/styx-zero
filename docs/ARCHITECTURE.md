@@ -5,13 +5,19 @@ exists and what is planned. Every non-obvious claim names its source:
 **F1 §n** is a section of `docs/features/01-wire-protocol-and-sessions.md`,
 **D00nn** is `docs/decisions/00nn-*.md`, and **CF-n** is an item in
 `docs/features/carry-forward.md`. Anything not built yet is marked
-*planned*, with the feature that owns it (numbering from `CLAUDE.md`).
+*planned*, with the feature that owns it (numbering from [`ENGINEERING.md`](ENGINEERING.md#roadmap)).
 
-Today the repository holds feature 1: a library (`styx::crypto`,
-`styx::proto`, `styx::session`) plus its tests, fuzzers, benchmark and
-interop harness. Neither binary (`styx`, `styx-engine`), the TUN or UDP I/O,
-the thread runtime, the timers and the control socket exist yet (F1 header,
-D0016).
+Features 1 and 2 are done. Feature 1 is the protocol library
+(`styx::crypto`, `styx::proto`, `styx::session`) with its tests, fuzzers,
+benchmark and interop harness; this document describes it in depth.
+Feature 2 added the `styx-engine` daemon around it: worker, handshake and
+control threads, rings, a timer wheel, a buffer pool, receive steering,
+crash-only startup and liveness checking, with interim plain TUN and UDP
+I/O and a config file. Its design is in
+[`docs/features/02-engine-runtime-skeleton.md`](features/02-engine-runtime-skeleton.md)
+and decisions D0019 to D0029; it is summarised here only where it replaces
+something this document marked *planned*. The `styx` client and the
+control socket do not exist yet.
 
 ---
 
@@ -19,11 +25,11 @@ D0016).
 
 | Part | Role | Status |
 |---|---|---|
-| `styx-engine` | Privileged daemon. It owns everything that touches packets, keys and the network: TUN device, UDP socket, handshake, encryption, routing, firewall kill switch (`CLAUDE.md`). | Library parts built (feature 1); the binary is *planned*, feature 2 |
-| `styx` | Unprivileged CLI. It never handles packets or session keys (`CLAUDE.md`). | *planned*, feature 9 (control socket) |
+| `styx-engine` | Privileged daemon. It owns everything that touches packets, keys and the network: TUN device, UDP socket, handshake, encryption, routing, firewall kill switch (`docs/ENGINEERING.md`). | Built: library (feature 1) and daemon with interim I/O and config file (feature 2) |
+| `styx` | Unprivileged CLI. It never handles packets or session keys (`docs/ENGINEERING.md`). | *planned*, feature 9 (control socket) |
 | Unix domain socket | The only channel between the two. Invariant 10: nothing on the data path blocks on the control path, and nothing on the control path blocks on a slow client. | *planned*, feature 9 |
 
-**Goals, in order** (`CLAUDE.md`, Priorities):
+**Goals, in order** ([`ENGINEERING.md`](ENGINEERING.md#priorities)):
 
 1. **Reliability.** The tunnel must not fail silently, drop traffic on a
    rekey, or lock the user out.
@@ -58,9 +64,11 @@ and a client is the one-peer case (F1 A2).
 
 ## 2. System diagram
 
-Solid boxes exist in the repository today. Dashed boxes are *planned*.
-`tests/netns/peer.cpp` stands in for the dashed I/O today: one thread, one
-`poll()` loop, a TUN device and a blocking UDP socket (D0016).
+Boxes marked *planned* do not exist yet. Feature 2 built the control,
+handshake and worker threads and plain TUN and UDP I/O; feature 4 replaces
+that I/O with offloads and batching, and feature 5 adds the parallel crypto
+pipeline. `tests/netns/peer.cpp` is a second, test-only peer: one thread,
+one `poll()` loop, a TUN device and a blocking UDP socket (D0016).
 
 ```mermaid
 flowchart LR
@@ -68,9 +76,9 @@ flowchart LR
     CLI["styx CLI<br/>(planned, F9)"]
   end
   subgraph engine["styx-engine: privileged"]
-    CTL["control thread<br/>(planned, F2/F9)"]
+    CTL["control thread<br/>(F2; commands planned, F9)"]
     HS["handshake thread<br/>HandshakeEngine<br/>(own queue, invariant 5)"]
-    subgraph dp["data path (planned threads, F2/F4/F5)"]
+    subgraph dp["worker threads (F2; pipeline planned, F5)"]
       TX["encrypt()<br/>batch, counter block"]
       RXD["decrypt()<br/>any thread"]
       RXC["commit()<br/>per-peer ordered stage"]
@@ -80,8 +88,8 @@ flowchart LR
     SLAB[("mlocked, DONTDUMP<br/>SecretSlab + LockedArray")]
     RCU["liburcu urcu-memb<br/>call_rcu thread"]
   end
-  TUN["TUN device<br/>(planned, F4)"]
-  UDP["UDP socket<br/>(planned, F4)"]
+  TUN["TUN device<br/>(plain I/O, F2; offloads planned, F4)"]
+  UDP["UDP sockets, SO_REUSEPORT steering<br/>(plain I/O, F2; GSO/GRO planned, F4)"]
   NET(("network<br/>untrusted"))
 
   CLI -- "Unix socket (planned, F9)" --> CTL
@@ -352,7 +360,7 @@ from the shared counter (D0015).
 
 | Layer | What | Source |
 |---|---|---|
-| Golden vectors | `tests/vectors/*.json` from `tools/refimpl/`, a Python reference written **from the spec only**, sharing no code with the C++. Never edited to pass a test. | F1 §9 M1, `CLAUDE.md` |
+| Golden vectors | `tests/vectors/*.json` from `tools/refimpl/`, a Python reference written **from the spec only**, sharing no code with the C++. Never edited to pass a test. | F1 §9 M1, `docs/ENGINEERING.md` |
 | Unit and property tests | `tests/{core,crypto,proto,session}`: RFC 7748/8439/7693 and XChaCha known answers, every F1 §4.2 row, nonce uniqueness across rekeys, padding at every length 0–MTU, and the Robben–Vanhoef bug-class list (F1 §10.3) | D0010, D0015 |
 | Fuzzing | **10 libFuzzer targets** in three files (the brief said five; this is the actual count): `fuzz_wire_{classify,initiation,response,cookie_reply,data,inner}`, `fuzz_handshake_{responder,initiator_response,cookie_reply}`, `fuzz_data_receive`. Seeds are the golden messages. The handshake targets recompute mac1 so mutations get past step 2. One CPU-hour each on the three handshake targets, no findings. | `fuzz/CMakeLists.txt`, D0012, D0014 |
 | wireguard-go cross-check | `tools/xcheck/`: pinned wireguard-go `b3bc704e` with three one-line injections (`newPrivateKey`, `randUint32`, `tai64n.Now`). It must reproduce every handshake vector byte for byte. Four mutation controls. | D0007 |
@@ -373,9 +381,9 @@ from the shared counter (D0015).
 | xcheck | Go 1.27.4, pinned by sha256 |
 | netns | privileged; loads `wireguard` and `sch_netem` |
 
-Status: every job passes in the local CI container (`tools/ci/run-local.sh`).
-It has **not yet run on GitHub Actions**, and that run is the M0/M5 gate
-(D0003, D0016).
+The same jobs run locally in an Ubuntu 24.04 container with
+`tools/ci/run-local.sh` (D0003). Feature 2 adds the release-audit, slow
+netns and slow fuzz jobs (D0019, D0024, D0025).
 
 ---
 
@@ -398,7 +406,7 @@ It has **not yet run on GitHub Actions**, and that run is the M0/M5 gate
 | D. J. Bernstein, libtai | TAI64N base 2^62 + 10 | — | adopted |
 | Robben and Vanhoef (2026) | List of shipped bug classes, one test each (F1 §10.3) | — | adopted |
 | Hoefler and Belli (SC 2015) | Benchmark method: median, IQR, stated machine state | — | adopted |
-| Cloudflare WARP | DPLPMTUD (RFC 8899) for path MTU | Owner direction given with this document's brief: deferred to the MTU/path feature (feature 6) as a negotiated Styx-to-Styx extension, so that plain WireGuard peers are unaffected. **No decision record or carry-forward item exists yet**, and F1 §1.6 currently forbids negotiation, so feature 6's document must design it through the versioning seam. | planned (feature 6) |
+| Cloudflare WARP | DPLPMTUD (RFC 8899) for path MTU | Deferred to the MTU/path feature (feature 6) as a negotiated Styx-to-Styx extension, so that plain WireGuard peers are unaffected. **No decision record or carry-forward item exists yet**, and F1 §1.6 currently forbids negotiation, so feature 6's document must design it through the versioning seam. | planned (feature 6) |
 
 ---
 
@@ -422,19 +430,20 @@ It has **not yet run on GitHub Actions**, and that run is the M0/M5 gate
 | 0014 | M3 handshake, cookies, responder pipeline order, rate limit only under load, IPv6 /64 |
 | 0015 | M4 index table, mlocked slab, one-CAS slots, replay window, benchmark baseline |
 | 0016 | M5 netns interop, kernel transcript, test-hook confinement, no-retry rule |
+| 0017–0029 | Feature 2: rekey loss window, HACL\* init, engine shell and release audit, rings and buffer pool, clock and timer wheel, reuseport steering, multi-queue TUN, threads, crash-only startup and liveness, baselines and per-packet budget, socket-drop counting |
 
 ---
 
 ## 8. Roadmap
 
-From `CLAUDE.md`. Only the current feature has a document.
+From [`ENGINEERING.md`](ENGINEERING.md#roadmap). A feature gets a document when its turn comes.
 
 | # | Feature | Status |
 |---|---|---|
-| 1 | Wire protocol and cryptographic sessions | **current.** M0–M4 code-complete; M5 passes locally; GitHub CI gate pending (D0003, D0016) |
-| 2 | Engine runtime skeleton (threads, timer wheel, buffer pool, crash-only startup) | not designed; holds CF-1..3 |
-| 3 | Peer lifecycle and timers (connect, rekey, retry, keepalive, roaming) | not designed |
-| 4 | Data-plane I/O (TUN offloads, UDP GSO/GRO, batching, backpressure) | not designed |
+| 1 | Wire protocol and cryptographic sessions | done |
+| 2 | Engine runtime skeleton (threads, timer wheel, buffer pool, crash-only startup) | done; closed CF-1..3 (D0019) |
+| 3 | Peer lifecycle and timers (connect, rekey, retry, keepalive, roaming) | in progress |
+| 4 | Data-plane I/O (TUN offloads, UDP GSO/GRO, batching, backpressure) | designed; holds CF-4..6 |
 | 5 | Parallel crypto pipeline and peer index | not designed; revisits AVX-512 (D0001) and owns the ordered rx stage (D0015) |
 | 6 | MTU and path MTU discovery | not designed; DPLPMTUD extension planned (§6) |
 | 7 | Kill switch, routing and DNS | not designed |
@@ -446,16 +455,11 @@ From `CLAUDE.md`. Only the current feature has a document.
 
 ## 9. Known limits and open questions
 
-**Carried forward** (`docs/features/carry-forward.md`, all open, owner
-feature 2, re-checked in 9):
+**Carried forward:** CF-1..3 were closed by feature 2 (D0019) and are
+re-checked in feature 9. CF-4..6 belong to feature 4; see
+[`docs/features/carry-forward.md`](features/carry-forward.md).
 
-| # | Requirement |
-|---|---|
-| CF-1 | Release `styx-engine` rejects `--test-ephemeral` |
-| CF-2 | Release `styx-engine` contains none of the netns test-hook strings |
-| CF-3 | `styx-engine` can only be built with `SystemRandom` |
-
-**Upstream reports** (drafts, not filed; owner review first):
+**Upstream reports** (drafts, not filed yet):
 
 | Draft | Issue |
 |---|---|
@@ -464,10 +468,6 @@ feature 2, re-checked in 9):
 
 **Limits and open questions:**
 
-- **CI never run on GitHub.** The netns job's runner kernel (whether it has
-  `wireguard` and `sch_netem`) is unverified. Netns logs are uploaded as an
-  artifact (`actions/upload-artifact` v7.0.2, pinned by SHA; D0016), but
-  that step has not run yet either.
 - **Crypto gaps:** no AVX-512 path (D0001, feature 5); HChaCha20 is
   unverified (D0008); HACL\*'s own stack locals are not all zeroized, and
   constant-time behaviour was checked once by disassembly, not continuously

@@ -25,20 +25,20 @@ When finished, Styx will have two programs:
 
 ## Status
 
-Styx is built one feature at a time.
+Styx is built one feature at a time. Each feature has a written
+specification before any code, and each decision taken along the way is
+recorded in [`docs/decisions/`](docs/decisions/).
 
 | Feature | Contents | State |
 |---|---|---|
-| 1 | Wire protocol and cryptographic sessions: the `styx::crypto`, `styx::proto` and `styx::session` library, golden vectors, fuzzers, interop with kernel WireGuard and wireguard-go | done |
-| 2 | Engine runtime skeleton: the `styx-engine` daemon's threads, rings, timer wheel, buffer pool, receive steering, crash-only startup, liveness checking and release audit. It runs real tunnels against stock WireGuard, with interim plain I/O and a config file | done |
-| 3 | Peer lifecycle and timers | next, not designed yet |
+| 1 | Wire protocol and cryptographic sessions: the `styx::crypto`, `styx::proto` and `styx::session` library, golden vectors, fuzzers, interop with kernel WireGuard and wireguard-go ([spec](docs/features/01-wire-protocol-and-sessions.md)) | done |
+| 2 | Engine runtime skeleton: the `styx-engine` daemon's threads, rings, timer wheel, buffer pool, receive steering, crash-only startup, liveness checking and release audit. It runs real tunnels against stock WireGuard, with interim plain I/O and a config file ([spec](docs/features/02-engine-runtime-skeleton.md)) | done |
+| 3 | Peer lifecycle and timers | in progress |
+| 4 | Data-plane I/O: TUN offloads, UDP GSO/GRO, segmentation and coalescing | designed |
+| 5–10 | Parallel crypto pipeline, MTU discovery, kill switch and routing, persistence, control socket, observability | planned |
 
-The `styx` client does not exist yet.
-
-Later features are data-plane I/O, the parallel crypto pipeline, MTU
-discovery, the kill switch and routing, persistence, the control socket,
-and observability. They are listed in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+The `styx` client does not exist yet. The full roadmap is in
+[`docs/ENGINEERING.md`](docs/ENGINEERING.md#roadmap).
 
 ## Building
 
@@ -98,11 +98,50 @@ stream's own background (decision 0017).
 in an Ubuntu 24.04 container, using a copy of the working tree. Logs go to
 `build/ci-logs`. The job names are listed in `tools/ci/jobs.sh`.
 
+## Running the engine
+
+`styx-engine` is usable today for point-to-point tunnels with stock
+WireGuard peers. It reads a config file in the format `wg showconf` prints,
+plus a `[Styx]` section:
+
+```ini
+[Interface]
+PrivateKey = <base64>
+ListenPort = 51820
+
+[Peer]
+PublicKey = <base64>
+AllowedIPs = 10.8.0.2/32
+Endpoint = 192.0.2.1:51820   ; optional
+PersistentKeepalive = 25     ; optional
+
+[Styx]
+InterfaceName = styx0
+MTU = 1420
+Workers = 1
+MaxPeers = 64
+```
+
+```sh
+sudo install -D -m 600 -o root engine.conf /etc/styx/engine.conf
+sudo build/release/src/styx-engine/styx-engine --config /etc/styx/engine.conf
+```
+
+The engine refuses a config file that is not owned by root or that group or
+others can read, and it rejects unknown keys. It creates the TUN interface
+and brings it up, but does not yet assign addresses or routes (that is
+feature 7), so set those with `ip addr` and `ip route`. A systemd unit
+(`Type=notify`, with a watchdog) is in
+[`packaging/styx-engine.service`](packaging/styx-engine.service). The
+config format is specified in feature 2 §9.1.
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/styx/` | The library: `core`, `crypto`, `proto`, `session` |
+| `src/styx/` | The library: `core`, `crypto`, `proto`, `session` (feature 1); `engine`, `rt` (runtime primitives) and `os` (system-call wrappers) (feature 2) |
+| `src/styx-engine/` | The `styx-engine` daemon's entry point |
+| `packaging/` | systemd unit |
 | `tests/` | GoogleTest suites, golden vectors, the netns interop harness |
 | `fuzz/` | libFuzzer targets for every parser and protocol entry point |
 | `bench/` | Micro-benchmarks |
@@ -111,9 +150,7 @@ in an Ubuntu 24.04 container, using a copy of the working tree. Logs go to
 | `tools/xcheck/` | Cross-check of the golden vectors against wireguard-go |
 | `tools/regen/` | Scripts that regenerate vendored and generated code |
 | `tools/ci/`, `tools/lint/` | Local CI runner, clang-tidy and clang-format checks |
-| `docs/features/` | Feature specifications |
-| `docs/decisions/` | Decision records: what was checked, and the outcome |
-| `docs/ARCHITECTURE.md` | Architecture overview for new engineers |
+| `docs/` | Documentation (see below) |
 
 ## Correctness gates
 
@@ -139,3 +176,17 @@ Each dependency is vendored and pinned, and each removes a named cost:
 - **EverParse:** used only to generate the validators; not a runtime
   dependency.
 - **GoogleTest:** tests only.
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the pieces fit: threads, data path, key lifecycle, with sources for every claim |
+| [`docs/ENGINEERING.md`](docs/ENGINEERING.md) | Engineering rules: priorities, invariants, code conventions, dependencies, testing |
+| [`docs/features/`](docs/features/) | One specification per feature, plus [`carry-forward.md`](docs/features/carry-forward.md) for work deferred between features |
+| [`docs/decisions/`](docs/decisions/) | Numbered decision records: the question, what was measured or checked, and the outcome |
+
+## License
+
+The license has not been chosen yet. Until a `LICENSE` file is added, no
+rights are granted beyond viewing the source.
