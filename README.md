@@ -188,5 +188,6 @@ Each dependency is vendored and pinned, and each removes a named cost:
 
 ## License
 
-The license has not been chosen yet. Until a `LICENSE` file is added, no
-rights are granted beyond viewing the source.
+Styx is released under the [MIT License](LICENSE). The vendored
+dependencies in `third_party/` keep their own licenses, which are included
+with each of them.
