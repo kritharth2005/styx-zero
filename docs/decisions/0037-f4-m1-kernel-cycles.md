@@ -84,7 +84,7 @@ Median [Q1, Q3] of one bench run each, in cycles per segment.
 | Segmenter, all work, scalar | 535 | **216** | 211 | 252 | none |
 | `copy_and_csum` scalar, 1,400 B | 377 | **147** | 147 | 160 | reported |
 | `copy_and_csum` AVX2, 1,400 B | 97 | 99 | 95 | 89 | ≤ 210: met |
-| Coalescer per segment offered | 48 | | **40** (GCC 16) | | ≤ 25 |
+| Coalescer per segment offered | 48 | **40** | 40 | 36 | ≤ 25 |
 
 On the AVX2 path the segmenter's whole per-segment cost fell by 118
 cycles on GCC 13, from 317 to 199. That is about 0.14 cycles per byte of
