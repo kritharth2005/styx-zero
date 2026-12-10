@@ -7,7 +7,8 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure | socket-drops | lost-handshake | gro; by hand only:
+#             backpressure | socket-drops | lost-handshake | gro | tcp-drops;
+#             by hand only:
 #             baseline
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
@@ -923,10 +924,11 @@ start_engine_b() {
     pids+=("$styxb_pid")
 }
 
-# NS DST PORT: sends 64 MiB of seeded bytes over one TCP flow; the receiver
-# prints the byte count and SHA-256, which must match the sender's.
+# NS DST PORT SECONDS: one TCP flow of seeded bytes for SECONDS, from the
+# other namespace to DST in NS; the byte count and SHA-256 must match.
 bulk_tcp() {
-    local ns=$1 dst=$2 port=$3 out
+    local ns=$1 dst=$2 port=$3 secs=$4 from=$nsA out
+    [[ $ns == "$nsA" ]] && from=$nsB
     ip netns exec "$ns" python3 -c 'import socket, hashlib
 s = socket.create_server(("0.0.0.0", '"$port"')); c, _ = s.accept(); h = hashlib.sha256(); n = 0
 while b := c.recv(1 << 20):
@@ -934,10 +936,12 @@ while b := c.recv(1 << 20):
 print(n, h.hexdigest())' >"$work/bulk-$port.out" &
     local rx=$!
     sleep 0.5
-    out=$(ip netns exec "$( [[ $ns == "$nsA" ]] && echo "$nsB" || echo "$nsA")" python3 -c 'import socket, hashlib, random
-d = random.Random(4).randbytes(64 << 20)
-socket.create_connection(("'"$dst"'", '"$port"')).sendall(d)
-print(len(d), hashlib.sha256(d).hexdigest())') || fail "bulk send to $dst failed"
+    out=$(ip netns exec "$from" python3 -c 'import socket, hashlib, random, time
+d = random.Random(4).randbytes(4 << 20); h = hashlib.sha256(); n = 0
+s = socket.create_connection(("'"$dst"'", '"$port"')); end = time.monotonic() + '"$secs"'
+while time.monotonic() < end:
+    s.sendall(d); h.update(d); n += len(d)
+s.close(); print(n, h.hexdigest())') || fail "bulk send to $dst failed"
     wait "$rx" || fail "bulk receive at $dst failed"
     [[ $(cat "$work/bulk-$port.out") == "$out" ]] ||
         fail "bulk TCP to $dst: sent [$out], received [$(cat "$work/bulk-$port.out")]"
@@ -956,8 +960,8 @@ gro() {
     wait_for ' established'
     ping_ok "$nsA" 10.77.0.2
     ping_ok "$nsB" 10.77.0.1
-    bulk_tcp "$nsB" 10.77.0.2 7101 # A sends
-    bulk_tcp "$nsA" 10.77.0.1 7102 # B sends
+    bulk_tcp "$nsB" 10.77.0.2 7101 3 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 7102 3 # B sends
     kill -TERM "$styxb_pid"
     wait "$styxb_pid" || fail "engine B exited $?"
     kill -TERM "$styx_pid"
@@ -984,6 +988,25 @@ gro() {
     if grep -E ' worker-summary .* misrouted=[1-9]' "$work/styxB.log" >&2; then
         fail "engine B: data packets arrived on a worker that does not own their peer"
     fi
+}
+
+retrans() { ip netns exec "$1" awk '$1 == "Tcp:" && $2 ~ /^[0-9]/ {print $13}' /proc/net/snmp; }
+
+# Feature 4 §11.2 and §15: one 30 s TCP flow each way at the default buffer;
+# the sender's retransmissions and the receiver's UDP drops are recorded.
+tcp_drops() {
+    [[ -n $engine ]] || fail "tcp-drops runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820
+    ping_ok "$nsA" 10.77.0.2
+    grep -E ' io: .* rcvbuf=8388608/4194304 sndbuf=8388608/4194304' "$work/styx.log" >/dev/null ||
+        fail "the 4 MiB socket buffers were not forced"
+    local r0 d0
+    r0=$(retrans "$nsA") d0=$(udp_drops "$nsB")
+    bulk_tcp "$nsB" 10.77.0.2 7103 30
+    log "tcp-drops A->B (engine sends): retransmits $(($(retrans "$nsA") - r0)); B udp before [$d0] after [$(udp_drops "$nsB")]"
+    r0=$(retrans "$nsB") d0=$(udp_drops "$nsA")
+    bulk_tcp "$nsA" 10.77.0.1 7104 30
+    log "tcp-drops B->A (engine receives): retransmits $(($(retrans "$nsB") - r0)); A udp before [$d0] after [$(udp_drops "$nsA")]"
 }
 
 # --- M5 baselines (run by hand; decision 0026) ------------------------------
@@ -1171,6 +1194,7 @@ wedge) wedge ;;
 backpressure) backpressure ;;
 socket-drops) socket_drops ;;
 gro) gro ;;
+tcp-drops) tcp_drops ;;
 baseline) baseline ;;
 *) fail "unknown scenario $scenario" ;;
 esac

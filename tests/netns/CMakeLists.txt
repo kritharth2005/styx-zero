@@ -174,3 +174,11 @@ add_test(NAME NetnsEngine.w2.engine.gro
 set_tests_properties(NetnsEngine.w2.engine.gro PROPERTIES
     LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
     ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+
+# Feature 4 §11.2 (M4): a 30 s TCP flow each way at the default socket
+# buffers; retransmissions and UDP drops are logged for M5 (0043).
+add_test(NAME NetnsEngine.w1.kernel.tcp-drops
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh tcp-drops kernel styx)
+set_tests_properties(NetnsEngine.w1.kernel.tcp-drops PROPERTIES
+    LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=1")
