@@ -55,6 +55,28 @@ review.
    `InnerPacketView`, which is looser, 0039 F1) is written alone with a
    zero header, not dropped.
 
-## Measured
+## Measured (W = 1, owner's laptop, mains power, release preset, 2026-12-10)
 
-To be filled in from the M3 baseline run.
+`tests/netns/run.sh baseline kernel styx`: kernel WireGuard on side A,
+the engine on side B. Kernel WireGuard does not send UDP GSO, so on this
+veth setup every engine receive is a single datagram (`rx_gro_messages`
+0); the receive gain comes from the coalescer.
+
+| | Feature 3 tip | M2 | M3 |
+|---|---|---|---|
+| TCP A→B (engine sends), Gbit/s | 2.09 | 3.60 | 3.76 |
+| TCP B→A (engine receives), Gbit/s | 3.06 | 2.90 | **4.74** (207 retransmits) |
+| UDP A→B / B→A, Gbit/s | 2.19 / 3.00 | 2.06 / 3.04 | 2.12 / 3.32 |
+| Small-packet profile, send, cycles | 71.9 to 80.4 | 74.3 to 76.8 | 74.7 to 79.9 |
+| Small-packet profile, receive, cycles | 146.3 to 155.3 | 151.5 to 153.8 | 141.2 to 145.8 |
+| RTT p50, µs | 648 | | 654 |
+
+Kernel to kernel in the same run: TCP 3.56 and 3.62 Gbit/s. The engine's
+receive now beats kernel WireGuard's on this setup by 31%, and its send
+matches it.
+
+In the receive profile (small UDP, USO on), 2,781,603 packets went out in
+86,947 TUN writes, 86,929 of them merged: 32 packets per write. The
+retransmits on TCP B→A are new (0 before); they were not investigated
+overnight. Candidates: the receive socket now overflows at the higher
+rate, or a coalesced write is refused under load (`tun_write_drop`).
