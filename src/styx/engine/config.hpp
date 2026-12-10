@@ -40,6 +40,8 @@ struct PeerConfig {
     bool roam = true;
 };
 
+inline constexpr u32 default_socket_buffer = 4U << 20; // Feature 4 A4, per worker socket
+
 struct EngineConfig {
     crypto::SecretKey32 private_key;
     u16 listen_port = 0;
@@ -53,8 +55,8 @@ struct EngineConfig {
     u32 max_peers = 64;   // peer arrays are sized from it (§7)
     u32 pool_large = 128; // Feature 4 A5
     u32 pool_small = 1024;
-    u32 socket_recv_buffer = 4U << 20; // Feature 4 A4, per worker socket
-    u32 socket_send_buffer = 4U << 20;
+    u32 socket_recv_buffer = default_socket_buffer;
+    u32 socket_send_buffer = default_socket_buffer;
     // Feature 4 §10: auto uses the offloads the kernel accepts; off keeps
     // single-packet I/O.
     bool offload = true;

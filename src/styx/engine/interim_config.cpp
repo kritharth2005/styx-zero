@@ -66,6 +66,8 @@ constexpr int decimal = 10;
 constexpr int hexadecimal = 16;
 constexpr u64 min_socket_buffer = 4096;
 constexpr u64 max_socket_buffer = u64{1} << 30; // setsockopt takes an int, which the kernel doubles
+constexpr u64 kib = u64{1} << 10;
+constexpr u64 mib = u64{1} << 20;
 
 // One `Key = value` line.
 struct Field {
@@ -451,21 +453,30 @@ private:
                 number(cfg_.pool_small, {.key = "PoolSmall", .value = value},
                        {.min = 1, .max = max_pool_count});
             }
-        } else if (iequals(key, "Offload")) {
+        } else if (!styx_io_key(f)) {
+            fail("unknown key in [Styx]");
+        }
+    }
+
+    // Feature 4 §10's keys; false if `f` is none of them.
+    bool styx_io_key(Field f)
+    {
+        if (iequals(f.key, "Offload")) {
             if (once(k_offload, "Offload")) {
-                styx_offload(value);
+                styx_offload(f.value);
             }
-        } else if (iequals(key, "SocketRecvBuffer")) {
+        } else if (iequals(f.key, "SocketRecvBuffer")) {
             if (once(k_socket_recv_buffer, "SocketRecvBuffer")) {
                 byte_size(cfg_.socket_recv_buffer, f);
             }
-        } else if (iequals(key, "SocketSendBuffer")) {
+        } else if (iequals(f.key, "SocketSendBuffer")) {
             if (once(k_socket_send_buffer, "SocketSendBuffer")) {
                 byte_size(cfg_.socket_send_buffer, f);
             }
         } else {
-            fail("unknown key in [Styx]");
+            return false;
         }
+        return true;
     }
 
     // Feature 4 §8.1: bytes, with an optional K or M suffix.
@@ -475,7 +486,7 @@ private:
         std::string_view v = f.value;
         if (!v.empty() &&
             (v.back() == 'K' || v.back() == 'k' || v.back() == 'M' || v.back() == 'm')) {
-            scale = v.back() == 'K' || v.back() == 'k' ? u64{1} << 10 : u64{1} << 20;
+            scale = v.back() == 'K' || v.back() == 'k' ? kib : mib;
             v.remove_suffix(1);
         }
         auto const n = parse_number(v, {.min = 1, .max = max_socket_buffer});

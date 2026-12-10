@@ -37,6 +37,7 @@ u32 interface_index(std::string_view name) noexcept
     return ::if_nametoindex(n.data());
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a socket and an interface index
 std::expected<std::span<u8 const>, Error> get_link(int fd, u32 ifindex, std::span<u8> buf) noexcept
 {
     struct Request {

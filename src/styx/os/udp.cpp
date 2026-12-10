@@ -31,6 +31,7 @@ std::expected<void, Error> set_int(int fd, int level, int name, int value, char 
 }
 
 // A forced buffer size; without CAP_NET_ADMIN, the capped one.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at its two calls
 std::expected<void, Error> set_buffer(int fd, int forced, int plain, int bytes)
 {
     char const* const call = "setsockopt SO_RCVBUFFORCE/SO_SNDBUFFORCE";

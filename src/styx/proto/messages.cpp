@@ -7,6 +7,7 @@
 
 #include <expected>
 #include <limits>
+#include <optional>
 #include <span>
 
 namespace styx::proto {
