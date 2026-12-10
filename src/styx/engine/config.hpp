@@ -49,8 +49,8 @@ struct EngineConfig {
     // [Styx]
     std::string interface_name = "styx0";
     u32 mtu = default_mtu;
-    u32 workers = 1;    // A3: 1 to 64
-    u32 max_peers = 64; // peer arrays are sized from it (§7)
+    u32 workers = 1;      // A3: 1 to 64
+    u32 max_peers = 64;   // peer arrays are sized from it (§7)
     u32 pool_large = 128; // Feature 4 A5
     u32 pool_small = 1024;
     u32 socket_recv_buffer = 4U << 20; // Feature 4 A4, per worker socket

@@ -473,7 +473,8 @@ private:
     {
         u64 scale = 1;
         std::string_view v = f.value;
-        if (!v.empty() && (v.back() == 'K' || v.back() == 'k' || v.back() == 'M' || v.back() == 'm')) {
+        if (!v.empty() &&
+            (v.back() == 'K' || v.back() == 'k' || v.back() == 'M' || v.back() == 'm')) {
             scale = v.back() == 'K' || v.back() == 'k' ? u64{1} << 10 : u64{1} << 20;
             v.remove_suffix(1);
         }

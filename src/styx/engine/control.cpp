@@ -492,7 +492,8 @@ public:
             return;
         }
         link_base_ = *l;
-        std::string_view qdisc(reinterpret_cast<char const*>(l->qdisc.data()), l->qdisc.size()); // NOLINT(*-reinterpret-cast): bytes as text
+        std::string_view qdisc(reinterpret_cast<char const*>(l->qdisc.data()),
+                               l->qdisc.size()); // NOLINT(*-reinterpret-cast): bytes as text
         qdisc = qdisc.substr(0, qdisc.find('\0'));
         log({"tun: txqueuelen=", Num(l->txqlen), " qdisc=", qdisc.empty() ? "none" : qdisc});
     }

@@ -53,10 +53,10 @@ struct WorkerSlot {
 // Feature 4 §2.3: what the kernel accepted at startup. Set before the
 // workers start; read-only after.
 struct IoCapabilities {
-    bool vnet_hdr = false; // TUN queues carry the virtio-net header
-    u32 tun_offloads = 0;  // TUNSETOFFLOAD flags in effect (os::tun_offload)
-    bool udp_gso = false;  // UDP_SEGMENT accepted on the worker sockets
-    bool udp_gro = false;  // UDP_GRO on for every worker socket
+    bool vnet_hdr = false;            // TUN queues carry the virtio-net header
+    u32 tun_offloads = 0;             // TUNSETOFFLOAD flags in effect (os::tun_offload)
+    bool udp_gso = false;             // UDP_SEGMENT accepted on the worker sockets
+    bool udp_gro = false;             // UDP_GRO on for every worker socket
     os::SocketBuffers socket_buffers; // §8.1: in effect, as read back
 };
 
