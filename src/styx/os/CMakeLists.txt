@@ -12,6 +12,7 @@ add_library(styx_os STATIC
     memory.cpp
     poll.cpp
     reuseport_bpf.cpp
+    rtnl.cpp
     sd_notify.cpp
     signals.cpp
     thread.cpp

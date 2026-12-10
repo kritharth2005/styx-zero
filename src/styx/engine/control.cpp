@@ -14,11 +14,13 @@
 #include "styx/lifecycle/events.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/poll.hpp"
+#include "styx/os/rtnl.hpp"
 #include "styx/os/sd_notify.hpp"
 #include "styx/os/signals.hpp"
 #include "styx/os/timerfd.hpp"
 #include "styx/os/udp.hpp"
 #include "styx/proto/constants.hpp"
+#include "styx/proto/messages.hpp"
 #include "styx/rt/clock.hpp"
 #include "styx/rt/push_result.hpp"
 #include "styx/rt/timer_wheel.hpp"
@@ -362,6 +364,7 @@ private:
         auto& self = *static_cast<Control*>(ctx);
         self.poll_counters();
         self.poll_socket_drops();
+        self.poll_tun_drops();
         self.check_liveness(now);
         self.lifecycle_.sweep(now);
         self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
@@ -458,7 +461,58 @@ public:
         }
     }
 
+    // Feature 4 §8.3: the TUN device's own drop counters, since startup.
+    void poll_tun_drops() noexcept
+    {
+        auto const l = read_link();
+        if (!l) {
+            return;
+        }
+        u64 const rx = l->rx_dropped - link_base_.rx_dropped;
+        u64 const tx = l->tx_dropped - link_base_.tx_dropped;
+        if (rx != rt_.tun_rx_dropped || tx != rt_.tun_tx_dropped) {
+            rt_.tun_rx_dropped = rx;
+            rt_.tun_tx_dropped = tx;
+            log_event("warning", {"what=tun_drops rx_dropped=", Num(rx), " tx_dropped=", Num(tx)});
+        }
+    }
+
+    // A6: the TUN's qdisc and txqueuelen, logged once; the drop baseline.
+    void start_tun_stats() noexcept
+    {
+        auto fd = os::open_rtnl();
+        tun_ifindex_ = os::interface_index(rt_.interface_name);
+        if (!fd || tun_ifindex_ == 0) {
+            log({"tun-stats: off (no rtnetlink socket or interface)"});
+            return;
+        }
+        rtnl_ = std::move(*fd);
+        auto const l = read_link();
+        if (!l) {
+            return;
+        }
+        link_base_ = *l;
+        std::string_view qdisc(reinterpret_cast<char const*>(l->qdisc.data()), l->qdisc.size()); // NOLINT(*-reinterpret-cast): bytes as text
+        qdisc = qdisc.substr(0, qdisc.find('\0'));
+        log({"tun: txqueuelen=", Num(l->txqlen), " qdisc=", qdisc.empty() ? "none" : qdisc});
+    }
+
 private:
+    // One RTM_GETLINK; a failure turns the stats off, logged once.
+    std::optional<proto::LinkInfo> read_link() noexcept
+    {
+        if (!rtnl_.valid()) {
+            return std::nullopt;
+        }
+        auto const reply = os::get_link(rtnl_.get(), tun_ifindex_, link_buf_);
+        auto const l = reply ? proto::parse_link_reply(*reply) : std::nullopt;
+        if (!l) {
+            log({"tun-stats: off (", reply ? "bad reply" : reply.error().call, ")"});
+            rtnl_ = os::Fd{};
+        }
+        return l;
+    }
+
     static void report_drop(std::string_view name, u64 now_total, u64& seen, u64& logged) noexcept
     {
         if (now_total > seen && logged < logged_per_kind) {
@@ -492,6 +546,10 @@ private:
         bool failed = false;
     };
     std::vector<SocketDropPoll> socket_polls_;
+    os::Fd rtnl_; // §8.3; closed when a read fails
+    u32 tun_ifindex_ = 0;
+    proto::LinkInfo link_base_;
+    std::array<u8, 16384> link_buf_{}; // one RTM_NEWLINK reply
 
     LivenessMonitor liveness_;
     std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
@@ -519,6 +577,7 @@ ControlPtr make_control(Runtime& rt, os::SignalFd const& signals) noexcept
         log({"control: epoll_ctl failed"});
         return nullptr;
     }
+    control->start_tun_stats();
     return control;
 }
 
@@ -526,6 +585,7 @@ int run_control(Runtime& rt, Control& control) noexcept
 {
     int const code = control.loop();
     control.poll_socket_drops(); // so the summary includes the last period
+    control.poll_tun_drops();
     // Feature 3 §6.3, §11.2: the netns tests require zero corrections.
     LifecycleDriver const& d = control.lifecycle();
     log_event("lifecycle-summary", {"lifecycle_sweep_corrections=", Num(d.sweep_corrections()),
@@ -589,7 +649,8 @@ void log_summary(Runtime const& rt) noexcept
                " misrouted=", Num(sum(rt, &WorkerCounters::misrouted)),
                " queue_full_drop=", Num(sum(rt, &WorkerCounters::staged_dropped)),
                " handshake_ring_full=", Num(sum(rt, &WorkerCounters::handshake_ring_full)),
-               " socket_drops=", Num(socket_drops_total(rt))});
+               " socket_drops=", Num(socket_drops_total(rt)), " tun_rx_dropped=",
+               Num(rt.tun_rx_dropped), " tun_tx_dropped=", Num(rt.tun_tx_dropped)});
 }
 
 } // namespace styx::engine

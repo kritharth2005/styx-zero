@@ -24,6 +24,7 @@ uint64_t WireValidateVnetHdr(uint32_t packet_len, uint8_t *ctxt, EVERPARSE_ERROR
 uint64_t WireValidateInnerIpv4header(uint32_t packet_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 uint64_t WireValidateInnerTcp(uint32_t segment_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 uint64_t WireValidateInnerUdp(uint32_t segment_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateLinkReply(uint32_t msg_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 
 
 #ifdef __cplusplus

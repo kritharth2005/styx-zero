@@ -185,3 +185,33 @@ typedef struct _InnerUdp (UINT32 segment_len)
     UINT16BE checksum;
     UINT8    payload[segment_len - 8];
 } InnerUdp;
+
+/* Feature 4 §8.3: one rtnetlink attribute (struct rtattr), padded to 4
+   bytes. Netlink is in host order, little-endian on every Styx target. */
+typedef struct _RtAttr
+{
+    UINT16 attr_len { attr_len >= 4 };
+    UINT16 attr_type;
+    UINT8  value[(UINT32) attr_len - 4];
+    UINT8  pad[(((UINT32) attr_len + 3) / 4) * 4 - (UINT32) attr_len];
+} RtAttr;
+
+/* Feature 4 §8.3: the kernel's RTM_NEWLINK reply to one RTM_GETLINK
+   (nlmsghdr, ifinfomsg, then attributes). `msg_len` is the bytes received. */
+entrypoint
+typedef struct _LinkReply (UINT32 msg_len)
+    where (msg_len >= 32)
+{
+    UINT32 nlmsg_len { nlmsg_len == msg_len };
+    UINT16 nlmsg_type { nlmsg_type == 16 };
+    UINT16 nlmsg_flags;
+    UINT32 nlmsg_seq;
+    UINT32 nlmsg_pid;
+    UINT8  ifi_family;
+    UINT8  ifi_pad;
+    UINT16 ifi_type;
+    UINT32 ifi_index;
+    UINT32 ifi_flags;
+    UINT32 ifi_change;
+    RtAttr attrs[:byte-size msg_len - 32];
+} LinkReply;

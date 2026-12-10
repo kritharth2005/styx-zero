@@ -432,3 +432,40 @@ BOOLEAN WireCheckCompleteInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t 
 	}
 	return TRUE;
 }
+
+BOOLEAN WireCheckLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateLinkReply(msg_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateLinkReply(msg_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_LinkReply", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}

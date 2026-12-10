@@ -102,6 +102,10 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     std::atomic<u32> ready_threads{0};
     std::atomic<bool> start_failed{false};
 
+    // Feature 4 §8.3: the TUN's drops since startup; control thread only.
+    u64 tun_rx_dropped = 0;
+    u64 tun_tx_dropped = 0;
+
     [[nodiscard]] WorkerSlot& worker(u32 i) const noexcept { return *worker_slots.at(i); }
     // Rings every worker's doorbell (keypair installed, staged drop, stop).
     void ring_workers() const noexcept

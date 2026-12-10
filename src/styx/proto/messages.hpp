@@ -12,6 +12,7 @@
 #include "styx/proto/constants.hpp"
 
 #include <expected>
+#include <optional>
 #include <span>
 
 namespace styx::proto {
@@ -293,5 +294,14 @@ private:
 [[nodiscard]] bool check_inner_ipv6(std::span<u8 const> packet) noexcept;
 [[nodiscard]] bool check_inner_tcp(std::span<u8 const> segment) noexcept;
 [[nodiscard]] bool check_inner_udp(std::span<u8 const> segment) noexcept;
+
+// Feature 4 §8.3 and A6: what the engine reads from an RTM_NEWLINK reply.
+struct LinkInfo {
+    u64 rx_dropped = 0;
+    u64 tx_dropped = 0;
+    u32 txqlen = 0;
+    std::span<u8 const> qdisc; // NUL-terminated name in the reply; empty if absent
+};
+[[nodiscard]] std::optional<LinkInfo> parse_link_reply(std::span<u8 const> reply) noexcept;
 
 } // namespace styx::proto

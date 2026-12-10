@@ -101,9 +101,9 @@ set_tests_properties(fuzz_io_csum PROPERTIES
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 
 # Feature 4 §11.3: the §7 validators (vnet header, inner IPv4, TCP, UDP; the
-# inner IPv6 validator is fuzz_wire_inner's), the segmenter and the
-# coalescer, one binary each, chosen by STYX_FUZZ_IO.
-set(_styx_io_targets vnet ipv4 tcp udp segment coalesce)
+# inner IPv6 validator is fuzz_wire_inner's), the segmenter, the coalescer
+# and the §8.3 link reply, one binary each, chosen by STYX_FUZZ_IO.
+set(_styx_io_targets vnet ipv4 tcp udp segment coalesce link)
 foreach(_name IN LISTS _styx_io_targets)
     list(FIND _styx_io_targets ${_name} _index)
     set(_target fuzz_io_${_name})
@@ -121,6 +121,8 @@ foreach(_name IN LISTS _styx_io_targets)
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/inner")
     elseif(_name STREQUAL "tcp" OR _name STREQUAL "udp")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/l4")
+    elseif(_name STREQUAL "link")
+        set(_seeds "")
     endif()
     add_test(NAME ${_target} COMMAND ${_target} -runs=200000 -max_len=70000 "${_corpus}" ${_seeds})
     set_tests_properties(${_target} PROPERTIES

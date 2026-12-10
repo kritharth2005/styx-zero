@@ -59,6 +59,10 @@ BOOLEAN WireCheckCompleteInnerTcp(uint32_t segment_len, uint8_t *base, uint32_t 
 BOOLEAN WireCheckInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t len);
 
 BOOLEAN WireCheckCompleteInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len);
 #ifdef __cplusplus
 }
 #endif

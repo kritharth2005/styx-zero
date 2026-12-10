@@ -1,5 +1,5 @@
 // Feature 4 §11.3: fuzz targets (STYX_FUZZ_IO): 0 vnet header, 1 IPv4,
-// 2 TCP, 3 UDP, 4 segmenter, 5 coalescer. Each checks an oracle.
+// 2 TCP, 3 UDP, 4 segmenter, 5 coalescer, 6 link reply. Each checks an oracle.
 
 #include "styx/core/types.hpp"
 #include "styx/io/coalescer.hpp" // IWYU pragma: keep (some variants)
@@ -325,6 +325,10 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     fuzz_segment(in);
 #elif STYX_FUZZ_IO == 5
     fuzz_coalesce(in);
+#elif STYX_FUZZ_IO == 6 // §8.3: only a whole RTM_NEWLINK message is accepted
+    if (proto::parse_link_reply(in)) {
+        check(size >= 32 && le16(in, 0) + (le16(in, 2) << 16U) == size && le16(in, 4) == 16);
+    }
 #else
 #error "STYX_FUZZ_IO must select a target"
 #endif

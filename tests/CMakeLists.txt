@@ -85,9 +85,10 @@ styx_add_test_executable(styx_os_test
     os/memory_test.cpp
     os/sd_notify_test.cpp
     os/signals_test.cpp
+    os/rtnl_test.cpp
     os/timerfd_test.cpp
     os/udp_test.cpp)
-target_link_libraries(styx_os_test PRIVATE styx::os)
+target_link_libraries(styx_os_test PRIVATE styx::os styx::proto)
 
 # Feature 2 M1 and M2: rings, doorbells, seqlock, buffer pool, timer wheel.
 # The stress tests are the M1 gate under TSan (4 producers, 10^7 items; no
