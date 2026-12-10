@@ -25,7 +25,8 @@ int main(int argc, char** argv)
     inet_pton(AF_INET, argv[1], &dst.sin_addr);
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (bind(s, (struct sockaddr*)&src, sizeof src) || connect(s, (struct sockaddr*)&dst, sizeof dst)) {
+    if (bind(s, (struct sockaddr*)&src, sizeof src) ||
+        connect(s, (struct sockaddr*)&dst, sizeof dst)) {
         perror("bind/connect");
         return 1;
     }
