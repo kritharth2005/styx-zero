@@ -166,3 +166,11 @@ foreach(scenario crashloop sigterm wedge backpressure socket-drops)
         LABELS netns TIMEOUT 600 RESOURCE_LOCK styx_netns_stream
         ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endforeach()
+
+# Feature 4 M3 (0041): engine to engine with GRO on the veth pair, so the
+# multi-datagram GRO receive path runs. W = 2 also runs the owner check.
+add_test(NAME NetnsEngine.w2.engine.gro
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh gro engine styx)
+set_tests_properties(NetnsEngine.w2.engine.gro PROPERTIES
+    LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")

@@ -81,12 +81,21 @@ retransmits on TCP B→A are new (0 before); they were not investigated
 overnight. Candidates: the receive socket now overflows at the higher
 rate, or a coalesced write is refused under load (`tun_write_drop`).
 
-## Not yet tested
+## Engine to engine (added 2026-12-10)
 
-No test or benchmark so far produced a GRO batch of more than one
-datagram: kernel WireGuard and wireguard-go do not send UDP GSO, and
-`rx_gro_messages` was 0 in every log of the 58-test netns matrix. The
-socket side is covered by `UdpTest.GsoSendArrivesAsOneGroReceive`; the
-worker's multi-segment path (copy to the Large buffer, per-segment
-decrypt, one hold per receive) needs an engine-to-engine netns test
-before the M3 gate is met.
+`NetnsEngine.w2.engine.gro` runs a second engine in place of the stock
+peer, with `ethtool -K gro on` on both veth ends, and sends 64 MiB over
+one TCP flow each way, checked by SHA-256. Batches do arrive coalesced
+(debug build, 7.3.6, one run):
+
+| | A sends, B receives | B sends, A receives |
+|---|---|---|
+| GSO messages sent | 2,326 | 2,267 |
+| GRO batches received (more than one datagram) | 2,326 | 2,267 |
+| Segments in those batches | 49,056 | 49,054 |
+| Coalesced TUN writes | 1,395 | 1,322 |
+
+Every GSO message arrived as one GRO batch of about 21 datagrams. The
+owner check ran per segment at W = 2 with `misrouted` 0 on both sides;
+the alloc guard was clean on both engines. The CI image gains `ethtool`
+(allowed for Feature 4).

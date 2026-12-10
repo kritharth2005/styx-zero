@@ -7,9 +7,9 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure | socket-drops | lost-handshake; by hand only:
+#             backpressure | socket-drops | lost-handshake | gro; by hand only:
 #             baseline
-#   IMPL      kernel | wggo
+#   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
 # Environment: STYX_NETNS_PEER, STYX_NETNS_STREAM, STYX_NETNS_FLOOD,
@@ -153,10 +153,15 @@ setup() {
         done
         [[ -S /var/run/wireguard/$wgif.sock ]] || fail "wireguard-go did not create its UAPI socket"
         ;;
+    engine)
+        inB ip tuntap add dev "$wgif" mode tun multi_queue
+        ;;
     esac
-    inB wg set "$wgif" private-key "$work/stock.key" listen-port 51820 \
-        peer "$styx_pub" preshared-key "$work/psk" allowed-ips 10.77.0.1/32 \
-        endpoint 192.0.2.1:51820
+    if [[ $impl != engine ]]; then
+        inB wg set "$wgif" private-key "$work/stock.key" listen-port 51820 \
+            peer "$styx_pub" preshared-key "$work/psk" allowed-ips 10.77.0.1/32 \
+            endpoint 192.0.2.1:51820
+    fi
     inB ip addr add 10.77.0.2/24 dev "$wgif"
     inB ip link set "$wgif" mtu "$mtu" txqueuelen 10000 up
 }
@@ -902,6 +907,85 @@ for _ in range(int(sys.argv[1])):
     fi
 }
 
+# Feature 4 M3 gap (0041): engine to engine with GRO on the veth pair, so
+# a GSO send arrives as a real multi-datagram GRO batch.
+start_engine_b() {
+    {
+        printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n' "$(cat "$work/stock.key")"
+        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.1/32\n' "$styx_pub" "$psk"
+        printf 'Endpoint = 192.0.2.1:51820\n\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\n' "$wgif" "$mtu" "$workers"
+    } >"$work/engineB.conf"
+    chmod 600 "$work/engineB.conf"
+    ip netns exec "$nsB" env RUNTIME_DIRECTORY="$work/runB" \
+        STYX_ALLOC_GUARD_OUT="$work/allocB.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
+        "$engine" --config "$work/engineB.conf" >"$work/styxB.log" 2>&1 &
+    styxb_pid=$!
+    pids+=("$styxb_pid")
+}
+
+# NS DST PORT: sends 64 MiB of seeded bytes over one TCP flow; the receiver
+# prints the byte count and SHA-256, which must match the sender's.
+bulk_tcp() {
+    local ns=$1 dst=$2 port=$3 out
+    ip netns exec "$ns" python3 -c 'import socket, hashlib
+s = socket.create_server(("0.0.0.0", '"$port"')); c, _ = s.accept(); h = hashlib.sha256(); n = 0
+while b := c.recv(1 << 20):
+    h.update(b); n += len(b)
+print(n, h.hexdigest())' >"$work/bulk-$port.out" &
+    local rx=$!
+    sleep 0.5
+    out=$(ip netns exec "$( [[ $ns == "$nsA" ]] && echo "$nsB" || echo "$nsA")" python3 -c 'import socket, hashlib, random
+d = random.Random(4).randbytes(64 << 20)
+socket.create_connection(("'"$dst"'", '"$port"')).sendall(d)
+print(len(d), hashlib.sha256(d).hexdigest())') || fail "bulk send to $dst failed"
+    wait "$rx" || fail "bulk receive at $dst failed"
+    [[ $(cat "$work/bulk-$port.out") == "$out" ]] ||
+        fail "bulk TCP to $dst: sent [$out], received [$(cat "$work/bulk-$port.out")]"
+}
+
+sum_field() { # LOG FIELD: the field summed over the worker summaries
+    grep -o " worker-summary .*" "$1" | sed -n "s/.* $2=\([0-9]*\).*/\1/p" | awk '{s += $1} END {print s + 0}'
+}
+
+gro() {
+    [[ -n $engine && $impl == engine ]] || fail "gro runs engine to engine"
+    inA ethtool -K "$vA" gro on >/dev/null
+    inB ethtool -K "$vB" gro on >/dev/null
+    start_engine_b
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    bulk_tcp "$nsB" 10.77.0.2 7101 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 7102 # B sends
+    kill -TERM "$styxb_pid"
+    wait "$styxb_pid" || fail "engine B exited $?"
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    local f side l
+    for side in A B; do
+        l=$work/styx.log
+        [[ $side == B ]] && l=$work/styxB.log
+        local line="engine $side:"
+        for f in tx_superpackets tx_gso_messages rx_gro_messages rx_gro_segments tun_coalesced misrouted vnet_bad inner_bad socket_drops; do
+            line+=" $f=$(sum_field "$l" "$f")"
+        done
+        log "$line"
+        (($(sum_field "$l" tx_gso_messages) > 0)) || fail "engine $side sent no GSO message"
+        (($(sum_field "$l" rx_gro_messages) > 0)) || fail "engine $side received no multi-datagram GRO batch"
+        (($(sum_field "$l" vnet_bad) + $(sum_field "$l" inner_bad) == 0)) || fail "engine $side counted bad headers"
+    done
+    if [[ -n ${STYX_ALLOC_GUARD:-} ]]; then
+        grep -q '^armed=1' "$work/allocB.txt" || fail "engine B's alloc guard never saw READY"
+        if grep -E '^thread=styx-(w[0-9]+|hs) allocations=[1-9]' "$work/allocB.txt" >&2; then
+            fail "engine B allocated on a worker or the handshake thread after READY"
+        fi
+    fi
+    if grep -E ' worker-summary .* misrouted=[1-9]' "$work/styxB.log" >&2; then
+        fail "engine B: data packets arrived on a worker that does not own their peer"
+    fi
+}
+
 # --- M5 baselines (run by hand; decision 0026) ------------------------------
 # Not registered with ctest. Needs iperf3, and perf for the worker profile;
 # meaningful only with a Release engine. Writes "baseline ..." lines to the
@@ -1086,6 +1170,7 @@ sigterm) sigterm ;;
 wedge) wedge ;;
 backpressure) backpressure ;;
 socket-drops) socket_drops ;;
+gro) gro ;;
 baseline) baseline ;;
 *) fail "unknown scenario $scenario" ;;
 esac
