@@ -54,6 +54,8 @@ enum Key : u32 {
     k_roam = 1U << 14,
     k_probe_after = 1U << 15,
     k_offload = 1U << 16,
+    k_socket_recv_buffer = 1U << 17,
+    k_socket_send_buffer = 1U << 18,
 };
 
 constexpr std::string_view whitespace = " \t\r";
@@ -62,6 +64,8 @@ constexpr u64 max_u16 = 65535;
 constexpr u64 max_u32 = 0xffffffffU;
 constexpr int decimal = 10;
 constexpr int hexadecimal = 16;
+constexpr u64 min_socket_buffer = 4096;
+constexpr u64 max_socket_buffer = u64{1} << 30; // setsockopt takes an int, which the kernel doubles
 
 // One `Key = value` line.
 struct Field {
@@ -451,9 +455,34 @@ private:
             if (once(k_offload, "Offload")) {
                 styx_offload(value);
             }
+        } else if (iequals(key, "SocketRecvBuffer")) {
+            if (once(k_socket_recv_buffer, "SocketRecvBuffer")) {
+                byte_size(cfg_.socket_recv_buffer, f);
+            }
+        } else if (iequals(key, "SocketSendBuffer")) {
+            if (once(k_socket_send_buffer, "SocketSendBuffer")) {
+                byte_size(cfg_.socket_send_buffer, f);
+            }
         } else {
             fail("unknown key in [Styx]");
         }
+    }
+
+    // Feature 4 §8.1: bytes, with an optional K or M suffix.
+    void byte_size(u32& out, Field f)
+    {
+        u64 scale = 1;
+        std::string_view v = f.value;
+        if (!v.empty() && (v.back() == 'K' || v.back() == 'k' || v.back() == 'M' || v.back() == 'm')) {
+            scale = v.back() == 'K' || v.back() == 'k' ? u64{1} << 10 : u64{1} << 20;
+            v.remove_suffix(1);
+        }
+        auto const n = parse_number(v, {.min = 1, .max = max_socket_buffer});
+        if (!n || *n * scale < min_socket_buffer || *n * scale > max_socket_buffer) {
+            fail(std::string(f.key) + " must be 4K to 1024M bytes");
+            return;
+        }
+        out = static_cast<u32>(*n * scale);
     }
 
     // Feature 4 §10, A1: auto probes the kernel's offloads; off keeps

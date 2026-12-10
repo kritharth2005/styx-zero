@@ -118,7 +118,9 @@ TEST_F(InterimConfig, ParsesAFullConfig)
                              "MaxPeers = 8\n"
                              "PoolLarge = 16\n"
                              "PoolSmall = 512\n"
-                             "Offload = off\n";
+                             "Offload = off\n"
+                             "SocketRecvBuffer = 8M\n"
+                             "SocketSendBuffer = 512K\n";
     auto const r = parse_config(text);
     ASSERT_TRUE(r.has_value()) << r.error().line << ": " << r.error().message;
     auto const& c = *r;
@@ -153,6 +155,8 @@ TEST_F(InterimConfig, ParsesAFullConfig)
     EXPECT_EQ(c.pool_large, 16U);
     EXPECT_EQ(c.pool_small, 512U);
     EXPECT_FALSE(c.offload);
+    EXPECT_EQ(c.socket_recv_buffer, 8U << 20);
+    EXPECT_EQ(c.socket_send_buffer, 512U << 10);
 }
 
 TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
@@ -163,8 +167,10 @@ TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
     EXPECT_EQ(r->mtu, 1420U);
     EXPECT_EQ(r->workers, 1U);
     EXPECT_EQ(r->max_peers, 64U);
-    EXPECT_EQ(r->pool_large, 64U);
+    EXPECT_EQ(r->pool_large, 128U);
     EXPECT_EQ(r->pool_small, 1024U);
+    EXPECT_EQ(r->socket_recv_buffer, 4U << 20);
+    EXPECT_EQ(r->socket_send_buffer, 4U << 20);
     EXPECT_TRUE(r->offload) << "Feature 4 A1: offloads on unless Offload = off";
     EXPECT_TRUE(r->peers.empty());
 }
@@ -192,6 +198,9 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
         {minimal() + "[Styx]\n[Styx]\n", 5, "a second [Styx]"},
         {minimal() + "[Styx]\nOffload = on\n", 5, "Offload must be auto or off"},
         {minimal() + "[Styx]\nOffload = off\nOffload = auto\n", 6, "Offload given twice"},
+        {minimal() + "[Styx]\nSocketRecvBuffer = 4G\n", 5, "SocketRecvBuffer must be"},
+        {minimal() + "[Styx]\nSocketSendBuffer = 1K\n", 5, "SocketSendBuffer must be"},
+        {minimal() + "[Styx]\nSocketRecvBuffer = 2048M\n", 5, "SocketRecvBuffer must be"},
         {minimal() + "[Styx\n", 4, "unterminated"},
         {minimal() + "just words\n", 4, "expected 'Key = value'"},
         {"[Interface]\nPrivateKey = " + priv1.substr(1) + "\nListenPort = 1\n", 2, "PrivateKey"},

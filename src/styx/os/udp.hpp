@@ -22,9 +22,10 @@ namespace styx::os {
 
 struct UdpOptions {
     u16 port = 0;
-    // SO_RCVBUF and SO_SNDBUF request (the kernel doubles and caps them at
-    // net.core.rmem_max / wmem_max); 0 leaves the defaults.
-    int buffer_bytes = 0;
+    // Feature 4 §8.1: set with SO_RCVBUFFORCE / SO_SNDBUFFORCE, or on EPERM
+    // SO_RCVBUF / SO_SNDBUF (capped at rmem_max / wmem_max); 0 leaves the default.
+    int recv_buffer = 0;
+    int send_buffer = 0;
     u32 fwmark = 0; // SO_MARK; 0 sets nothing
 };
 
@@ -55,6 +56,13 @@ struct UdpOptions {
 // kernel keeps 32 bits, which wrap; callers take differences mod 2^32.
 // One getsockopt; for the control thread's stats poll, not the data path.
 [[nodiscard]] std::expected<u32, Error> socket_drops(int fd) noexcept;
+
+// The receive and send buffer sizes in effect (the kernel doubles requests).
+struct SocketBuffers {
+    u32 recv = 0;
+    u32 send = 0;
+};
+[[nodiscard]] std::expected<SocketBuffers, Error> socket_buffers(int fd) noexcept;
 
 // Feature 4 §2.2: whether this socket takes UDP_SEGMENT (UDP GSO).
 [[nodiscard]] bool udp_gso_supported(int fd) noexcept;

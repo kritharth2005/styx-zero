@@ -30,7 +30,37 @@ std::expected<void, Error> set_int(int fd, int level, int name, int value, char 
     return {};
 }
 
+// A forced buffer size; without CAP_NET_ADMIN, the capped one.
+std::expected<void, Error> set_buffer(int fd, int forced, int plain, int bytes)
+{
+    char const* const call = "setsockopt SO_RCVBUFFORCE/SO_SNDBUFFORCE";
+    if (!injected(call) && ::setsockopt(fd, SOL_SOCKET, forced, &bytes, sizeof bytes) == 0) {
+        return {};
+    }
+    if (errno != EPERM) { // an injected fault sets EIO
+        return std::unexpected(Error{.call = call, .code = errno});
+    }
+    return set_int(fd, SOL_SOCKET, plain, bytes, "setsockopt SO_RCVBUF/SO_SNDBUF");
+}
+
+int get_int(int fd, int name) noexcept
+{
+    int v = 0;
+    socklen_t len = sizeof v;
+    return ::getsockopt(fd, SOL_SOCKET, name, &v, &len) == 0 ? v : -1;
+}
+
 } // namespace
+
+std::expected<SocketBuffers, Error> socket_buffers(int fd) noexcept
+{
+    int const recv = get_int(fd, SO_RCVBUF);
+    int const send = get_int(fd, SO_SNDBUF);
+    if (recv < 0 || send < 0) {
+        return std::unexpected(Error{.call = "getsockopt SO_RCVBUF/SO_SNDBUF", .code = errno});
+    }
+    return SocketBuffers{.recv = static_cast<u32>(recv), .send = static_cast<u32>(send)};
+}
 
 #ifndef UDP_SEGMENT
 #define UDP_SEGMENT 103 // NOLINT(cppcoreguidelines-macro-usage): linux/udp.h's value
@@ -106,13 +136,14 @@ std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
     if (auto r = set_int(fd.get(), SOL_SOCKET, SO_REUSEPORT, 1, "setsockopt SO_REUSEPORT"); !r) {
         return std::unexpected(r.error());
     }
-    if (opts.buffer_bytes > 0) {
-        for (int const name : {SO_RCVBUF, SO_SNDBUF}) {
-            if (auto r = set_int(fd.get(), SOL_SOCKET, name, opts.buffer_bytes,
-                                 "setsockopt SO_RCVBUF/SO_SNDBUF");
-                !r) {
-                return std::unexpected(r.error());
-            }
+    if (opts.recv_buffer > 0) {
+        if (auto r = set_buffer(fd.get(), SO_RCVBUFFORCE, SO_RCVBUF, opts.recv_buffer); !r) {
+            return std::unexpected(r.error());
+        }
+    }
+    if (opts.send_buffer > 0) {
+        if (auto r = set_buffer(fd.get(), SO_SNDBUFFORCE, SO_SNDBUF, opts.send_buffer); !r) {
+            return std::unexpected(r.error());
         }
     }
     if (opts.fwmark != 0) {

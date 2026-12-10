@@ -8,6 +8,7 @@
 #include "styx/engine/config.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/os/fd.hpp"
+#include "styx/os/udp.hpp"
 #include "styx/rt/doorbell.hpp"
 #include "styx/rt/mpsc_ring.hpp"
 #include "styx/rt/spsc_ring.hpp"
@@ -56,6 +57,7 @@ struct IoCapabilities {
     u32 tun_offloads = 0;  // TUNSETOFFLOAD flags in effect (os::tun_offload)
     bool udp_gso = false;  // UDP_SEGMENT accepted on the worker sockets
     bool udp_gro = false;  // UDP_GRO on for every worker socket
+    os::SocketBuffers socket_buffers; // §8.1: in effect, as read back
 };
 
 struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per process
@@ -64,7 +66,7 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     u32 workers = 1;
     u32 mtu = default_mtu;
     u32 pool_small = 1024;
-    u32 pool_large = 64;
+    u32 pool_large = 128;
     IoCapabilities io;
 
     // Feature 1's state. sessions and handshake refer to indices and rng.

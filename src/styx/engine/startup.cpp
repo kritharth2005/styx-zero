@@ -49,10 +49,6 @@
 namespace styx::engine {
 namespace {
 
-// The UDP socket buffers asked for (the kernel caps them at rmem_max and
-// wmem_max): room for the bursts that queue while a worker serves its
-// other source.
-constexpr int udp_buffer_bytes = 4 << 20;
 constexpr i64 latch_deadline_ns = 5 * ns_per_s;
 constexpr i64 stop_deadline_ns = ns_per_s; // §8.2
 
@@ -144,11 +140,17 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
     // UDP sockets bound in worker order (§3.1), then the steering program
     // on member 0 (§3.2).
     for (u32 i = 0; i < rt.workers; ++i) {
-        auto udp = os::open_udp_reuseport(os::UdpOptions{
-            .port = cfg.listen_port, .buffer_bytes = udp_buffer_bytes, .fwmark = cfg.fwmark});
+        auto udp = os::open_udp_reuseport(
+            os::UdpOptions{.port = cfg.listen_port,
+                           .recv_buffer = static_cast<int>(cfg.socket_recv_buffer),
+                           .send_buffer = static_cast<int>(cfg.socket_send_buffer),
+                           .fwmark = cfg.fwmark});
         if (!udp) {
             log_error("udp", udp.error());
             return false;
+        }
+        if (auto const b = os::socket_buffers(udp->get())) {
+            rt.io.socket_buffers = *b; // the same for every socket
         }
         probe_udp_offloads(rt, cfg, udp->get(), i == 0);
         auto bell = rt::Doorbell::create();
@@ -165,7 +167,9 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
     // worker: offloads are per device, GSO per kernel).
     log({"io: vnet_hdr=", Num(rt.io.vnet_hdr ? 1 : 0), " tun_offloads=", Num(rt.io.tun_offloads),
          " udp_gso=", Num(rt.io.udp_gso ? 1 : 0), " udp_gro=", Num(rt.io.udp_gro ? 1 : 0),
-         " workers=", Num(rt.workers)});
+         " workers=", Num(rt.workers), " rcvbuf=", Num(rt.io.socket_buffers.recv), "/",
+         Num(cfg.socket_recv_buffer), " sndbuf=", Num(rt.io.socket_buffers.send), "/",
+         Num(cfg.socket_send_buffer)});
     auto const program = os::steering_program(rt.workers);
     if (auto r = os::attach_reuseport_cbpf(rt.worker(0).udp.get(), program); !r) {
         log_error("steering", r.error());
