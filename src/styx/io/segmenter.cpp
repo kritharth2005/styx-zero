@@ -19,7 +19,7 @@ namespace {
 
 // A computed UDP checksum of 0 is sent as 0xffff: 0 means "no checksum"
 // (RFC 768) and is forbidden over IPv6 (RFC 8200 §8.1).
-constexpr u16 udp_zero_checksum = 0xFFFF;
+constexpr u16 udp_zero_checksum = udp_csum_zero;
 
 void store_csum(std::span<u8> b, usize at, u16 folded) noexcept
 {

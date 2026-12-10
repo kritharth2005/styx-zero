@@ -24,7 +24,8 @@ inline constexpr usize short_copy_max = 255;
 inline void short_copy(std::span<u8> dst, std::span<u8 const> src) noexcept
 {
     usize const n = src.size();
-    STYX_ASSERT(n <= short_copy_max && dst.size() >= n);
+    STYX_ASSERT(n <= short_copy_max);
+    STYX_ASSERT(dst.size() >= n);
     u8* d = dst.data();
     u8 const* s = src.data();
     usize i = 0;

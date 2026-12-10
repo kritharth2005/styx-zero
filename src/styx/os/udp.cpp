@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <span>
 
 namespace styx::os {
@@ -73,16 +74,19 @@ bool set_udp_gro(int fd, bool on) noexcept
     return !injected("setsockopt UDP_GRO") && ::setsockopt(fd, SOL_UDP, UDP_GRO, &v, sizeof v) == 0;
 }
 
-u16 gro_segment_size(msghdr const& h) noexcept
+u16 gro_segment_size(msghdr const& received) noexcept
 {
+    // CMSG_NXTHDR takes non-const pointers; a copy of the header points at
+    // the same control bytes and is only read through.
+    msghdr h = received;
     // NOLINTBEGIN(*-pointer-arithmetic,*-reinterpret-cast,*-cstyle-cast): the cmsg macros
-    for (cmsghdr const* c = CMSG_FIRSTHDR(&h); c != nullptr;
-         c = CMSG_NXTHDR(const_cast<msghdr*>(&h), const_cast<cmsghdr*>(c))) {
+    for (cmsghdr* c = CMSG_FIRSTHDR(&h); c != nullptr; c = CMSG_NXTHDR(&h, c)) {
         if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO &&
             c->cmsg_len >= CMSG_LEN(sizeof(int))) {
             int size = 0;
             std::memcpy(&size, CMSG_DATA(c), sizeof size);
-            return size > 0 && size <= 0xFFFF ? static_cast<u16>(size) : u16{0};
+            return size > 0 && size <= std::numeric_limits<u16>::max() ? static_cast<u16>(size)
+                                                                       : u16{0};
         }
     }
     // NOLINTEND(*-pointer-arithmetic,*-reinterpret-cast,*-cstyle-cast)

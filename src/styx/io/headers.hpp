@@ -86,6 +86,8 @@ inline constexpr usize ipv4_min_header = 20;
 inline constexpr usize ipv6_header = 40;
 inline constexpr usize tcp_min_header = 20;
 inline constexpr usize udp_header = 8;
+// RFC 768: a computed UDP checksum of 0 is sent as all ones (0 means none).
+inline constexpr u16 udp_csum_zero = 0xFFFF;
 inline constexpr usize max_ip_len = 65535; // the IPv4 total length field's maximum
 
 // What the parser found in an inner packet. `l4` is tcp or udp only when

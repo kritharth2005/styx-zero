@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <cstdlib>
 #include <cstring>
@@ -113,7 +114,8 @@ public:
     {
         STYX_ASSERT(pieces.size() < iov_.size());
         io::write_vnet_hdr(hdr_, vh);
-        iov_.at(0) = iovec{.iov_base = hdr_.data(), .iov_len = hdr_.size()};
+        iov_.at(0) = iovec{.iov_base = hdr_.data(), // NOLINT(misc-include-cleaner): see the include
+                           .iov_len = hdr_.size()};
         usize n = 1;
         for (auto const p : pieces) {
             // writev takes iovec, which is not const-qualified; it only reads.
@@ -135,7 +137,7 @@ private:
     int fd_;
     WorkerCounters& c_;
     std::array<u8, io::vnet::size> hdr_{};
-    std::array<iovec, io::Coalescer::segment_cap + 2> iov_{};
+    std::array<iovec, io::Coalescer::segment_cap + 2> iov_{}; // NOLINT(misc-include-cleaner)
 };
 
 // Packets held for a peer that has no usable keypair (§5.3): per peer a
@@ -1208,7 +1210,7 @@ private:
             usize const field = usize{vh->csum_start} + vh->csum_offset;
             u16 folded = io::csum_fold(csum_.partial(pkt.subspan(vh->csum_start), 0));
             if (vh->csum_offset == io::vnet::csum_offset_udp && folded == 0) {
-                folded = 0xFFFF; // RFC 768: 0 means no checksum
+                folded = io::udp_csum_zero; // RFC 768: 0 means no checksum
             }
             std::memcpy(pkt.subspan(field, sizeof folded).data(), &folded, sizeof folded);
         }

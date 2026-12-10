@@ -5,6 +5,7 @@
 
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/uio.h> // IWYU pragma: keep (struct iovec)
 
 #include <gtest/gtest.h>
@@ -77,7 +78,7 @@ TEST(UdpTest, GsoSendArrivesAsOneGroReceive)
     for (usize i = 0; i < len; ++i) {
         payload.at(i) = static_cast<u8>(i);
     }
-    iovec out{.iov_base = payload.data(), .iov_len = len};
+    iovec out{.iov_base = payload.data(), .iov_len = len}; // NOLINT(misc-include-cleaner)
     msghdr h{};
     h.msg_name = &to;
     h.msg_namelen = sizeof to;
@@ -88,7 +89,7 @@ TEST(UdpTest, GsoSendArrivesAsOneGroReceive)
     ASSERT_EQ(::sendmsg(tx->get(), &h, 0), static_cast<ssize_t>(len));
 
     std::vector<u8> in(65535);
-    iovec iov{.iov_base = in.data(), .iov_len = in.size()};
+    iovec iov{.iov_base = in.data(), .iov_len = in.size()}; // NOLINT(misc-include-cleaner)
     std::array<u8, gro_cmsg_space> rctl{};
     msghdr r{};
     r.msg_iov = &iov;
@@ -101,7 +102,7 @@ TEST(UdpTest, GsoSendArrivesAsOneGroReceive)
     EXPECT_EQ(in, payload);
 
     // No control message: a single datagram.
-    msghdr none{};
+    msghdr const none{};
     EXPECT_EQ(gro_segment_size(none), 0U);
 }
 

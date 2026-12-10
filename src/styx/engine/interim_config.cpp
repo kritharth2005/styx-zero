@@ -448,19 +448,24 @@ private:
                        {.min = 1, .max = max_pool_count});
             }
         } else if (iequals(key, "Offload")) {
-            // Feature 4 §10, A1: auto probes the kernel's offloads; off
-            // keeps single-datagram I/O.
             if (once(k_offload, "Offload")) {
-                if (iequals(value, "auto")) {
-                    cfg_.offload = true;
-                } else if (iequals(value, "off")) {
-                    cfg_.offload = false;
-                } else {
-                    fail("Offload must be auto or off");
-                }
+                styx_offload(value);
             }
         } else {
             fail("unknown key in [Styx]");
+        }
+    }
+
+    // Feature 4 §10, A1: auto probes the kernel's offloads; off keeps
+    // single-datagram I/O.
+    void styx_offload(std::string_view value)
+    {
+        if (iequals(value, "auto")) {
+            cfg_.offload = true;
+        } else if (iequals(value, "off")) {
+            cfg_.offload = false;
+        } else {
+            fail("Offload must be auto or off");
         }
     }
 

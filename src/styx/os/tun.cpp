@@ -105,7 +105,8 @@ std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue,
 
 std::expected<void, Error> set_tun_vnet_header(int fd) noexcept
 {
-    int size = 10; // struct virtio_net_hdr, no num_buffers
+    constexpr int virtio_net_hdr_size = 10; // struct virtio_net_hdr, no num_buffers
+    int size = virtio_net_hdr_size;
     int le = 1;
     // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): ioctl(2) is variadic
     if (injected("ioctl TUNSETVNETHDRSZ") || ::ioctl(fd, TUNSETVNETHDRSZ, &size) != 0) {
@@ -227,6 +228,7 @@ std::expected<usize, Error> read_packet(int fd, std::span<u8> buf) noexcept
     }
 }
 
+// NOLINTNEXTLINE(misc-include-cleaner): iovec, from <sys/uio.h>
 std::expected<usize, Error> read_packetv(int fd, std::span<iovec const> iov) noexcept
 {
     for (;;) {
@@ -243,6 +245,7 @@ std::expected<usize, Error> read_packetv(int fd, std::span<iovec const> iov) noe
     }
 }
 
+// NOLINTNEXTLINE(misc-include-cleaner): iovec, from <sys/uio.h>
 std::expected<bool, Error> write_packetv(int fd, std::span<iovec const> iov) noexcept
 {
     for (;;) {
