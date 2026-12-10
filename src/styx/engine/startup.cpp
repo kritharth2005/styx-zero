@@ -80,9 +80,8 @@ void fail(std::string_view step, std::string_view what) noexcept
     log({step, ": ", what});
 }
 
-// One TUN queue. With offloads (Feature 4 §2.1): the virtio-net header,
-// then the offloads the kernel accepts (A1: refused ones are turned off,
-// not fatal), recorded in rt.io.
+// One TUN queue; with offloads, the vnet header and the offloads the
+// kernel accepts (refused ones are off, not fatal).
 std::optional<os::Fd> open_tun(Runtime& rt, EngineConfig const& cfg) noexcept
 {
     auto fd = os::open_tun_queue(cfg.interface_name, true, cfg.offload);
@@ -116,9 +115,7 @@ void probe_udp_offloads(Runtime& rt, EngineConfig const& cfg, int fd, bool first
     rt.io.udp_gro = first ? gro : rt.io.udp_gro && gro;
 }
 
-// §2.2: GRO is on for every socket or for none. A worker arms 64 KiB
-// receive buffers only with it on, and a GRO batch received into a Small
-// buffer would be cut short.
+// §2.2: GRO on every socket or none (a GRO batch needs 64 KiB buffers).
 void settle_udp_gro(Runtime const& rt, EngineConfig const& cfg) noexcept
 {
     if (cfg.offload && !rt.io.udp_gro) {

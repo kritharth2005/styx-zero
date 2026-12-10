@@ -3,9 +3,8 @@
 // The TUN device (feature 2 §3.4, §8.1 step 7): one queue per worker,
 // opened with IFF_MULTI_QUEUE, so the kernel spreads transmitted flows
 // across workers and keeps each flow on one queue (Check K3, decision
-// 0023). Feature 4 §2.1 adds the virtio-net header and offloads: with
-// `vnet_hdr`, every read and write starts with the 10-byte header and one
-// read can return a TCP or UDP super-packet of up to 64 KiB.
+// 0023). Feature 4 §2.1: with `vnet_hdr`, each read and write starts with
+// a 10-byte header, and a read may be a super-packet of up to 64 KiB.
 
 #include "styx/core/types.hpp"
 #include "styx/os/error.hpp"
@@ -31,9 +30,7 @@ inline constexpr usize max_interface_name = 15;
 [[nodiscard]] std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue,
                                                       bool vnet_hdr = false) noexcept;
 
-// Feature 4 §2.1 and decision 0038 (D2): the 10-byte virtio-net header,
-// little-endian (TUNSETVNETHDRSZ, TUNSETVNETLE), on a queue opened with
-// vnet_hdr.
+// Feature 4 §2.1: the 10-byte little-endian virtio-net header (0038 D2).
 [[nodiscard]] std::expected<void, Error> set_tun_vnet_header(int fd) noexcept;
 
 // TUNSETOFFLOAD flags (linux/if_tun.h), as the engine reports them.
@@ -45,10 +42,8 @@ inline constexpr u32 uso4 = 0x20;
 inline constexpr u32 uso6 = 0x40;
 } // namespace tun_offload
 
-// §2.1's order: CSUM | TSO4 | TSO6 | USO4 | USO6, then without the two USO
-// flags (the kernel takes them only as a pair, D2a), then 0. Returns the
-// flags in effect. With `want` false it sets 0 (Offload = off). An error
-// only when even 0 is refused.
+// Tries all five offloads, then without USO, then 0; returns the flags in
+// effect (0 when `want` is false). Errors only if 0 is refused.
 [[nodiscard]] std::expected<u32, Error> set_tun_offloads(int fd, bool want) noexcept;
 
 // Sets the MTU of interface `name` and brings it up.

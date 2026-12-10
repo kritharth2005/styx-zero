@@ -172,10 +172,7 @@ Coalescer::Entry* Coalescer::insert(FlowKey const& k, u64 hash, CoalescerSink& s
     return oldest;
 }
 
-// Whether `p` belongs to the flow whose head `e` holds: family, protocol,
-// addresses and ports, read straight from both packets with fixed-size
-// loads. Candidates have no IPv4 options and no IPv6 extension headers, so
-// the offsets are the same in both.
+// Whether `p` is in the flow whose head `e` holds (addresses, ports).
 bool Coalescer::same_flow(Entry const& e, std::span<u8 const> p, InnerHeaders const& h) noexcept
 {
     if (e.h.family != h.family || e.h.l4 != h.l4 || e.h.ip_header_len != h.ip_header_len) {
@@ -227,9 +224,7 @@ void Coalescer::start(Entry& e, std::span<u8> p, InnerHeaders const& h) noexcept
 
 void Coalescer::offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink& sink) noexcept
 {
-    // The common case first, with no key on the stack: a bulk flow's
-    // packets arrive together, so compare against the last entry's head
-    // directly. Everything else goes through offer_slow.
+    // Fast path: the same flow as the last packet. Otherwise offer_slow.
     if (last_ != nullptr && last_->live && candidate(packet, h) && same_flow(*last_, packet, h)) {
         Entry& e = *last_;
         if (can_merge(e, packet, h)) {

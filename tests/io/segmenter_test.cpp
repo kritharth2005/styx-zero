@@ -1,10 +1,5 @@
-// Feature 4 §11.1: the segmenter. Random TCP and UDP super-packets, IPv4
-// and IPv6, MSS 88 to 9,000, lengths up to 65,535, PSH, FIN and CWR on the
-// original: every segment re-parses, its IP and transport checksums verify
-// with an independent byte-at-a-time reference, sequence numbers and IDs
-// are contiguous, flags follow §3.2, payloads concatenate to the original,
-// padding is zero, and output chunking at a segment limit and at a buffer
-// limit gives the same bytes.
+// Feature 4 §11.1: the segmenter on random TCP and UDP super-packets.
+// Every segment re-parses and verifies, and chunking gives the same bytes.
 
 #include "styx/io/segmenter.hpp"
 
@@ -28,9 +23,7 @@ namespace {
 
 using test::must;
 
-// RFC 1071 over the concatenation of `parts`, byte by byte (all parts but
-// the last have even length). Returns the folded sum, not complemented:
-// 0xFFFF for data whose checksum field is right.
+// RFC 1071 over `parts` byte by byte; the folded sum, not complemented.
 u16 ones_sum(std::initializer_list<std::span<u8 const>> parts)
 {
     u64 sum = 0;
@@ -121,8 +114,7 @@ Original make(std::mt19937& rng, proto::IpFamily f, u8 l4, usize payload, u16 ms
     return o;
 }
 
-// Segments `o` with kernel set `k`, `limit` segments per call and an
-// output buffer of `cap` bytes, and checks everything §3.2 says.
+// Segments `o` in chunks of `limit` into `cap` bytes and checks §3.2.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void check(CsumKernels const& k, Original const& o, usize limit, usize cap, usize mtu)
 {
@@ -254,9 +246,7 @@ TEST(Segmenter, SmallMssAndPadToMtu)
 
 TEST(Segmenter, UdpChecksumZeroIsWrittenAsFfff)
 {
-    // Make a UDP segment whose checksum computes to 0: segment once, then
-    // add the checksum found to the 2-byte payload, which brings the sum
-    // to 0xFFFF and the checksum to 0.
+    // A UDP segment whose checksum computes to 0 (payload tuned to sum 0xFFFF).
     std::mt19937 rng(768); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
     for (auto const& k : kernels()) {
         for (auto const f : {proto::IpFamily::v4, proto::IpFamily::v6}) {

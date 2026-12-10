@@ -1,9 +1,7 @@
 #pragma once
 
-// Feature 4 §2.1 and §7: the virtio-net header and the inner IP, TCP and
-// UDP headers the segmenter and the coalescer read. Every parse goes
-// through a generated validator (invariant 7) and returns offsets and
-// field values; nothing casts a buffer to a struct.
+// Feature 4 §2.1 and §7: the virtio-net header and inner IP, TCP and UDP
+// headers, each parsed through a generated validator.
 
 #include "styx/core/types.hpp"
 #include "styx/io/csum.hpp"
@@ -90,11 +88,8 @@ inline constexpr usize udp_header = 8;
 inline constexpr u16 udp_csum_zero = 0xFFFF;
 inline constexpr usize max_ip_len = 65535; // the IPv4 total length field's maximum
 
-// What the parser found in an inner packet. `l4` is tcp or udp only when
-// its header validated, the packet is not an IPv4 fragment, and (IPv6) the
-// transport header follows the fixed header directly; otherwise `l4` is 0
-// and the packet is still a valid IP packet that the coalescer passes
-// through on its own and the segmenter refuses.
+// What parse_inner found. `l4` is 0 unless the TCP or UDP header
+// validated and directly follows an unfragmented IP header.
 struct InnerHeaders {
     proto::IpFamily family = proto::IpFamily::v4;
     u8 ip_header_len = 0; // 20 to 60 (IPv4), 40 (IPv6)
@@ -111,9 +106,7 @@ struct InnerHeaders {
     [[nodiscard]] usize payload_len() const noexcept { return total_len - payload_offset(); }
 };
 
-// The pseudo-header sum (RFC 9293 §3.1 and RFC 768 for IPv4, RFC 8200
-// §8.1 for IPv6) of a transport segment of `l4_len` bytes, taking the
-// addresses from the IP header in `ip` and the protocol from `h`.
+// The pseudo-header sum of a transport segment of `l4_len` bytes.
 [[nodiscard]] CsumPartial pseudo_header_sum(CsumKernels const& k, std::span<u8 const> ip,
                                             InnerHeaders const& h, usize l4_len) noexcept;
 

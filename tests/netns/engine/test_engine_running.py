@@ -25,8 +25,7 @@ TESTHOOKS = os.environ.get("STYX_ENGINE_TESTHOOKS", "")
 # §8.1: a failed start names its step. The I/O step (7) names its part:
 # tun, udp or steering; "control" is the control loop's own timer and epoll,
 # made just before the threads start.
-# Feature 4 §2.1, §2.2: startup calls whose failure turns an offload off
-# instead of stopping the engine.
+# Feature 4 §2: startup calls whose failure only turns an offload off.
 FALLBACK_CALLS = ("ioctl TUNSETOFFLOAD uso", "ioctl TUNSETOFFLOAD tso", "setsockopt UDP_SEGMENT",
                   "setsockopt UDP_GRO")
 
@@ -217,9 +216,7 @@ class EngineRunningTest(unittest.TestCase):
                 rc, _ = self.stop(p)
                 err = p.stderr.read()
                 self.assertEqual(rc, 0, f"call {n}: {err}")
-                # Feature 4 §2: an offload probe that fails turns that
-                # offload off and the start goes on, so READY here is not
-                # yet the end of the start path.
+                # A failed offload probe still reaches READY: keep going.
                 m = re.search(rf"^styx-engine: fault: failing call {n} \((.*)\)$", err, re.M)
                 if m is not None and m.group(1) in FALLBACK_CALLS:
                     fell_back.append(m.group(1))

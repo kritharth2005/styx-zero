@@ -566,9 +566,7 @@ void bench_aead(Cycles const& cyc)
     }
 }
 
-// Feature 4 §5 and §15: the checksum kernels on L1-resident data. The
-// §15 target is copy_and_csum, 1,400 bytes, AVX2: at most 0.15 cycles per
-// byte (median).
+// Feature 4 §15: the checksum kernels on L1-resident data.
 void bench_io_csum(Cycles const& cyc)
 {
     std::vector<io::CsumKernels> kernels{io::csum_scalar()};
@@ -656,10 +654,8 @@ std::vector<u8> tcp4_super_packet(usize segments, usize mss)
     return p;
 }
 
-// Feature 4 §15: the segmenter per segment (with the checksum kernels, and
-// with no-op kernels, which leaves the header work alone: the §15 target,
-// at most 20 cycles), and the coalescer per segment offered (at most 25),
-// on the bulk shape: a 64 KiB TCP super-packet, MSS 1,380, 47 segments.
+// Feature 4 §15: the segmenter and the coalescer per segment, on a 64 KiB
+// TCP super-packet (MSS 1,380, 47 segments).
 void bench_io_segment_coalesce(Cycles const& cyc)
 {
     constexpr usize segments = 47;
@@ -700,9 +696,7 @@ void bench_io_segment_coalesce(Cycles const& cyc)
             cyc));
     }
 
-    // The coalescer: the segments as they arrive decrypted, offered and
-    // flushed. The head is rewritten in place at flush, so each round
-    // restores it (40 bytes, counted in the row).
+    // The coalescer: offer and flush; each round restores the rewritten head.
     std::vector<std::vector<u8>> pkts;
     pkts.reserve(segments);
     for (usize i = 0; i < segments; ++i) {

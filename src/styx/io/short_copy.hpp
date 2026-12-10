@@ -1,14 +1,7 @@
 #pragma once
 
-// A copy of fewer than 256 bytes built from fixed-size moves.
-//
-// Why not std::memcpy: when the compiler can bound a variable length (a
-// header length held in a u8, a piece of at most 256 bytes), GCC 13 with
-// generic tuning expands memcpy inline as `rep movsq`, whose start-up cost
-// (about 30 to 70 cycles on Alder Lake) was most of the segmenter's
-// per-segment header work. GCC 14 and later, and Clang, do not. Fixed-size
-// moves compile to plain vector loads and stores with every compiler.
-// Measured in decision 0037.
+// A copy of under 256 bytes made of fixed-size moves, which GCC 13 does
+// not turn into a slow `rep movsq` (decision 0037).
 
 #include "styx/core/assert.hpp"
 #include "styx/core/types.hpp"

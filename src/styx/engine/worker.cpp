@@ -85,18 +85,15 @@ constexpr u32 tx_offset = rt::headroom - proto::data_header_size;
 constexpr usize rx_room = rt::small_stride - rt::headroom;
 constexpr u32 no_dest = ~u32{0};
 
-// Feature 4: the largest UDP message one UDP_SEGMENT send may carry
-// (65,535 minus the IPv4 and UDP headers) and the segment count the engine
-// uses (decision 0038, D4: 64 works on every kernel with GSO).
+// Feature 4: the largest UDP_SEGMENT message and segment count (0038 D4).
 constexpr usize gso_max_bytes = 65507;
 constexpr usize gso_max_segments = 64;
 // Where a TUN read with the virtio-net header starts in a Large buffer: the
 // inner packet then sits at the headroom, like a Small buffer's.
 constexpr usize vnet_read_at = rt::headroom - io::vnet::size;
 constexpr usize max_superpacket = io::max_ip_len;
-// Feature 4 §4.1: UDP receives per recvmmsg with GRO on (R). Each one is
-// armed with a Small buffer for its first rx_room bytes and a Large buffer
-// for the rest of a 64 KiB batch.
+// Feature 4 §4.1: receives per recvmmsg with GRO on, each armed with a
+// Small buffer plus a Large one for the rest of a 64 KiB batch.
 constexpr usize gro_batch = 8;
 constexpr usize gro_room = io::max_ip_len; // a GRO batch's largest UDP payload
 
@@ -452,9 +449,8 @@ private:
         }
     }
 
-    // Feature 4 §4.1: up to R receives, each possibly a GRO batch of
-    // datagrams from one source. Returns the datagrams taken (the budget
-    // counts datagrams, so one receive may use more than `want`).
+    // Feature 4 §4.1: up to R receives, each maybe a GRO batch. Returns the
+    // datagrams taken, which may exceed `want`.
     usize serve_udp_gro(usize want, bool& more) noexcept
     {
         usize k = 0;
@@ -503,11 +499,8 @@ private:
         return taken;
     }
 
-    // One receive: a single datagram, or a GRO batch of datagrams of
-    // `g` bytes each but the last. A receive that fit the Small buffer is
-    // handled there (the Large buffer goes back); a longer one has its
-    // first rx_room bytes copied to the Large buffer's front, so the batch
-    // is contiguous there.
+    // One receive: a datagram or a GRO batch of `g`-byte datagrams. A long
+    // one is made contiguous in the Large buffer.
     usize on_gro_message(usize i) noexcept
     {
         mmsghdr const& m = gro_msg_.at(i);
@@ -620,10 +613,8 @@ private:
         }
     }
 
-    // One data message in `d`, inside buffer `b`. True if a packet from it
-    // is waiting for the TUN flush: then, without the virtio-net header,
-    // deliver_ owns `b`; with it, the caller holds `b` until the flush.
-    // False: the caller frees `b` (or its other packets keep it).
+    // One data message in buffer `b`. True if a packet waits for the TUN
+    // flush (deliver_ or the caller then keeps `b`); false: free `b`.
     [[nodiscard]] bool on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
     {
         auto const rx = sessions().decrypt(d, now_);
@@ -914,9 +905,8 @@ private:
         return true;
     }
 
-    // After a successful encrypt of `count` data packets for `peer`: the
-    // activity ticks (Feature 3 §3.2) and the counter. Once per batch or
-    // super-packet (Feature 4 §9): the tick is a 4.19 ms bucket.
+    // After encrypting `count` packets for `peer`: activity ticks and the
+    // counter, once per batch (Feature 3 §3.2).
     void note_sent(PeerId peer, usize count) noexcept
     {
         PeerActivity& act = peers().activity(peer);
@@ -1054,9 +1044,7 @@ private:
             usize done = 0;
             if (!sent && tx_.at(0).gso != 0 &&
                 (sent.error().code == EIO || sent.error().code == EINVAL)) {
-                // Feature 4 §2.2: the kernel refused UDP_SEGMENT. Turn GSO
-                // off for this socket until restart and send this message
-                // as single datagrams; later super-packets go out that way.
+                // Feature 4 §2.2: UDP_SEGMENT refused. GSO off for good; resend as singles.
                 gso_ = false;
                 counters().tx_gso_fallbacks.add();
                 send_split(tx_.at(0));
@@ -1084,9 +1072,7 @@ private:
         want_writable_ = false;
     }
 
-    // Feature 4 §2.2 fallback: sends one GSO message as single datagrams
-    // from its buffer, without copying. What does not fit the socket now
-    // is dropped and counted.
+    // Feature 4 §2.2 fallback: one GSO message sent as single datagrams.
     void send_split(TxEntry const& e) noexcept
     {
         u8* const base = pool_.bytes(e.buf).data() + e.offset;
@@ -1112,13 +1098,8 @@ private:
 
     // --- send with the virtio-net header (Feature 4 §3) -------------------
 
-    // Reads up to `want` segments' worth of packets from the TUN queue.
-    // Single packets are copied (checksum finished, §3.1) into Small
-    // buffers and sent through route_and_send in batches, as before; a
-    // super-packet is routed once, split by the segmenter straight into
-    // a Large output buffer, encrypted with one counter reservation per
-    // output message, and queued as one UDP_SEGMENT message. Returns the
-    // segments taken.
+    // Reads up to `want` segments from the TUN queue: singles are batched as
+    // before, super-packets segmented and sent as UDP_SEGMENT messages.
     usize serve_tun_vnet(usize want, bool& more) noexcept
     {
         usize taken = 0;
@@ -1143,9 +1124,8 @@ private:
                 route_and_send(tun_n_);
                 tun_n_ = 0;
             }
-            // Scatter the read: a single packet lands in place in a Small
-            // buffer, at the offset every send path expects, with no copy;
-            // a super-packet continues into the Large buffer.
+            // Scatter: a single packet lands in place in the Small buffer; a
+            // super-packet continues into the Large one.
             auto const b = pool_.alloc_bytes(SizeClass::small);
             STYX_ASSERT(b.has_value());
             std::span<u8> const small = b->bytes.subspan(vnet_read_at);
@@ -1177,10 +1157,8 @@ private:
         return taken;
     }
 
-    // A read that fit a Small buffer. A packet with no GSO stays where it
-    // is: its checksum is finished in place if the kernel left it partial,
-    // and it joins this wakeup's batch. False (nothing done) for a GSO
-    // read, which the caller handles as a super-packet.
+    // A read that fit a Small buffer: a non-GSO packet joins the batch in
+    // place. False for a GSO read (a super-packet).
     bool on_tun_small(BufId b, std::span<u8> read) noexcept
     {
         if (read.size() <= io::vnet::size) {
@@ -1253,9 +1231,7 @@ private:
         return sp->count;
     }
 
-    // A packet with no GSO: copied into a Small buffer, checksum finished
-    // if the kernel left it partial, then batched with the others read in
-    // this wakeup.
+    // A non-GSO packet: copied to a Small buffer, checksum finished, batched.
     void on_tun_single(io::VnetHdr const& vh, std::span<u8 const> pkt) noexcept
     {
         if (pkt.size() > rt_.mtu) {
@@ -1315,9 +1291,7 @@ private:
         if (!staging_.empty(static_cast<u32>(*peer))) {
             send_staged(*peer);
         }
-        // Without GSO, or with packets staged for the peer, the segments
-        // go the single-packet way: each into its own Small buffer, then
-        // route_and_send (which stages them if need be, §3.1).
+        // No GSO, or packets staged: segments go the single-packet way.
         if (!gso_ || !staging_.empty(static_cast<u32>(*peer))) {
             split_to_singles(vh, sp, pkt, 0);
             return;

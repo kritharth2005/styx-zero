@@ -1,7 +1,5 @@
-// Feature 4 §11: the segmenter and the coalescer match the Python reference
-// model (tools/io-model/iomodel.py) byte for byte, on the vectors in
-// tests/vectors/io/. Also the round trip: segmenting a super-packet and
-// coalescing its segments gives back the super-packet and its vnet header.
+// Feature 4 §11: the segmenter and coalescer match iomodel.py byte for
+// byte on tests/vectors/io/, and segment-then-coalesce round-trips.
 
 #include "must.hpp"
 #include "styx/core/types.hpp"

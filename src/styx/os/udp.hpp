@@ -56,28 +56,20 @@ struct UdpOptions {
 // One getsockopt; for the control thread's stats poll, not the data path.
 [[nodiscard]] std::expected<u32, Error> socket_drops(int fd) noexcept;
 
-// Feature 4 §2.2: UDP generic segmentation offload on send. Whether this
-// socket takes UDP_SEGMENT (setsockopt with size 0 is a no-op the kernel
-// accepts when it supports GSO: Linux 4.18+). Decision 0038 (D4): at most
-// 128 segments and 65,507 bytes per send on 7.3.6.
+// Feature 4 §2.2: whether this socket takes UDP_SEGMENT (UDP GSO).
 [[nodiscard]] bool udp_gso_supported(int fd) noexcept;
 
 // Control-message room for one UDP_SEGMENT size, per message.
 inline constexpr usize gso_cmsg_space = 24; // CMSG_SPACE(sizeof(u16)) on LP64 and ILP32
 
-// Points `h` at `room` holding a UDP_SEGMENT control message of
-// `segment_size`: the message's payload is sent as datagrams of that size,
-// the last one possibly shorter. `room` must outlive the send.
+// Points `h` at a UDP_SEGMENT control message in `room` (must outlive the send).
 void set_udp_segment(msghdr& h, std::span<u8, gso_cmsg_space> room, u16 segment_size) noexcept;
 
 // Removes any control message from `h`.
 void clear_control(msghdr& h) noexcept;
 
-// Feature 4 §2.2: UDP generic receive offload. Turns UDP_GRO on or off for
-// this socket (Linux 5.0+); false if the kernel refuses. With it on, one
-// receive may return several datagrams from one source, all of one size
-// but the last, and every receive buffer must hold 65,535 bytes or the
-// rest of a batch is lost (decision 0038, D3).
+// Feature 4 §2.2: turns UDP_GRO on or off; false if refused. With it on,
+// receive buffers must hold 65,535 bytes (0038 D3).
 [[nodiscard]] bool set_udp_gro(int fd, bool on) noexcept;
 
 // Control-message room for the UDP_GRO segment size, per message.

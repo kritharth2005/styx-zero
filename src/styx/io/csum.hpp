@@ -1,21 +1,7 @@
 #pragma once
 
 // Feature 4 §5: the Internet checksum (RFC 1071) and a fused copy and
-// checksum, scalar and AVX2.
-//
-// Byte order. Sums are taken over the data as loaded in the host's byte
-// order, as Linux's csum_partial does. The one's-complement sum does not
-// depend on byte order except for a final swap (RFC 1071 §2(B)), so a
-// folded result stored back with memcpy is the right checksum in network
-// order on any host. Seeds (a pseudo-header sum, an earlier part) must be
-// in the same representation: build them with csum_partial over the bytes
-// as they sit in the packet.
-//
-// Chaining. A sum over several pieces equals the sum over their
-// concatenation when every piece but the last has even length. Odd pieces
-// in the middle are the caller's to avoid (headers are always even).
-//
-// No function here makes a system call or allocates.
+// checksum, scalar and AVX2. Sums are in host byte order, like Linux's.
 
 #include "styx/core/types.hpp"
 

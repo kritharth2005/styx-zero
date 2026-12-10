@@ -1,7 +1,5 @@
-// Feature 4 §2.1 and §7: the generated vnet-header and inner-header
-// validators, through parse_vnet_hdr and parse_inner, against oracles
-// written from the document's rules, on hand-made packets and on random
-// mutations of them.
+// Feature 4 §2.1, §7: the vnet and inner-header validators against
+// oracles from the document, on hand-made and mutated packets.
 
 #include "styx/io/headers.hpp"
 

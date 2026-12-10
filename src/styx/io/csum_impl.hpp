@@ -12,9 +12,7 @@
 
 namespace styx::io::detail {
 
-// A 64-bit sum of 32-bit words folded to 32 bits with end-around carry.
-// x ≡ result (mod 2^32 - 1), and 0xFFFF divides 2^32 - 1, so the 16-bit
-// fold is unchanged.
+// A 64-bit sum of 32-bit words folded to 32 bits (end-around carry).
 [[nodiscard]] constexpr CsumPartial fold64(u64 x) noexcept
 {
     constexpr u64 low32 = 0xFFFF'FFFFU;
@@ -24,9 +22,7 @@ namespace styx::io::detail {
     return static_cast<CsumPartial>(x);
 }
 
-// One 32-bit word from 1 to 4 bytes, zero-padded after them, as a 4-byte
-// load of the padded bytes would read it. Zero padding after the data is
-// what RFC 1071 does with an odd final byte.
+// One 32-bit word from 1 to 4 bytes, zero-padded (RFC 1071).
 [[nodiscard]] inline u64 tail_word(std::span<u8 const> bytes) noexcept
 {
     std::array<u8, 4> padded{};
@@ -43,8 +39,7 @@ namespace styx::io::detail {
     return w;
 }
 
-// Scalar sum of every byte from `at` on, added to `acc`. Used by the scalar
-// kernel and for the AVX2 kernel's tail.
+// Scalar sum of the bytes from `at` on, added to `acc`.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): an offset and a sum, named at each call
 [[nodiscard]] inline u64 scalar_sum_from(std::span<u8 const> data, usize at, u64 acc) noexcept
 {

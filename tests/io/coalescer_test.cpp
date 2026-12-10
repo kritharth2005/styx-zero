@@ -1,11 +1,5 @@
-// Feature 4 §11.1: the coalescer. Random interleavings of packets from up
-// to 40 flows, with gaps, duplicates, reordering, PSH, differing ECN bits,
-// TCP options, IPv4 options and non-candidate packets, flushed at random
-// points. Every write is split back the way the kernel would split it, and
-// then (a) each flow's packets come out as they went in, in order; (b) no
-// write mixes flows (a mixed write cannot split back into the inputs);
-// (c) every merged write obeys §6's limits, its IPv4 header checksum
-// verifies and its transport checksum field holds the pseudo-header sum.
+// Feature 4 §11.1: the coalescer on random interleavings of many flows.
+// Writes split back to each flow's packets in order, never mixed, within §6's limits.
 
 #include "styx/io/coalescer.hpp"
 

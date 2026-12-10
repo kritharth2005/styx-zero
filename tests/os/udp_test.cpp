@@ -60,9 +60,7 @@ TEST(UdpTest, SocketDropsCountsAFullReceiveBuffer)
     EXPECT_LT(*drops, static_cast<u32>(sent)); // some fit
 }
 
-// Feature 4 §2.2: a UDP_SEGMENT send over loopback to a socket with
-// UDP_GRO on arrives as one receive, its control message giving the
-// segment size; with GRO off it arrives as separate datagrams.
+// Feature 4 §2.2: a GSO send over loopback arrives as one GRO receive.
 TEST(UdpTest, GsoSendArrivesAsOneGroReceive)
 {
     auto const tx = open_udp_reuseport(UdpOptions{});

@@ -24,9 +24,7 @@ CsumPartial scalar_copy(std::span<u8> dst, std::span<u8 const> src, CsumPartial 
     constexpr usize piece = 256;
     u64 acc = seed;
     usize at = 0;
-    // Whole pieces with a constant length, then the rest through
-    // short_copy: a variable length below 256 is what GCC 13 expands to
-    // `rep movsq` (short_copy.hpp).
+    // Whole pieces at a constant length, then the rest via short_copy.
     for (; src.size() - at >= piece; at += piece) {
         std::memcpy(dst.subspan(at, piece).data(), src.subspan(at, piece).data(), piece);
         // Every piece but the last has even length, so chaining holds.

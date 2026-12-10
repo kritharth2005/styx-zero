@@ -1,6 +1,5 @@
-// Feature 4 §5 and §11.1: the checksum kernels against a byte-at-a-time
-// RFC 1071 reference, for every length up to 300 at every alignment, random
-// lengths up to 65,535, chaining, and RFC 1071's worked example.
+// Feature 4 §5, §11.1: the checksum kernels against a byte-at-a-time
+// RFC 1071 reference, at every short length and alignment and at random.
 
 #include "styx/io/csum.hpp"
 #include "styx/io/short_copy.hpp"
@@ -122,9 +121,7 @@ TEST(Csum, RandomLengthsUpTo65535)
     }
 }
 
-// All-zero data checksums to 0xFFFF, all-0xFF data to 0, and a sum that
-// is exactly 0xFFFF before complementing folds the same way in every
-// kernel.
+// All-zero, all-0xFF and exact-0xFFFF sums fold the same in every kernel.
 TEST(Csum, FoldEdges)
 {
     for (auto const& k : kernels()) {

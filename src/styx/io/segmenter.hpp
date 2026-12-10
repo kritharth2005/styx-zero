@@ -1,16 +1,7 @@
 #pragma once
 
-// Feature 4 §3.1 and §3.2: splits a super-packet read from the TUN device
-// (one virtio-net header and one IP packet of up to 64 KiB) into the inner
-// packets of the datagrams that carry it, each written ready to encrypt:
-// room for the 16-byte data header in front, the inner packet with its
-// rewritten headers and finished checksums, pad16 zeros up to the tunnel
-// MTU, and room for the 16-byte tag behind. Consecutive segments sit at a
-// fixed stride, so the output is one UDP_SEGMENT message. The payload of
-// each segment is copied and checksummed in one pass (§5).
-//
-// Pure: no system call, no allocation. The caller reserves counters for
-// segment_count() segments once, writes the data headers and encrypts.
+// Feature 4 §3.1, §3.2: splits a TUN super-packet into inner packets laid
+// out ready to encrypt, at a fixed stride (one UDP_SEGMENT message).
 
 #include "styx/core/types.hpp"
 #include "styx/io/csum.hpp"
@@ -52,12 +43,8 @@ struct SuperPacket {
 [[nodiscard]] std::expected<SuperPacket, SegmentError>
 plan_segments(VnetHdr const& vh, std::span<u8 const> packet) noexcept;
 
-// Writes segments `first`, `first` + 1, ... of `sp` to `out`, at most
-// segs.size() of them and as many as fit, and returns how many. Every
-// segment but the super-packet's last has the same padded length, so the
-// stride between them is head_room + padded_len + tail_room. Output
-// chunking (§3.1) is the caller calling again with `first` advanced and a
-// fresh buffer.
+// Writes segments from `first` into `out`, as many as fit, and returns
+// how many. Call again with `first` advanced for the next chunk.
 [[nodiscard]] std::expected<usize, SegmentError>
 segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket const& sp, std::span<u8 const> packet,
         SegmentLayout const& layout, usize first, std::span<u8> out,

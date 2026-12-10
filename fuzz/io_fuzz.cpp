@@ -1,19 +1,5 @@
-// Feature 4 §11.3: libFuzzer targets for the §7 validators, the segmenter
-// and the coalescer, one binary each, chosen by STYX_FUZZ_IO at compile
-// time. Each checks an oracle, not only "does not crash"; a disagreement
-// traps.
-//
-//   0 vnet header     exact oracle from §2.1, fields read little-endian
-//   1 inner IPv4      exact oracle from §7
-//   2 inner TCP       exact oracle from §7
-//   3 inner UDP       exact oracle from §7
-//   4 segmenter       vnet header + packet → segments: every GSO segment
-//                     re-parses, its IPv4 header and transport checksums
-//                     verify, its payload is the right slice, padding is
-//                     zero; scalar and AVX2 kernels write the same bytes
-//   5 coalescer       packets → writes: split back, each flow's payloads
-//                     come out in the order they went in (§11.1 (a)); merged
-//                     writes obey §6's limits
+// Feature 4 §11.3: fuzz targets (STYX_FUZZ_IO): 0 vnet header, 1 IPv4,
+// 2 TCP, 3 UDP, 4 segmenter, 5 coalescer. Each checks an oracle.
 
 #include "styx/core/types.hpp"
 #include "styx/io/coalescer.hpp" // IWYU pragma: keep (some variants)

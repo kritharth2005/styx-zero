@@ -1,16 +1,7 @@
 #pragma once
 
-// Feature 4 §6: merges decrypted inner packets into super-packets for one
-// TUN write each. One per worker; reset after each flush; no allocation
-// (all state is fixed-size members).
-//
-// A merged packet is handed to the sink as a writev-shaped list: the first
-// packet whole, with its IP length, IPv4 header checksum and transport
-// checksum field rewritten in place (§4.2), then the payload of every
-// packet merged after it. Checksums are not verified (A2): the merged
-// packet carries NEEDS_CSUM and the pseudo-header sum, and the kernel
-// finishes it. Packets that cannot merge go out on their own, in order
-// relative to their own flow's merged packets.
+// Feature 4 §6: merges decrypted inner packets into one TUN write each.
+// Decision 0041 and §4.2 give the write layout and checksum rules.
 
 #include "styx/core/types.hpp"
 #include "styx/io/headers.hpp"
@@ -53,10 +44,8 @@ public:
     Coalescer& operator=(Coalescer&&) = delete;
     ~Coalescer() = default;
 
-    // Offers one inner packet, exactly its IP length (no padding), with
-    // the headers parse_inner found. The bytes must stay valid and
-    // unchanged until the next flush(); a merged head is rewritten in
-    // place at flush.
+    // Offers one inner packet (exactly its IP length). Its bytes must stay
+    // valid until flush(), which may rewrite a merged head in place.
     void offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink& sink) noexcept;
 
     // Writes every open entry, oldest first, and empties the table.
@@ -67,10 +56,8 @@ public:
     [[nodiscard]] u64 single_writes() const noexcept { return single_writes_; }
 
 private:
-    // One entry per flow. §6 also puts the TCP acknowledgement number in the
-    // key; here it is a merge condition instead, so a new acknowledgement
-    // writes the flow's entry and starts another (same writes, same order
-    // per flow; see tools/io-model/iomodel.py, coalesce()).
+    // One entry per flow; the TCP ack is a merge condition, not part of the
+    // key (choice C1, see iomodel.py).
     struct FlowKey {
         std::array<u8, 32> addrs{}; // source then destination (IPv4 uses 8)
         u32 ports = 0;

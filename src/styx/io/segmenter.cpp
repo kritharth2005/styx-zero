@@ -60,13 +60,8 @@ CsumPartial header_sum(std::span<u8 const> hdr) noexcept
     return detail::fold64(detail::scalar_sum_from(hdr, 0, 0));
 }
 
-// What every segment of one segment() call shares, computed once per call
-// (§1: hoist per batch, not per packet). Each base is the sum of a header
-// with the fields that change per segment zeroed; a segment adds its own
-// values for them as 16-bit words. One's-complement sums do not depend on
-// where an aligned word sits, so this equals summing the rewritten header,
-// and nothing is read back from the bytes just written (reading them back
-// stalls on store forwarding: 4-byte loads over 1- and 2-byte stores).
+// Header sums shared by every segment of one call, with the per-segment
+// fields zeroed; each segment adds its own (decision 0037).
 struct GsoContext {
     CsumPartial pseudo_base = 0; // pseudo-header without its length
     CsumPartial ipv4_base = 0;   // IPv4 header without total length, ID, checksum
@@ -115,9 +110,7 @@ GsoContext gso_context(std::span<u8 const> packet, InnerHeaders const& h) noexce
     return cx;
 }
 
-// One segment of a GSO super-packet: headers rewritten (§3.2), payload
-// copied and summed in one pass, checksum written, padding zeroed. Header
-// sums come from the context; the payload is the only call into `k`.
+// One segment: headers rewritten, payload copied and summed in one pass.
 void write_gso_segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket const& sp,
                        GsoContext const& cx, std::span<u8 const> packet, usize i, std::span<u8> dst,
                        usize inner_len) noexcept

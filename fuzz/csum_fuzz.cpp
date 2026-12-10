@@ -1,7 +1,5 @@
-// Feature 4 §11.3: the checksum kernels against each other and against a
-// byte-at-a-time RFC 1071 reference. The first input byte picks the source
-// offset, destination offset and split point; the rest is the data. Any
-// disagreement traps.
+// Feature 4 §11.3: the checksum kernels against each other and an RFC
+// 1071 reference; any disagreement traps.
 
 #include "styx/io/csum.hpp"
 

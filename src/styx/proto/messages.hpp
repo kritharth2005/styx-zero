@@ -286,10 +286,8 @@ private:
     usize length_;
 };
 
-// Feature 4 §7: the generated validators for the headers the segmenter
-// and the coalescer read (Wire.3d: VnetHdr, InnerIpv4Header, InnerTcp,
-// InnerUdp). Each returns true iff `bytes` is exactly one valid instance;
-// styx::io turns them into offsets and fields.
+// Feature 4 §7: generated validators for the headers the segmenter and
+// coalescer read; true iff `bytes` is exactly one valid instance.
 [[nodiscard]] bool check_vnet_hdr(std::span<u8 const> bytes, u32 packet_len) noexcept;
 [[nodiscard]] bool check_inner_ipv4_header(std::span<u8 const> packet) noexcept;
 [[nodiscard]] bool check_inner_ipv6(std::span<u8 const> packet) noexcept;

@@ -1,12 +1,5 @@
-// Feature 4 §5: the AVX2 checksum kernels. Built on x86-64 only; the
-// functions carry target("avx2") so the rest of the build stays baseline
-// x86-64, and select_csum() only hands them out on a CPU that has AVX2.
-//
-// Each 32-byte load is split into its eight 32-bit words, widened into
-// 64-bit lanes (the even words by a mask, the odd ones by a shift), and
-// added to 64-bit accumulators, so no carry is ever lost. One 64-bit lane
-// takes at most 2^32 - 1 per add; inputs here are at most 64 KiB, far from
-// overflowing it.
+// Feature 4 §5: the AVX2 checksum kernels (x86-64 only, picked at run
+// time by select_csum). 32-bit words add into 64-bit lanes, never losing a carry.
 
 #include "styx/io/csum.hpp"
 
@@ -61,9 +54,7 @@ STYX_AVX2 inline u64 lanes(__m256i v) noexcept
     return l[0] + l[1] + l[2] + l[3];
 }
 
-// Sums src (and copies it to dst when `copy`) from 0 to the last whole
-// 32-byte block; returns the 64-bit sum and sets `done` to the bytes
-// covered. Two blocks per iteration, four accumulators.
+// Sums (and copies when `copy`) whole 32-byte blocks; `done` gets the bytes covered.
 template <bool copy>
 STYX_AVX2 u64 blocks(std::span<u8> dst, std::span<u8 const> src, usize& done) noexcept
 {
