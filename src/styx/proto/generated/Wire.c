@@ -610,7 +610,7 @@ static uint8_t Wire_validate____core__InnerIpv4(uint32_t plaintext_len, EVERPARS
       uint8_t *bytesOfVersionIhl = (sl_base + positionOfVersionIhl);
       sl_pos[0] = positionAfterVersionIhl;
       uint8_t versionIhl = EverParse3d_Prelude_read____UINT8(bytesOfVersionIhl);
-      bool versionIhlConstraintIsOk = ((versionIhl >= 64) && (versionIhl <= 79));
+      bool versionIhlConstraintIsOk = ((versionIhl >= 69) && (versionIhl <= 79));
       if (versionIhlConstraintIsOk) {
         size_t scanOffset = 0;
         /* Validating field tos */

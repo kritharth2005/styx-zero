@@ -288,5 +288,15 @@ TEST(InnerPacketTest, TooShortOrWrongVersionIsRejected)
     }
 }
 
+// 0042: an IPv4 header length below 5 words is not a valid header.
+TEST(InnerPacketTest, Ipv4HeaderLengthBelowFiveIsRejected)
+{
+    for (unsigned ihl = 0; ihl < 16; ++ihl) {
+        auto p = ipv4(60, 60);
+        p[0] = static_cast<u8>(0x40U | ihl);
+        EXPECT_EQ(InnerPacketView::parse(p).has_value(), ihl >= 5) << "ihl " << ihl;
+    }
+}
+
 } // namespace
 } // namespace styx::proto
