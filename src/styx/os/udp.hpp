@@ -85,7 +85,7 @@ inline constexpr usize gro_cmsg_space = 24; // CMSG_SPACE(sizeof(int)) on LP64 a
 
 // The segment size a receive reported in its UDP_GRO control message, or
 // 0 if there is none (a single datagram).
-[[nodiscard]] u16 gro_segment_size(msghdr const& h) noexcept;
+[[nodiscard]] u16 gro_segment_size(msghdr const& received) noexcept;
 
 // The address in IPv4-mapped form for an IPv4 address, unchanged for an
 // IPv6 one.
