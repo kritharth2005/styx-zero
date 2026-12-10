@@ -80,3 +80,13 @@ In the receive profile (small UDP, USO on), 2,781,603 packets went out in
 retransmits on TCP B→A are new (0 before); they were not investigated
 overnight. Candidates: the receive socket now overflows at the higher
 rate, or a coalesced write is refused under load (`tun_write_drop`).
+
+## Not yet tested
+
+No test or benchmark so far produced a GRO batch of more than one
+datagram: kernel WireGuard and wireguard-go do not send UDP GSO, and
+`rx_gro_messages` was 0 in every log of the 58-test netns matrix. The
+socket side is covered by `UdpTest.GsoSendArrivesAsOneGroReceive`; the
+worker's multi-segment path (copy to the Large buffer, per-segment
+decrypt, one hold per receive) needs an engine-to-engine netns test
+before the M3 gate is met.
