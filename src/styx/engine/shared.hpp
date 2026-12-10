@@ -335,6 +335,7 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter rx_gro_segments;  // datagrams in those receives
     Counter tun_writes;       // TUN writes with the virtio-net header
     Counter tun_coalesced;    // of those, writes that carried merged packets
+    Counter pool_large_exhausted; // a pause or drop for want of Large buffers
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.

@@ -198,6 +198,7 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
         {minimal() + "[Styx]\n[Styx]\n", 5, "a second [Styx]"},
         {minimal() + "[Styx]\nOffload = on\n", 5, "Offload must be auto or off"},
         {minimal() + "[Styx]\nOffload = off\nOffload = auto\n", 6, "Offload given twice"},
+        {minimal() + "[Styx]\nPoolLarge = 15\n", 5, "PoolLarge must be a number from 16"},
         {minimal() + "[Styx]\nSocketRecvBuffer = 4G\n", 5, "SocketRecvBuffer must be"},
         {minimal() + "[Styx]\nSocketSendBuffer = 1K\n", 5, "SocketSendBuffer must be"},
         {minimal() + "[Styx]\nSocketRecvBuffer = 2048M\n", 5, "SocketRecvBuffer must be"},

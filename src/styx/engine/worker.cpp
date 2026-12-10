@@ -453,6 +453,11 @@ private:
     // datagrams taken, which may exceed `want`.
     usize serve_udp_gro(usize want, bool& more) noexcept
     {
+        if (pool_.available(SizeClass::large) < gro_batch) {
+            pause_udp(true); // §8.4: R Large buffers or none
+            more = false;
+            return 0;
+        }
         usize k = 0;
         usize const r = std::min(want, gro_batch);
         for (; k < r; ++k) {
@@ -1108,7 +1113,7 @@ private:
         // one; it is free again after each super-packet is segmented.
         auto const in = pool_.alloc_bytes(SizeClass::large);
         if (!in) {
-            pause_tun();
+            pause_tun(true);
             more = false;
             return 0;
         }
@@ -1116,7 +1121,7 @@ private:
             // §8.4: a Small buffer for the read and a Large one for a
             // super-packet's output.
             if (pool_.available(SizeClass::large) < 1 || pool_.available(SizeClass::small) < 1) {
-                pause_tun();
+                pause_tun(pool_.available(SizeClass::large) < 1);
                 more = false;
                 break;
             }
@@ -1303,7 +1308,7 @@ private:
         while (first < count) {
             auto const out = pool_.alloc_bytes(SizeClass::large);
             if (!out) {
-                counters().pool_exhausted.add();
+                counters().pool_large_exhausted.add();
                 counters().udp_send_error.add(count - first);
                 return;
             }
@@ -1436,19 +1441,16 @@ private:
 
     // --- backpressure (§5.3) ------------------------------------------------
 
-    void pause_udp() noexcept
+    void pause_udp(bool large = false) noexcept { pause(udp_paused_, large); }
+    void pause_tun(bool large = false) noexcept { pause(tun_paused_, large); }
+    void pause(bool& paused, bool large) noexcept
     {
-        if (!udp_paused_) {
-            udp_paused_ = true;
+        if (!paused) {
+            paused = true;
             counters().pool_exhausted.add();
-            (void)event(WorkerEventKind::pool_exhausted, PeerId{0}, 0);
-        }
-    }
-    void pause_tun() noexcept
-    {
-        if (!tun_paused_) {
-            tun_paused_ = true;
-            counters().pool_exhausted.add();
+            if (large) {
+                counters().pool_large_exhausted.add();
+            }
             (void)event(WorkerEventKind::pool_exhausted, PeerId{0}, 0);
         }
     }
@@ -1459,8 +1461,8 @@ private:
     void update_interest() noexcept
     {
         if (pool_.available(SizeClass::small) > 0) {
-            // With GRO a receive needs a Large buffer too.
-            udp_paused_ = udp_paused_ && gro_ && pool_.available(SizeClass::large) == 0;
+            // With GRO a receive needs R Large buffers too (§8.4).
+            udp_paused_ = udp_paused_ && gro_ && pool_.available(SizeClass::large) < gro_batch;
             // With the virtio-net header a TUN read needs two Large
             // buffers too (§8.4).
             tun_paused_ = tun_paused_ && vnet_ && pool_.available(SizeClass::large) < 2;

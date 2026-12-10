@@ -444,7 +444,7 @@ private:
         } else if (iequals(key, "PoolLarge")) {
             if (once(k_pool_large, "PoolLarge")) {
                 number(cfg_.pool_large, {.key = "PoolLarge", .value = value},
-                       {.min = 1, .max = max_pool_count});
+                       {.min = min_pool_large, .max = max_pool_count});
             }
         } else if (iequals(key, "PoolSmall")) {
             if (once(k_pool_small, "PoolSmall")) {

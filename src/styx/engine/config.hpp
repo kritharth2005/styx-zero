@@ -64,6 +64,7 @@ struct EngineConfig {
 inline constexpr u32 max_workers = 64;
 inline constexpr u32 max_max_peers = 65536;
 inline constexpr u32 min_mtu = 576;
+inline constexpr u32 min_pool_large = 16; // §8.4: a GRO receive takes 8, a TUN read 2
 // A received datagram for an inner packet of `mtu` bytes is 16 + mtu + up
 // to 15 bytes of padding + 16, and it must fit a Small buffer after the
 // 256-byte headroom (§5.1): 2048 - 256 - 47 = 1745.
