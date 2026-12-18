@@ -430,23 +430,8 @@ private:
             pool_.free(b);
             return;
         }
-        std::span<u8> const d(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len);
-        auto const type = proto::classify(d);
-        if (!type) {
-            counters().malformed.add();
-            pool_.free(b);
-            return;
-        }
-        if (*type != proto::MessageType::data) {
-            to_handshake(d, rx_addr_.at(i));
-            pool_.free(b);
-            return;
-        }
-        if (!on_data(b, d, rx_addr_.at(i))) {
-            pool_.free(b);
-        } else if (vnet_) {
-            hold(b);
-        }
+        on_single(b, std::span<u8>(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len),
+                  rx_addr_.at(i));
     }
 
     // Feature 4 §4.1: up to R receives, each maybe a GRO batch. Returns the
@@ -472,10 +457,8 @@ private:
             }
             rx_buf_.at(k) = s->id;
             gro_large_.at(k) = l->id;
-            gro_small_at_.at(k) = s->bytes.subspan(rt::headroom, rx_room).data();
-            gro_large_at_.at(k) = l->bytes.subspan(rt::headroom, gro_room).data();
             auto& iov = gro_iov_.at(k);
-            iov.at(0).iov_base = gro_small_at_.at(k);
+            iov.at(0).iov_base = s->bytes.subspan(rt::headroom, rx_room).data();
             iov.at(1).iov_base =
                 l->bytes.subspan(rt::headroom + rx_room, gro_room - rx_room).data();
             msghdr& h = gro_msg_.at(k).msg_hdr;
@@ -523,7 +506,7 @@ private:
             g = len;
         }
         BufId b = small;
-        u8* at = gro_small_at_.at(i);
+        auto* at = static_cast<u8*>(gro_iov_.at(i).at(0).iov_base);
         if (len <= rx_room) {
             pool_.free(large);
             if (g == len) {
@@ -533,10 +516,11 @@ private:
                 return 1;
             }
         } else {
-            std::memcpy(gro_large_at_.at(i), at, rx_room);
+            u8* const whole = pool_.bytes(large).subspan(rt::headroom, gro_room).data();
+            std::memcpy(whole, at, rx_room);
             pool_.free(small);
             b = large;
-            at = gro_large_at_.at(i);
+            at = whole;
         }
         std::span<u8> const all(at, len);
         usize const segs = (len + g - 1) / g;
@@ -580,10 +564,10 @@ private:
             pool_.free(b);
             return;
         }
-        if (on_data(b, d, from)) {
-            hold(b);
-        } else {
+        if (!on_data(b, d, from)) {
             pool_.free(b);
+        } else if (vnet_) {
+            hold(b); // without vnet_ the buffer went to deliver_
         }
     }
 
@@ -1219,7 +1203,7 @@ private:
             return 1;
         }
         if (vh->gso_type == io::vnet::gso_none) {
-            on_tun_single(*vh, pkt);
+            counters().malformed.add(); // over a Small buffer, so over the MTU
             return 1;
         }
         auto const sp = io::plan_segments(*vh, pkt);
@@ -1234,30 +1218,6 @@ private:
         tun_n_ = 0;
         send_superpacket(*vh, *sp, pkt);
         return sp->count;
-    }
-
-    // A non-GSO packet: copied to a Small buffer, checksum finished, batched.
-    void on_tun_single(io::VnetHdr const& vh, std::span<u8 const> pkt) noexcept
-    {
-        if (pkt.size() > rt_.mtu) {
-            counters().malformed.add();
-            return;
-        }
-        auto const b = pool_.alloc_bytes(SizeClass::small);
-        STYX_ASSERT(b.has_value()); // serve_tun_vnet checked
-        io::SuperPacket const sp{.inner = {}, .count = 1};
-        std::array<io::Segment, 1> seg{};
-        auto const n = io::segment(csum_, vh, sp, pkt, layout(), 0,
-                                   b->bytes.subspan(tx_offset, rt::small_stride - tx_offset), seg);
-        if (!n || *n != 1) {
-            counters().malformed.add();
-            pool_.free(b->id);
-            return;
-        }
-        tun_buf_.at(tun_n_) = b->id;
-        tun_data_.at(tun_n_) = b->bytes.data();
-        tun_len_.at(tun_n_) = static_cast<u32>(pkt.size());
-        ++tun_n_;
     }
 
     [[nodiscard]] io::SegmentLayout layout() const noexcept
@@ -1546,8 +1506,6 @@ private:
     std::array<mmsghdr, gro_batch> gro_msg_{};
     std::array<std::array<iovec, 2>, gro_batch> gro_iov_{}; // NOLINT(misc-include-cleaner)
     std::array<BufId, gro_batch> gro_large_{};
-    std::array<u8*, gro_batch> gro_small_at_{};
-    std::array<u8*, gro_batch> gro_large_at_{};
     std::array<std::array<u8, os::gro_cmsg_space>, gro_batch> gro_ctl_{};
     io::CsumKernels csum_ = io::select_csum();
     usize tun_n_ = 0; // single packets read this wakeup, waiting for route_and_send
