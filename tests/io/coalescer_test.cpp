@@ -378,7 +378,6 @@ TEST(Coalescer, MergesAFlowUpToTheLimits)
     c.flush(rec);
     // 65,535 bytes hold 46 segments of 1,400 + 40 header bytes.
     EXPECT_EQ(rec.merged, 3U);
-    EXPECT_EQ(c.coalesced_writes(), 3U);
     EXPECT_EQ(rec.out.size(), 100U);
 }
 

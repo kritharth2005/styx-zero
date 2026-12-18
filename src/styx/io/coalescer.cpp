@@ -287,7 +287,6 @@ void Coalescer::write_single(std::span<u8 const> p, CoalescerSink& sink) noexcep
     VnetHdr const vh{.flags = cfg_.single_flags};
     iov_[0] = p;
     sink.write(vh, std::span(iov_).first(1));
-    ++single_writes_;
 }
 
 void Coalescer::write_entry(Entry& e, CoalescerSink& sink) noexcept
@@ -333,7 +332,6 @@ void Coalescer::write_entry(Entry& e, CoalescerSink& sink) noexcept
         iov_.at(i) = e.tails.at(i - 1);
     }
     sink.write(vh, std::span(iov_).first(e.count));
-    ++coalesced_writes_;
 }
 
 void Coalescer::flush(CoalescerSink& sink) noexcept

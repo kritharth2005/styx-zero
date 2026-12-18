@@ -1068,8 +1068,8 @@ profile() { # DIR (tx | rx)
     wait "$styx_pid" 2>/dev/null || true
     local field packets wakeups
     field=$([[ $dir == tx ]] && echo tx_data || echo rx_data)
-    packets=$(grep -o " worker-summary .*" "$work/styx.log" | sed -n "s/.* $field=\([0-9]*\).*/\1/p" | awk '{s += $1} END {print s + 0}')
-    wakeups=$(grep -o " worker-summary .*" "$work/styx.log" | sed -n 's/.* wakeups=\([0-9]*\).*/\1/p' | awk '{s += $1} END {print s + 0}')
+    packets=$(sum_field "$work/styx.log" "$field")
+    wakeups=$(sum_field "$work/styx.log" wakeups)
     grep ' worker-summary' "$work/styx.log" | while read -r line; do log "baseline profile $dir: $line"; done
     perf script -F comm,ip,sym,dso -i "$work/perf-$dir.data" 2>/dev/null |
         report profile --period "$period" --packets "$packets" --wakeups "$wakeups" \

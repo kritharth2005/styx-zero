@@ -51,10 +51,6 @@ public:
     // Writes every open entry, oldest first, and empties the table.
     void flush(CoalescerSink& sink) noexcept;
 
-    // Counters since construction.
-    [[nodiscard]] u64 coalesced_writes() const noexcept { return coalesced_writes_; }
-    [[nodiscard]] u64 single_writes() const noexcept { return single_writes_; }
-
 private:
     // One entry per flow; the TCP ack is a merge condition, not part of the
     // key (choice C1, see iomodel.py).
@@ -105,8 +101,6 @@ private:
     usize used_ = 0;
     Entry* last_ = nullptr; // the entry the last candidate went to
     u64 clock_ = 0;
-    u64 coalesced_writes_ = 0;
-    u64 single_writes_ = 0;
     std::array<std::span<u8 const>, segment_cap + 1> iov_{};
 };
 

@@ -49,12 +49,8 @@ inline constexpr u8 udp = 17;
 
 namespace tcp_flag {
 inline constexpr u8 fin = 0x01;
-inline constexpr u8 syn = 0x02;
-inline constexpr u8 rst = 0x04;
 inline constexpr u8 psh = 0x08;
 inline constexpr u8 ack = 0x10;
-inline constexpr u8 urg = 0x20;
-inline constexpr u8 ece = 0x40;
 inline constexpr u8 cwr = 0x80;
 } // namespace tcp_flag
 
