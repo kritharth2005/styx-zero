@@ -63,3 +63,5 @@ latency. They are reported in M5 (§15), not fixed here.
    retransmits and the receiver's `UdpRcvbufErrors`. First run (debug
    engine, battery): engine sends 0 retransmits; engine receives 28,
    all at A's UDP socket.
+   On mains at 828ded4, three runs: engine sends 0 each time; engine
+   receives 126, 100 and 84, each equal to A's `UdpRcvbufErrors`.
