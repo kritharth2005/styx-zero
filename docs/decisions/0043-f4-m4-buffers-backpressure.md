@@ -65,3 +65,9 @@ latency. They are reported in M5 (§15), not fixed here.
    all at A's UDP socket.
    On mains at 828ded4, three runs: engine sends 0 each time; engine
    receives 126, 100 and 84, each equal to A's `UdpRcvbufErrors`.
+
+## Owner answers (2026-12-20)
+
+Accepted as built: items 1 (counter names), 3 (`PoolLarge` at least 16),
+4 (the 50 ms stall test) and 5 (Python `tcp-drops`, `ethtool` in the CI
+image).
