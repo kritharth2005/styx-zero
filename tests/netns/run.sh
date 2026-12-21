@@ -9,7 +9,7 @@
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops;
 #             by hand only:
-#             baseline
+#             baseline, m5-gro (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -1017,6 +1017,7 @@ tcp_drops() {
 # STYX_BASELINE_PROFILE_ONLY=1 runs only the two worker profiles (M5b).
 # STYX_BASELINE_TCP_RX_RUNS=N runs only N TCP B->A flows, each with the
 # kernel's counters in both namespaces before and after (decision 0027).
+# STYX_BASELINE_M5=1 adds Feature 4's §15 items (needs WIREGUARD_GO).
 
 report() { python3 "$(dirname "$0")/baseline_report.py" "$@"; }
 
@@ -1045,9 +1046,10 @@ all_iperf() { # PREFIX
 
 # A fresh engine, one saturating single UDP flow, perf on its workers. A->B
 # is the send path (TUN read, encrypt, UDP send); B->A the receive path.
-profile() { # DIR (tx | rx)
-    local dir=$1 rev=()
+profile() { # DIR (tx | rx) [tcp]: tcp is Feature 4's bulk shape (A7)
+    local dir=$1 shape=${2:-udp} rev=() flow=(-u -b 0 -l $((mtu - 28)))
     [[ $dir == rx ]] && rev=(-R)
+    [[ $shape == tcp ]] && flow=()
     kill -TERM "$styx_pid" 2>/dev/null || true
     wait "$styx_pid" 2>/dev/null || true
     : >"$work/styx.log"
@@ -1060,18 +1062,24 @@ profile() { # DIR (tx | rx)
     local period=100003
     perf record -q -e cycles:u -c "$period" -p "$styx_pid" -o "$work/perf-$dir.data" 2>/dev/null &
     local perf_pid=$!
+    perf stat -x, -e raw_syscalls:sys_enter -p "$styx_pid" -o "$work/sys-$dir.txt" 2>/dev/null &
+    local stat_pid=$!
     sleep 0.5
-    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -u -b 0 -l $((mtu - 28)) "${rev[@]}" >/dev/null 2>&1 || true
-    kill -INT "$perf_pid"
-    wait "$perf_pid" 2>/dev/null || true
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 "${flow[@]}" "${rev[@]}" >/dev/null 2>&1 || true
+    kill -INT "$perf_pid" "$stat_pid"
+    wait "$perf_pid" "$stat_pid" 2>/dev/null || true
     kill -TERM "$styx_pid"
     wait "$styx_pid" 2>/dev/null || true
     local field packets wakeups
     field=$([[ $dir == tx ]] && echo tx_data || echo rx_data)
     packets=$(sum_field "$work/styx.log" "$field")
     wakeups=$(sum_field "$work/styx.log" wakeups)
+    dir=$dir${2:+-$2}
     grep ' worker-summary' "$work/styx.log" | while read -r line; do log "baseline profile $dir: $line"; done
-    perf script -F comm,ip,sym,dso -i "$work/perf-$dir.data" 2>/dev/null |
+    local calls
+    calls=$(awk -F, '/raw_syscalls/ {print $1}' "$work/sys-${1}.txt" 2>/dev/null)
+    log "baseline profile $dir: syscalls ${calls:-?} packets $packets per packet $(awk -v c="${calls:-0}" -v p="$packets" 'BEGIN {printf "%.4f", p ? c / p : 0}')"
+    perf script -F comm,ip,sym,dso -i "$work/perf-${1}.data" 2>/dev/null |
         report profile --period "$period" --packets "$packets" --wakeups "$wakeups" \
             >"$work/profile-$dir.txt" 2>&1 || true
     while read -r line; do log "baseline profile $dir: $line"; done <"$work/profile-$dir.txt"
@@ -1121,6 +1129,93 @@ tcp_rx_probe() { # RUN
     log "baseline tcp-rx $i: sender retransmits by second: $(report retrans "$f.json")"
 }
 
+# Feature 4 M5 (§15). CPU per byte: a process's CPU time (all its threads)
+# and the whole machine's busy time, each over the bytes received.
+proc_ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
+busy_ticks() { awk '$1 == "cpu" {print $2 + $3 + $4 + $7 + $8}' /proc/stat; }
+cpu_flow() { # LABEL PID|- IPERF-ARGS...: one 10 s TCP flow, A is the client
+    local label=$1 pid=$2 p0=0 p1=0 b0 b1 f="$work/cpu-${1// /_}.json"
+    shift 2
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    [[ $pid != - ]] && p0=$(proc_ticks "$pid")
+    b0=$(busy_ticks)
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -J "$@" >"$f" 2>/dev/null || true
+    b1=$(busy_ticks)
+    [[ $pid != - ]] && p1=$(proc_ticks "$pid")
+    local bytes hz
+    bytes=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["end"]["sum_received"]["bytes"])' "$f" 2>/dev/null || echo 0)
+    hz=$(getconf CLK_TCK)
+    log "baseline cpu $label: $(report iperf "$f"); $(awk -v p=$((p1 - p0)) -v m=$((b1 - b0)) -v b="$bytes" -v hz="$hz" \
+        'BEGIN {if (b == 0) {print "no bytes"; exit}; printf "process %.3f ns/byte, machine %.3f ns/byte", p * 1e9 / hz / b, m * 1e9 / hz / b}')"
+}
+rtt_loaded() { # LABEL IPERF-ARGS...: RTT A->B while one TCP flow saturates the tunnel
+    local label=$1
+    shift
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 14 "$@" >/dev/null 2>&1 &
+    local ip=$!
+    sleep 2
+    inA ping -n -c 2000 -i 0.005 -W 1 10.77.0.2 >"$work/rtt-load-${label// /_}.txt" 2>&1 || true
+    wait "$ip" 2>/dev/null || true
+    log "baseline rtt loaded $label: $(report rtt "$work/rtt-load-${label// /_}.txt")"
+}
+long_flow() { # DIR (tx | rx): a fresh engine, one 30 s TCP flow; retransmits and socket drops
+    local dir=$1 rev=() f="$work/long-$1.json"
+    [[ $dir == rx ]] && rev=(-R)
+    kill -TERM "$styx_pid" 2>/dev/null || true
+    wait "$styx_pid" 2>/dev/null || true
+    : >"$work/styx.log"
+    launch_engine
+    wait_for ' ready$' 10
+    ping_ok "$nsA" 10.77.0.2
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 30 -J "${rev[@]}" >"$f" 2>/dev/null || true
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    log "baseline 30s $dir: $(report iperf "$f"); engine socket_drops $(sum_field "$work/styx.log" socket_drops)"
+    launch_engine
+    wait_for ' ready$' 10 2
+    ping_ok "$nsA" 10.77.0.2
+}
+m5() { # the §15 items the baseline above does not cover
+    : >"$work/styx.log" # profile() left the engine stopped
+    launch_engine
+    wait_for ' ready$' 10
+    ping_ok "$nsA" 10.77.0.2
+    inA ethtool -K "$vA" gro on >/dev/null || fail "m5 needs ethtool"
+    inB ethtool -K "$vB" gro on >/dev/null || fail "m5 needs ethtool"
+    log "baseline m5: veth GRO on from here"
+    cpu_flow "engine tcp A->B" "$styx_pid"
+    cpu_flow "engine tcp B->A" "$styx_pid" -R
+    rtt_loaded "engine upload A->B"
+    rtt_loaded "engine download B->A" -R
+    long_flow tx
+    long_flow rx
+    profile tx tcp
+    profile rx tcp
+}
+
+# By hand, engine to engine: the receive profile on real GRO batches, which
+# a kernel WireGuard sender's single datagrams do not form on veth (M5).
+m5_gro() {
+    [[ -n $engine && $impl == engine ]] || fail "m5-gro runs engine to engine"
+    inA ethtool -K "$vA" gro on >/dev/null
+    inB ethtool -K "$vB" gro on >/dev/null
+    start_engine_b
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    profile rx tcp
+    profile tx tcp
+    engine_stopped=1
+}
+
 baseline() {
     [[ -n $engine ]] || fail "baseline runs in engine mode"
     command -v iperf3 >/dev/null || fail "baseline needs iperf3"
@@ -1156,6 +1251,7 @@ baseline() {
     else
         log "baseline: no perf, no worker profile"
     fi
+    [[ -n ${STYX_BASELINE_M5:-} ]] && m5
     # Reference: kernel WireGuard on both sides, same topology and keys.
     kill -TERM "$styx_pid" 2>/dev/null || true
     wait "$styx_pid" 2>/dev/null || true
@@ -1169,6 +1265,24 @@ baseline() {
     ping_ok "$nsA" 10.77.0.2
     rtt "kernel-kernel" "$nsA" 10.77.0.2
     all_iperf "kernel-kernel"
+    if [[ -n ${STYX_BASELINE_M5:-} ]]; then
+        cpu_flow "kernel tcp A->B" -
+        cpu_flow "kernel tcp B->A" - -R
+        rtt_loaded "kernel upload A->B"
+        # wireguard-go in A, same keys (§15: CPU per byte against it).
+        inA ip link del "wa$id"
+        ip netns exec "$nsA" "${WIREGUARD_GO:?}" -f "wg$id" >"$work/wggo-a.log" 2>&1 &
+        local wpid=$! n
+        pids+=("$wpid")
+        for ((n = 0; n < 50; n++)); do [[ -S /var/run/wireguard/wg$id.sock ]] && break; sleep 0.1; done
+        inA wg set "wg$id" private-key "$work/styx.key" listen-port 51820 \
+            peer "$stock_pub" preshared-key "$work/psk" allowed-ips 10.77.0.2/32 endpoint 192.0.2.2:51820
+        inA ip addr add 10.77.0.1/24 dev "wg$id"
+        inA ip link set "wg$id" mtu "$mtu" up
+        ping_ok "$nsA" 10.77.0.2
+        cpu_flow "wireguard-go tcp A->B" "$wpid"
+        cpu_flow "wireguard-go tcp B->A" "$wpid" -R
+    fi
     engine_stopped=1
 }
 
@@ -1196,6 +1310,7 @@ socket-drops) socket_drops ;;
 gro) gro ;;
 tcp-drops) tcp_drops ;;
 baseline) baseline ;;
+m5-gro) m5_gro ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true
