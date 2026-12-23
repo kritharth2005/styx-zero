@@ -330,6 +330,7 @@ public:
             {
                 session::RcuReadLock const lock;
                 endpoint_cache_peer_ = no_peer;
+                rx_peer_ = no_peer;
                 if (udp_out) {
                     flush_sends();
                 }
@@ -612,14 +613,20 @@ private:
             return false;
         }
         PeerId const peer = rx->keypair->peer;
+        // A GRO batch is nearly always one peer: look it up once (0046).
+        if (rx_peer_ != static_cast<u32>(peer)) {
+            rx_peer_ = static_cast<u32>(peer);
+            rx_owned_ = peers().immutable(peer).owner == slot_.id;
+            rx_act_ = &peers().activity(peer);
+        }
         // §3: commit() runs only on the peer's owner. Steering makes this
         // hold; a packet that arrives elsewhere is dropped, never committed.
-        if (peers().immutable(peer).owner != slot_.id) {
+        if (!rx_owned_) {
             counters().misrouted.add();
             return false;
         }
         auto const c = sessions().commit(*rx, now_);
-        PeerActivity& act = peers().activity(peer);
+        PeerActivity& act = *rx_act_;
         u32 const tick = tick_of(now_);
         if (c.authenticated) {
             touch(act, act.last_rx, tick, peer, lifecycle::wake_rx);
@@ -1488,6 +1495,9 @@ private:
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
+    u32 rx_peer_ = no_peer; // on_data's last peer, this wakeup
+    bool rx_owned_ = false;
+    PeerActivity* rx_act_ = nullptr;
 
     bool udp_paused_ = false;
     bool tun_paused_ = false;
