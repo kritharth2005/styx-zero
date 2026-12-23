@@ -4,8 +4,10 @@
 #
 # Usage: tools/ci/jobs.sh [job...]
 #   jobs: gcc-13/<preset> clang-19/<preset> (preset: debug release asan tsan),
-#         i386 fuzz clang-tidy release-audit format xcheck netns. Default: all but netns
-#         (which needs root: run-local.sh starts a privileged container for it).
+#         i386 fuzz fuzz-nightly clang-tidy release-audit format xcheck netns.
+#         Default: all but netns (which needs root: run-local.sh starts a
+#         privileged container for it) and fuzz-nightly (nightly.yml's job,
+#         about 41 minutes: decision 0034 Part E).
 #   CTEST_PARALLEL_LEVEL  optional: ctest -j, overriding the presets' 8
 #   CMAKE_BUILD_PARALLEL_LEVEL, JOBS  optional: build and clang-tidy jobs
 #   (all three are for hosts short of memory; CI leaves them unset)
@@ -44,6 +46,12 @@ run_job() {
             file build/i386/tests/styx_core_test | tee /dev/stderr | grep -q 'ELF 32-bit' &&
             ctest --preset i386 "${ctest_j[@]}"
         ;;
+    fuzz-nightly)
+        rm -rf build/fuzz
+        cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 &&
+            cmake --build --preset fuzz &&
+            ctest --preset fuzz-nightly
+        ;;
     fuzz | clang-tidy)
         rm -rf build/fuzz
         # clang-tidy also lints styx-engine-testhooks, built only with hooks on.
@@ -66,10 +74,11 @@ run_job() {
         ;;
     format) CLANG_FORMAT=clang-format-19 tools/lint/check-format.sh ;;
     xcheck) tools/xcheck/run.sh ;;
-    netns | netns-slow)
+    netns | netns-slow | netns-lifecycle)
         # Root, privileged container (tools/ci/run-local.sh netns). Not in
         # the default list: CI runs them as their own privileged jobs (M5).
-        # netns-slow is the label-slow part of the matrix (decision 0024).
+        # netns-slow is the label-slow part of the matrix (decision 0024);
+        # netns-lifecycle is Feature 3's (label lifecycle, decision 0033).
         rm -rf build/netns
         cmake --preset netns &&
             cmake --build --preset netns &&

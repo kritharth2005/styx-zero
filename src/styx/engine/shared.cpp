@@ -1,12 +1,15 @@
 #include "styx/engine/shared.hpp"
 
 #include "styx/core/assert.hpp"
+#include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
+#include "styx/engine/inject.hpp"
 #include "styx/proto/messages.hpp"
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/sessions.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <span>
@@ -19,8 +22,36 @@ PeerTable::PeerTable(usize peers, u32 workers)
     , immutable_(peers)
     , endpoints_(std::make_unique<Endpoint[]>(peers))    // NOLINT(*-avoid-c-arrays)
     , activity_(std::make_unique<PeerActivity[]>(peers)) // NOLINT(*-avoid-c-arrays)
+    , control_(std::make_unique<PeerControl[]>(peers))   // NOLINT(*-avoid-c-arrays)
 {
     STYX_ASSERT(workers >= 1);
+}
+
+void PeerTable::clear_activity(MonoTime now) noexcept
+{
+    u32 const never = never_tick(now);
+    for (usize i = 0; i < size(); ++i) {
+        PeerActivity& a = activity_[i];
+        for (std::atomic<u32>* f :
+             {&a.last_rx, &a.last_data_rx, &a.last_tx, &a.last_data_tx, &a.tx_first_since_rx}) {
+            f->store(never, std::memory_order_relaxed);
+        }
+    }
+}
+
+bool InstallGateState::allows(void const* ctx, PeerId peer, bool initiator) noexcept
+{
+    auto const& g = *static_cast<InstallGateState const*>(ctx);
+    // The handshake is consumed and its keypair about to be installed
+    // (§6.4): the last point at which a Disable can still stop it.
+    at_handshake_step(HandshakeStep::install_check, static_cast<u32>(peer),
+                      initiator ? g.initiated_epoch.at(static_cast<usize>(peer)) : 0);
+    PeerControl const& c = g.peers->control(peer);
+    if (c.enabled.load(std::memory_order_acquire) == 0) {
+        return false;
+    }
+    return !initiator || g.initiated_epoch.at(static_cast<usize>(peer)) ==
+                             c.epoch.load(std::memory_order_acquire);
 }
 
 usize index_table_live_for(usize max_peers, u32 workers) noexcept

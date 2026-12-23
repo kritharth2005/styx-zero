@@ -8,6 +8,12 @@ static uint8_t Wire_validate____core__CookieReply(EVERPARSE_APP_CTXT ctxt, EVERP
 static uint8_t Wire_validate____core__Data(uint32_t datagram_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
 static uint8_t Wire_validate____core__InnerIpv4(uint32_t plaintext_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
 static uint8_t Wire_validate____core__InnerIpv6(uint32_t plaintext_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
+static uint8_t Wire_validate____core__VnetHdr(uint32_t packet_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
+static uint8_t Wire_validate____core__InnerIpv4Header(uint32_t packet_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
+static uint8_t Wire_validate____core__InnerTcp(uint32_t segment_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
+static uint8_t Wire_validate____core__InnerUdp(uint32_t segment_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
+static inline uint8_t Wire_validate____core__RtAttr(EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
+static uint8_t Wire_validate____core__LinkReply(uint32_t msg_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos);
 
 static uint8_t Wire_validate____core__Header(EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
   /* Validating field header */
@@ -606,7 +612,7 @@ static uint8_t Wire_validate____core__InnerIpv4(uint32_t plaintext_len, EVERPARS
       uint8_t *bytesOfVersionIhl = (sl_base + positionOfVersionIhl);
       sl_pos[0] = positionAfterVersionIhl;
       uint8_t versionIhl = EverParse3d_Prelude_read____UINT8(bytesOfVersionIhl);
-      bool versionIhlConstraintIsOk = ((versionIhl >= 64) && (versionIhl <= 79));
+      bool versionIhlConstraintIsOk = ((versionIhl >= 69) && (versionIhl <= 79));
       if (versionIhlConstraintIsOk) {
         size_t scanOffset = 0;
         /* Validating field tos */
@@ -1300,6 +1306,2470 @@ uint64_t WireValidateInnerIpv6(uint32_t plaintext_len, uint8_t *ctxt, EVERPARSE_
   size_t initial = (size_t)start;
   size_t cursor = initial;
   uint8_t status = Wire_validate____core__InnerIpv6(plaintext_len, ctxt, handler, input, len, &cursor);
+  uint64_t position = (uint64_t)cursor;
+  return ((EverParse3d_Lowstar_ErrorCode_legacy_kind(status) * 1152921504606846976ULL) + position);
+}
+
+static uint8_t Wire_validate____core__VnetHdr(uint32_t packet_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
+  size_t currentPosition = sl_pos[0];
+  uint64_t fieldStartVnetHdr = (uint64_t)currentPosition;
+  size_t offsetInFlags = 0;
+  /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+  size_t offsetBeforeFlags = offsetInFlags;
+  size_t positionBeforeFlags = sl_pos[0];
+  size_t bytesRemainingBeforeFlags = (sl_len - positionBeforeFlags);
+  bool hasBytesForFlags;
+  if (offsetBeforeFlags <= bytesRemainingBeforeFlags) {
+    hasBytesForFlags = (1 <= (bytesRemainingBeforeFlags - offsetBeforeFlags));
+  }
+  else {
+    hasBytesForFlags = false;
+  }
+  uint8_t resultAfterFlags;
+  if (hasBytesForFlags) {
+    offsetInFlags = (offsetBeforeFlags + 1);
+    resultAfterFlags = EVERPARSE_STATUS_SUCCESS;
+  }
+  else {
+    resultAfterFlags = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+  }
+  uint8_t resultAfterVnetHdr;
+  if (resultAfterFlags == EVERPARSE_STATUS_SUCCESS) {
+    size_t positionOfFlags = sl_pos[0];
+    size_t positionAfterFlags = (positionOfFlags + 1);
+    uint8_t *bytesOfFlags = (sl_base + positionOfFlags);
+    sl_pos[0] = positionAfterFlags;
+    uint8_t flags = EverParse3d_Prelude_read____UINT8(bytesOfFlags);
+    bool flagsConstraintIsOk = (flags <= 2);
+    if (flagsConstraintIsOk) {
+      size_t currentPosition1 = sl_pos[0];
+      uint64_t fieldStartVnetHdr1 = (uint64_t)currentPosition1;
+      size_t offsetInGsoType = 0;
+      /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+      size_t offsetBeforeGsoType = offsetInGsoType;
+      size_t positionBeforeGsoType = sl_pos[0];
+      size_t bytesRemainingBeforeGsoType = (sl_len - positionBeforeGsoType);
+      bool hasBytesForGsoType;
+      if (offsetBeforeGsoType <= bytesRemainingBeforeGsoType) {
+        hasBytesForGsoType = (1 <= (bytesRemainingBeforeGsoType - offsetBeforeGsoType));
+      }
+      else {
+        hasBytesForGsoType = false;
+      }
+      uint8_t resultAfterGsoType;
+      if (hasBytesForGsoType) {
+        offsetInGsoType = (offsetBeforeGsoType + 1);
+        resultAfterGsoType = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultAfterGsoType = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+      }
+      uint8_t resultAfterVnetHdr_1;
+      if (resultAfterGsoType == EVERPARSE_STATUS_SUCCESS) {
+        size_t positionOfGsoType = sl_pos[0];
+        size_t positionAfterGsoType = (positionOfGsoType + 1);
+        uint8_t *bytesOfGsoType = (sl_base + positionOfGsoType);
+        sl_pos[0] = positionAfterGsoType;
+        uint8_t gsoType = EverParse3d_Prelude_read____UINT8(bytesOfGsoType);
+        bool gsoTypeConstraintIsOk = (((((gsoType == 0) || (gsoType == 1)) || (gsoType == 4)) || (gsoType == 5)) && ((gsoType == 0) || (flags == 1)));
+        if (gsoTypeConstraintIsOk) {
+          size_t scanOffset = 0;
+          /* Validating field hdr_len */
+          size_t currentPosition2 = sl_pos[0];
+          uint64_t streamPositionAtHdrLen = (uint64_t)currentPosition2;
+          size_t offsetOfHdrLen = scanOffset;
+          uint64_t startPositionOfHdrLen = (streamPositionAtHdrLen + (uint64_t)offsetOfHdrLen);
+          /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+          size_t offsetBeforeHdrLen = scanOffset;
+          size_t positionBeforeHdrLen = sl_pos[0];
+          size_t bytesRemainingBeforeHdrLen = (sl_len - positionBeforeHdrLen);
+          bool hasBytesForHdrLen;
+          if (offsetBeforeHdrLen <= bytesRemainingBeforeHdrLen) {
+            hasBytesForHdrLen = (2 <= (bytesRemainingBeforeHdrLen - offsetBeforeHdrLen));
+          }
+          else {
+            hasBytesForHdrLen = false;
+          }
+          uint8_t resultOfHdrLen;
+          if (hasBytesForHdrLen) {
+            scanOffset = (offsetBeforeHdrLen + 2);
+            resultOfHdrLen = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            resultOfHdrLen = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+          }
+          uint8_t res;
+          if (resultOfHdrLen == EVERPARSE_STATUS_SUCCESS) {
+            res = resultOfHdrLen;
+          }
+          else {
+            (void)(error_handler_fn("_VnetHdr", "hdr_len", EverParse3d_ErrorCode_error_reason_of_result(resultOfHdrLen), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfHdrLen), ctxt, sl_base, startPositionOfHdrLen));
+            res = resultOfHdrLen;
+          }
+          uint8_t resultAfterHdrLen;
+          if (res == EVERPARSE_STATUS_SUCCESS) {
+            size_t currentPosition3 = sl_pos[0];
+            size_t newPosition = (currentPosition3 + scanOffset);
+            sl_pos[0] = newPosition;
+            resultAfterHdrLen = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            resultAfterHdrLen = res;
+          }
+          if (resultAfterHdrLen == EVERPARSE_STATUS_SUCCESS) {
+            size_t currentPosition3_1 = sl_pos[0];
+            uint64_t fieldStartVnetHdr2 = (uint64_t)currentPosition3_1;
+            size_t offsetInGsoSize = 0;
+            /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+            size_t offsetBeforeGsoSize = offsetInGsoSize;
+            size_t positionBeforeGsoSize = sl_pos[0];
+            size_t bytesRemainingBeforeGsoSize = (sl_len - positionBeforeGsoSize);
+            bool hasBytesForGsoSize;
+            if (offsetBeforeGsoSize <= bytesRemainingBeforeGsoSize) {
+              hasBytesForGsoSize = (2 <= (bytesRemainingBeforeGsoSize - offsetBeforeGsoSize));
+            }
+            else {
+              hasBytesForGsoSize = false;
+            }
+            uint8_t resultAfterGsoSize;
+            if (hasBytesForGsoSize) {
+              offsetInGsoSize = (offsetBeforeGsoSize + 2);
+              resultAfterGsoSize = EVERPARSE_STATUS_SUCCESS;
+            }
+            else {
+              resultAfterGsoSize = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+            }
+            uint8_t resultAfterVnetHdr_2;
+            if (resultAfterGsoSize == EVERPARSE_STATUS_SUCCESS) {
+              size_t positionOfGsoSize = sl_pos[0];
+              size_t positionAfterGsoSize = (positionOfGsoSize + 2);
+              uint8_t *bytesOfGsoSize = (sl_base + positionOfGsoSize);
+              sl_pos[0] = positionAfterGsoSize;
+              uint16_t gsoSize = EverParse3d_Prelude_read____UINT16(bytesOfGsoSize);
+              bool gsoSizeConstraintIsOk = ((gsoType == 0) || (gsoSize > (uint16_t)0));
+              if (gsoSizeConstraintIsOk) {
+                size_t offsetInCsumStart = 0;
+                size_t currentPosition4 = sl_pos[0];
+                uint64_t streamPositionAtCsumStart = (uint64_t)currentPosition4;
+                size_t offsetOfCsumStart = offsetInCsumStart;
+                uint64_t startPositionOfCsumStart = (streamPositionAtCsumStart + (uint64_t)offsetOfCsumStart);
+                /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+                size_t offsetBeforeCsumStart = offsetInCsumStart;
+                size_t positionBeforeCsumStart = sl_pos[0];
+                size_t bytesRemainingBeforeCsumStart = (sl_len - positionBeforeCsumStart);
+                bool hasBytesForCsumStart;
+                if (offsetBeforeCsumStart <= bytesRemainingBeforeCsumStart) {
+                  hasBytesForCsumStart = (2 <= (bytesRemainingBeforeCsumStart - offsetBeforeCsumStart));
+                }
+                else {
+                  hasBytesForCsumStart = false;
+                }
+                uint8_t resultOfCsumStart;
+                if (hasBytesForCsumStart) {
+                  offsetInCsumStart = (offsetBeforeCsumStart + 2);
+                  resultOfCsumStart = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultOfCsumStart = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                }
+                uint8_t resultAfterCsumStart;
+                if (resultOfCsumStart == EVERPARSE_STATUS_SUCCESS) {
+                  resultAfterCsumStart = resultOfCsumStart;
+                }
+                else {
+                  (void)(error_handler_fn("_VnetHdr", "csum_start", EverParse3d_ErrorCode_error_reason_of_result(resultOfCsumStart), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfCsumStart), ctxt, sl_base, startPositionOfCsumStart));
+                  resultAfterCsumStart = resultOfCsumStart;
+                }
+                if (resultAfterCsumStart == EVERPARSE_STATUS_SUCCESS) {
+                  size_t positionOfCsumStart = sl_pos[0];
+                  size_t positionAfterCsumStart = (positionOfCsumStart + 2);
+                  uint8_t *bytesOfCsumStart = (sl_base + positionOfCsumStart);
+                  sl_pos[0] = positionAfterCsumStart;
+                  uint16_t csumStart = EverParse3d_Prelude_read____UINT16(bytesOfCsumStart);
+                  /* Validating field csum_offset */
+                  size_t currentPosition5 = sl_pos[0];
+                  uint64_t fieldStartVnetHdr3 = (uint64_t)currentPosition5;
+                  size_t offsetInCsumOffset_refinement = 0;
+                  /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+                  size_t offsetBeforeCsumOffset_refinement = offsetInCsumOffset_refinement;
+                  size_t positionBeforeCsumOffset_refinement = sl_pos[0];
+                  size_t bytesRemainingBeforeCsumOffset_refinement = (sl_len - positionBeforeCsumOffset_refinement);
+                  bool hasBytesForCsumOffset_refinement;
+                  if (offsetBeforeCsumOffset_refinement <= bytesRemainingBeforeCsumOffset_refinement) {
+                    hasBytesForCsumOffset_refinement = (2 <= (bytesRemainingBeforeCsumOffset_refinement - offsetBeforeCsumOffset_refinement));
+                  }
+                  else {
+                    hasBytesForCsumOffset_refinement = false;
+                  }
+                  uint8_t resultAfterCsumOffset_refinement;
+                  if (hasBytesForCsumOffset_refinement) {
+                    offsetInCsumOffset_refinement = (offsetBeforeCsumOffset_refinement + 2);
+                    resultAfterCsumOffset_refinement = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultAfterCsumOffset_refinement = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                  }
+                  uint8_t resultAfterVnetHdr_3;
+                  if (resultAfterCsumOffset_refinement == EVERPARSE_STATUS_SUCCESS) {
+                    /* reading field_value */
+                    size_t positionOfCsumOffset_refinement = sl_pos[0];
+                    size_t positionAfterCsumOffset_refinement = (positionOfCsumOffset_refinement + 2);
+                    uint8_t *bytesOfCsumOffset_refinement = (sl_base + positionOfCsumOffset_refinement);
+                    sl_pos[0] = positionAfterCsumOffset_refinement;
+                    uint16_t csumOffset_refinement = EverParse3d_Prelude_read____UINT16(bytesOfCsumOffset_refinement);
+                    /* start: checking constraint */
+                    bool csumOffset_refinementConstraintIsOk = ((flags != 1) || ((((csumOffset_refinement == (uint16_t)6) || (csumOffset_refinement == (uint16_t)16)) && ((uint32_t)csumStart <= packet_len)) && (((uint32_t)csumOffset_refinement + (uint32_t)2) <= (packet_len - (uint32_t)csumStart))));
+                    /* end: checking constraint */
+                    if (csumOffset_refinementConstraintIsOk) {
+                      resultAfterVnetHdr_3 = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultAfterVnetHdr_3 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+                    }
+                  }
+                  else {
+                    resultAfterVnetHdr_3 = resultAfterCsumOffset_refinement;
+                  }
+                  if (resultAfterVnetHdr_3 == EVERPARSE_STATUS_SUCCESS) {
+                    resultAfterVnetHdr_2 = resultAfterVnetHdr_3;
+                  }
+                  else {
+                    (void)(error_handler_fn("_VnetHdr", "csum_offset.refinement", EverParse3d_ErrorCode_error_reason_of_result(resultAfterVnetHdr_3), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterVnetHdr_3), ctxt, sl_base, fieldStartVnetHdr3));
+                    resultAfterVnetHdr_2 = resultAfterVnetHdr_3;
+                  }
+                }
+                else {
+                  resultAfterVnetHdr_2 = resultAfterCsumStart;
+                }
+              }
+              else {
+                resultAfterVnetHdr_2 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+              }
+            }
+            else {
+              resultAfterVnetHdr_2 = resultAfterGsoSize;
+            }
+            if (resultAfterVnetHdr_2 == EVERPARSE_STATUS_SUCCESS) {
+              resultAfterVnetHdr_1 = resultAfterVnetHdr_2;
+            }
+            else {
+              (void)(error_handler_fn("_VnetHdr", "gso_size", EverParse3d_ErrorCode_error_reason_of_result(resultAfterVnetHdr_2), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterVnetHdr_2), ctxt, sl_base, fieldStartVnetHdr2));
+              resultAfterVnetHdr_1 = resultAfterVnetHdr_2;
+            }
+          }
+          else {
+            resultAfterVnetHdr_1 = resultAfterHdrLen;
+          }
+        }
+        else {
+          resultAfterVnetHdr_1 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+        }
+      }
+      else {
+        resultAfterVnetHdr_1 = resultAfterGsoType;
+      }
+      if (resultAfterVnetHdr_1 == EVERPARSE_STATUS_SUCCESS) {
+        resultAfterVnetHdr = resultAfterVnetHdr_1;
+      }
+      else {
+        (void)(error_handler_fn("_VnetHdr", "gso_type", EverParse3d_ErrorCode_error_reason_of_result(resultAfterVnetHdr_1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterVnetHdr_1), ctxt, sl_base, fieldStartVnetHdr1));
+        resultAfterVnetHdr = resultAfterVnetHdr_1;
+      }
+    }
+    else {
+      resultAfterVnetHdr = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+    }
+  }
+  else {
+    resultAfterVnetHdr = resultAfterFlags;
+  }
+  if (resultAfterVnetHdr == EVERPARSE_STATUS_SUCCESS) {
+    return resultAfterVnetHdr;
+  }
+  else {
+    (void)(error_handler_fn("_VnetHdr", "flags", EverParse3d_ErrorCode_error_reason_of_result(resultAfterVnetHdr), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterVnetHdr), ctxt, sl_base, fieldStartVnetHdr));
+    return resultAfterVnetHdr;
+  }
+}
+
+uint64_t WireValidateVnetHdr(uint32_t packet_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start) {
+  size_t len = (size_t)length;
+  size_t initial = (size_t)start;
+  size_t cursor = initial;
+  uint8_t status = Wire_validate____core__VnetHdr(packet_len, ctxt, handler, input, len, &cursor);
+  uint64_t position = (uint64_t)cursor;
+  return ((EverParse3d_Lowstar_ErrorCode_legacy_kind(status) * 1152921504606846976ULL) + position);
+}
+
+static uint8_t Wire_validate____core__InnerIpv4Header(uint32_t packet_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
+  size_t currentPosition = sl_pos[0];
+  uint64_t fieldStartInnerIpv4header = (uint64_t)currentPosition;
+  /* Validating field __precondition */
+  bool preconditionConstraintIsOk = (packet_len >= (uint32_t)20);
+  uint8_t resultAfterInnerIpv4header;
+  if (preconditionConstraintIsOk) {
+    size_t currentPosition1 = sl_pos[0];
+    uint64_t fieldStartInnerIpv4header1 = (uint64_t)currentPosition1;
+    size_t offsetInVersionIhl = 0;
+    /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+    size_t offsetBeforeVersionIhl = offsetInVersionIhl;
+    size_t positionBeforeVersionIhl = sl_pos[0];
+    size_t bytesRemainingBeforeVersionIhl = (sl_len - positionBeforeVersionIhl);
+    bool hasBytesForVersionIhl;
+    if (offsetBeforeVersionIhl <= bytesRemainingBeforeVersionIhl) {
+      hasBytesForVersionIhl = (1 <= (bytesRemainingBeforeVersionIhl - offsetBeforeVersionIhl));
+    }
+    else {
+      hasBytesForVersionIhl = false;
+    }
+    uint8_t resultAfterVersionIhl;
+    if (hasBytesForVersionIhl) {
+      offsetInVersionIhl = (offsetBeforeVersionIhl + 1);
+      resultAfterVersionIhl = EVERPARSE_STATUS_SUCCESS;
+    }
+    else {
+      resultAfterVersionIhl = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+    }
+    uint8_t resultAfterInnerIpv4header_1;
+    if (resultAfterVersionIhl == EVERPARSE_STATUS_SUCCESS) {
+      size_t positionOfVersionIhl = sl_pos[0];
+      size_t positionAfterVersionIhl = (positionOfVersionIhl + 1);
+      uint8_t *bytesOfVersionIhl = (sl_base + positionOfVersionIhl);
+      sl_pos[0] = positionAfterVersionIhl;
+      uint8_t versionIhl = EverParse3d_Prelude_read____UINT8(bytesOfVersionIhl);
+      bool versionIhlConstraintIsOk = (((versionIhl >= 69) && (versionIhl <= 79)) && ((uint32_t)((versionIhl - 64) * 4) <= packet_len));
+      if (versionIhlConstraintIsOk) {
+        size_t scanOffset = 0;
+        /* Validating field tos */
+        size_t currentPosition2 = sl_pos[0];
+        uint64_t streamPositionAtTos = (uint64_t)currentPosition2;
+        size_t offsetOfTos = scanOffset;
+        uint64_t startPositionOfTos = (streamPositionAtTos + (uint64_t)offsetOfTos);
+        /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+        size_t offsetBeforeTos = scanOffset;
+        size_t positionBeforeTos = sl_pos[0];
+        size_t bytesRemainingBeforeTos = (sl_len - positionBeforeTos);
+        bool hasBytesForTos;
+        if (offsetBeforeTos <= bytesRemainingBeforeTos) {
+          hasBytesForTos = (1 <= (bytesRemainingBeforeTos - offsetBeforeTos));
+        }
+        else {
+          hasBytesForTos = false;
+        }
+        uint8_t resultOfTos;
+        if (hasBytesForTos) {
+          scanOffset = (offsetBeforeTos + 1);
+          resultOfTos = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultOfTos = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+        }
+        uint8_t res;
+        if (resultOfTos == EVERPARSE_STATUS_SUCCESS) {
+          res = resultOfTos;
+        }
+        else {
+          (void)(error_handler_fn("_InnerIpv4Header", "tos", EverParse3d_ErrorCode_error_reason_of_result(resultOfTos), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfTos), ctxt, sl_base, startPositionOfTos));
+          res = resultOfTos;
+        }
+        uint8_t resultAfterTos;
+        if (res == EVERPARSE_STATUS_SUCCESS) {
+          size_t currentPosition3 = sl_pos[0];
+          size_t newPosition = (currentPosition3 + scanOffset);
+          sl_pos[0] = newPosition;
+          resultAfterTos = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultAfterTos = res;
+        }
+        if (resultAfterTos == EVERPARSE_STATUS_SUCCESS) {
+          size_t currentPosition3_1 = sl_pos[0];
+          uint64_t fieldStartInnerIpv4header2 = (uint64_t)currentPosition3_1;
+          size_t offsetInTotalLength = 0;
+          /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+          size_t offsetBeforeTotalLength = offsetInTotalLength;
+          size_t positionBeforeTotalLength = sl_pos[0];
+          size_t bytesRemainingBeforeTotalLength = (sl_len - positionBeforeTotalLength);
+          bool hasBytesForTotalLength;
+          if (offsetBeforeTotalLength <= bytesRemainingBeforeTotalLength) {
+            hasBytesForTotalLength = (2 <= (bytesRemainingBeforeTotalLength - offsetBeforeTotalLength));
+          }
+          else {
+            hasBytesForTotalLength = false;
+          }
+          uint8_t resultAfterTotalLength;
+          if (hasBytesForTotalLength) {
+            offsetInTotalLength = (offsetBeforeTotalLength + 2);
+            resultAfterTotalLength = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            resultAfterTotalLength = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+          }
+          uint8_t resultAfterInnerIpv4header_2;
+          if (resultAfterTotalLength == EVERPARSE_STATUS_SUCCESS) {
+            size_t positionOfTotalLength = sl_pos[0];
+            size_t positionAfterTotalLength = (positionOfTotalLength + 2);
+            uint8_t *bytesOfTotalLength = (sl_base + positionOfTotalLength);
+            sl_pos[0] = positionAfterTotalLength;
+            uint16_t totalLength = EverParse3d_Prelude_read____UINT16BE(bytesOfTotalLength);
+            bool totalLengthConstraintIsOk = (((uint32_t)totalLength <= packet_len) && (totalLength >= (uint16_t)((versionIhl - 64) * 4)));
+            if (totalLengthConstraintIsOk) {
+              size_t scanOffset1 = 0;
+              /* Validating field identification */
+              size_t currentPosition4 = sl_pos[0];
+              uint64_t streamPositionAtIdentification = (uint64_t)currentPosition4;
+              size_t offsetOfIdentification = scanOffset1;
+              uint64_t startPositionOfIdentification = (streamPositionAtIdentification + (uint64_t)offsetOfIdentification);
+              /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+              size_t offsetBeforeIdentification = scanOffset1;
+              size_t positionBeforeIdentification = sl_pos[0];
+              size_t bytesRemainingBeforeIdentification = (sl_len - positionBeforeIdentification);
+              bool hasBytesForIdentification;
+              if (offsetBeforeIdentification <= bytesRemainingBeforeIdentification) {
+                hasBytesForIdentification = (2 <= (bytesRemainingBeforeIdentification - offsetBeforeIdentification));
+              }
+              else {
+                hasBytesForIdentification = false;
+              }
+              uint8_t resultOfIdentification;
+              if (hasBytesForIdentification) {
+                scanOffset1 = (offsetBeforeIdentification + 2);
+                resultOfIdentification = EVERPARSE_STATUS_SUCCESS;
+              }
+              else {
+                resultOfIdentification = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+              }
+              uint8_t res1;
+              if (resultOfIdentification == EVERPARSE_STATUS_SUCCESS) {
+                res1 = resultOfIdentification;
+              }
+              else {
+                (void)(error_handler_fn("_InnerIpv4Header", "identification", EverParse3d_ErrorCode_error_reason_of_result(resultOfIdentification), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIdentification), ctxt, sl_base, startPositionOfIdentification));
+                res1 = resultOfIdentification;
+              }
+              uint8_t resultAfterIdentification;
+              if (res1 == EVERPARSE_STATUS_SUCCESS) {
+                size_t currentPosition5 = sl_pos[0];
+                size_t newPosition_1 = (currentPosition5 + scanOffset1);
+                sl_pos[0] = newPosition_1;
+                resultAfterIdentification = EVERPARSE_STATUS_SUCCESS;
+              }
+              else {
+                resultAfterIdentification = res1;
+              }
+              if (resultAfterIdentification == EVERPARSE_STATUS_SUCCESS) {
+                size_t scanOffset2 = 0;
+                /* Validating field flags_fragment */
+                size_t currentPosition5_1 = sl_pos[0];
+                uint64_t streamPositionAtFlagsFragment = (uint64_t)currentPosition5_1;
+                size_t offsetOfFlagsFragment = scanOffset2;
+                uint64_t startPositionOfFlagsFragment = (streamPositionAtFlagsFragment + (uint64_t)offsetOfFlagsFragment);
+                /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+                size_t offsetBeforeFlagsFragment = scanOffset2;
+                size_t positionBeforeFlagsFragment = sl_pos[0];
+                size_t bytesRemainingBeforeFlagsFragment = (sl_len - positionBeforeFlagsFragment);
+                bool hasBytesForFlagsFragment;
+                if (offsetBeforeFlagsFragment <= bytesRemainingBeforeFlagsFragment) {
+                  hasBytesForFlagsFragment = (2 <= (bytesRemainingBeforeFlagsFragment - offsetBeforeFlagsFragment));
+                }
+                else {
+                  hasBytesForFlagsFragment = false;
+                }
+                uint8_t resultOfFlagsFragment;
+                if (hasBytesForFlagsFragment) {
+                  scanOffset2 = (offsetBeforeFlagsFragment + 2);
+                  resultOfFlagsFragment = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultOfFlagsFragment = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                }
+                uint8_t res2;
+                if (resultOfFlagsFragment == EVERPARSE_STATUS_SUCCESS) {
+                  res2 = resultOfFlagsFragment;
+                }
+                else {
+                  (void)(error_handler_fn("_InnerIpv4Header", "flags_fragment", EverParse3d_ErrorCode_error_reason_of_result(resultOfFlagsFragment), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfFlagsFragment), ctxt, sl_base, startPositionOfFlagsFragment));
+                  res2 = resultOfFlagsFragment;
+                }
+                uint8_t resultAfterFlagsFragment;
+                if (res2 == EVERPARSE_STATUS_SUCCESS) {
+                  size_t currentPosition6 = sl_pos[0];
+                  size_t newPosition_2 = (currentPosition6 + scanOffset2);
+                  sl_pos[0] = newPosition_2;
+                  resultAfterFlagsFragment = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultAfterFlagsFragment = res2;
+                }
+                if (resultAfterFlagsFragment == EVERPARSE_STATUS_SUCCESS) {
+                  size_t scanOffset3 = 0;
+                  /* Validating field ttl */
+                  size_t currentPosition6_1 = sl_pos[0];
+                  uint64_t streamPositionAtTtl = (uint64_t)currentPosition6_1;
+                  size_t offsetOfTtl = scanOffset3;
+                  uint64_t startPositionOfTtl = (streamPositionAtTtl + (uint64_t)offsetOfTtl);
+                  /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+                  size_t offsetBeforeTtl = scanOffset3;
+                  size_t positionBeforeTtl = sl_pos[0];
+                  size_t bytesRemainingBeforeTtl = (sl_len - positionBeforeTtl);
+                  bool hasBytesForTtl;
+                  if (offsetBeforeTtl <= bytesRemainingBeforeTtl) {
+                    hasBytesForTtl = (1 <= (bytesRemainingBeforeTtl - offsetBeforeTtl));
+                  }
+                  else {
+                    hasBytesForTtl = false;
+                  }
+                  uint8_t resultOfTtl;
+                  if (hasBytesForTtl) {
+                    scanOffset3 = (offsetBeforeTtl + 1);
+                    resultOfTtl = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultOfTtl = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                  }
+                  uint8_t res3;
+                  if (resultOfTtl == EVERPARSE_STATUS_SUCCESS) {
+                    res3 = resultOfTtl;
+                  }
+                  else {
+                    (void)(error_handler_fn("_InnerIpv4Header", "ttl", EverParse3d_ErrorCode_error_reason_of_result(resultOfTtl), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfTtl), ctxt, sl_base, startPositionOfTtl));
+                    res3 = resultOfTtl;
+                  }
+                  uint8_t resultAfterTtl;
+                  if (res3 == EVERPARSE_STATUS_SUCCESS) {
+                    size_t currentPosition7 = sl_pos[0];
+                    size_t newPosition_3 = (currentPosition7 + scanOffset3);
+                    sl_pos[0] = newPosition_3;
+                    resultAfterTtl = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultAfterTtl = res3;
+                  }
+                  if (resultAfterTtl == EVERPARSE_STATUS_SUCCESS) {
+                    size_t scanOffset4 = 0;
+                    /* Validating field protocol */
+                    size_t currentPosition7_1 = sl_pos[0];
+                    uint64_t streamPositionAtProtocol = (uint64_t)currentPosition7_1;
+                    size_t offsetOfProtocol = scanOffset4;
+                    uint64_t startPositionOfProtocol = (streamPositionAtProtocol + (uint64_t)offsetOfProtocol);
+                    /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+                    size_t offsetBeforeProtocol = scanOffset4;
+                    size_t positionBeforeProtocol = sl_pos[0];
+                    size_t bytesRemainingBeforeProtocol = (sl_len - positionBeforeProtocol);
+                    bool hasBytesForProtocol;
+                    if (offsetBeforeProtocol <= bytesRemainingBeforeProtocol) {
+                      hasBytesForProtocol = (1 <= (bytesRemainingBeforeProtocol - offsetBeforeProtocol));
+                    }
+                    else {
+                      hasBytesForProtocol = false;
+                    }
+                    uint8_t resultOfProtocol;
+                    if (hasBytesForProtocol) {
+                      scanOffset4 = (offsetBeforeProtocol + 1);
+                      resultOfProtocol = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultOfProtocol = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                    }
+                    uint8_t res4;
+                    if (resultOfProtocol == EVERPARSE_STATUS_SUCCESS) {
+                      res4 = resultOfProtocol;
+                    }
+                    else {
+                      (void)(error_handler_fn("_InnerIpv4Header", "protocol", EverParse3d_ErrorCode_error_reason_of_result(resultOfProtocol), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfProtocol), ctxt, sl_base, startPositionOfProtocol));
+                      res4 = resultOfProtocol;
+                    }
+                    uint8_t resultAfterProtocol;
+                    if (res4 == EVERPARSE_STATUS_SUCCESS) {
+                      size_t currentPosition8 = sl_pos[0];
+                      size_t newPosition_4 = (currentPosition8 + scanOffset4);
+                      sl_pos[0] = newPosition_4;
+                      resultAfterProtocol = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultAfterProtocol = res4;
+                    }
+                    if (resultAfterProtocol == EVERPARSE_STATUS_SUCCESS) {
+                      size_t scanOffset5 = 0;
+                      /* Validating field header_checksum */
+                      size_t currentPosition8_1 = sl_pos[0];
+                      uint64_t streamPositionAtHeaderChecksum = (uint64_t)currentPosition8_1;
+                      size_t offsetOfHeaderChecksum = scanOffset5;
+                      uint64_t startPositionOfHeaderChecksum = (streamPositionAtHeaderChecksum + (uint64_t)offsetOfHeaderChecksum);
+                      /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+                      size_t offsetBeforeHeaderChecksum = scanOffset5;
+                      size_t positionBeforeHeaderChecksum = sl_pos[0];
+                      size_t bytesRemainingBeforeHeaderChecksum = (sl_len - positionBeforeHeaderChecksum);
+                      bool hasBytesForHeaderChecksum;
+                      if (offsetBeforeHeaderChecksum <= bytesRemainingBeforeHeaderChecksum) {
+                        hasBytesForHeaderChecksum = (2 <= (bytesRemainingBeforeHeaderChecksum - offsetBeforeHeaderChecksum));
+                      }
+                      else {
+                        hasBytesForHeaderChecksum = false;
+                      }
+                      uint8_t resultOfHeaderChecksum;
+                      if (hasBytesForHeaderChecksum) {
+                        scanOffset5 = (offsetBeforeHeaderChecksum + 2);
+                        resultOfHeaderChecksum = EVERPARSE_STATUS_SUCCESS;
+                      }
+                      else {
+                        resultOfHeaderChecksum = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                      }
+                      uint8_t res5;
+                      if (resultOfHeaderChecksum == EVERPARSE_STATUS_SUCCESS) {
+                        res5 = resultOfHeaderChecksum;
+                      }
+                      else {
+                        (void)(error_handler_fn("_InnerIpv4Header", "header_checksum", EverParse3d_ErrorCode_error_reason_of_result(resultOfHeaderChecksum), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfHeaderChecksum), ctxt, sl_base, startPositionOfHeaderChecksum));
+                        res5 = resultOfHeaderChecksum;
+                      }
+                      uint8_t resultAfterHeaderChecksum;
+                      if (res5 == EVERPARSE_STATUS_SUCCESS) {
+                        size_t currentPosition9 = sl_pos[0];
+                        size_t newPosition_5 = (currentPosition9 + scanOffset5);
+                        sl_pos[0] = newPosition_5;
+                        resultAfterHeaderChecksum = EVERPARSE_STATUS_SUCCESS;
+                      }
+                      else {
+                        resultAfterHeaderChecksum = res5;
+                      }
+                      if (resultAfterHeaderChecksum == EVERPARSE_STATUS_SUCCESS) {
+                        /* Validating field source */
+                        size_t currentPosition9_1 = sl_pos[0];
+                        uint64_t fieldStartInnerIpv4header3 = (uint64_t)currentPosition9_1;
+                        size_t scanOffset6 = 0;
+                        size_t offsetBefore = scanOffset6;
+                        size_t positionBefore = sl_pos[0];
+                        size_t bytesRemainingBefore = (sl_len - positionBefore);
+                        bool hasBytesFor;
+                        if (offsetBefore <= bytesRemainingBefore) {
+                          hasBytesFor = ((size_t)4 <= (bytesRemainingBefore - offsetBefore));
+                        }
+                        else {
+                          hasBytesFor = false;
+                        }
+                        uint8_t res6;
+                        if (hasBytesFor) {
+                          scanOffset6 = (offsetBefore + (size_t)4);
+                          res6 = EVERPARSE_STATUS_SUCCESS;
+                        }
+                        else {
+                          res6 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                        }
+                        uint8_t resultAfterInnerIpv4header_3;
+                        if (res6 == EVERPARSE_STATUS_SUCCESS) {
+                          size_t currentPosition10 = sl_pos[0];
+                          size_t newPosition_6 = (currentPosition10 + scanOffset6);
+                          sl_pos[0] = newPosition_6;
+                          resultAfterInnerIpv4header_3 = EVERPARSE_STATUS_SUCCESS;
+                        }
+                        else {
+                          resultAfterInnerIpv4header_3 = res6;
+                        }
+                        uint8_t resultAfterSource;
+                        if (resultAfterInnerIpv4header_3 == EVERPARSE_STATUS_SUCCESS) {
+                          resultAfterSource = resultAfterInnerIpv4header_3;
+                        }
+                        else {
+                          (void)(error_handler_fn("_InnerIpv4Header", "source", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header_3), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header_3), ctxt, sl_base, fieldStartInnerIpv4header3));
+                          resultAfterSource = resultAfterInnerIpv4header_3;
+                        }
+                        if (resultAfterSource == EVERPARSE_STATUS_SUCCESS) {
+                          /* Validating field destination */
+                          size_t currentPosition10_1 = sl_pos[0];
+                          uint64_t fieldStartInnerIpv4header4 = (uint64_t)currentPosition10_1;
+                          size_t scanOffset7 = 0;
+                          size_t offsetBefore1 = scanOffset7;
+                          size_t positionBefore1 = sl_pos[0];
+                          size_t bytesRemainingBefore1 = (sl_len - positionBefore1);
+                          bool hasBytesFor1;
+                          if (offsetBefore1 <= bytesRemainingBefore1) {
+                            hasBytesFor1 = ((size_t)4 <= (bytesRemainingBefore1 - offsetBefore1));
+                          }
+                          else {
+                            hasBytesFor1 = false;
+                          }
+                          uint8_t res7;
+                          if (hasBytesFor1) {
+                            scanOffset7 = (offsetBefore1 + (size_t)4);
+                            res7 = EVERPARSE_STATUS_SUCCESS;
+                          }
+                          else {
+                            res7 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                          }
+                          uint8_t resultAfterInnerIpv4header1;
+                          if (res7 == EVERPARSE_STATUS_SUCCESS) {
+                            size_t currentPosition11 = sl_pos[0];
+                            size_t newPosition_7 = (currentPosition11 + scanOffset7);
+                            sl_pos[0] = newPosition_7;
+                            resultAfterInnerIpv4header1 = EVERPARSE_STATUS_SUCCESS;
+                          }
+                          else {
+                            resultAfterInnerIpv4header1 = res7;
+                          }
+                          uint8_t resultAfterDestination;
+                          if (resultAfterInnerIpv4header1 == EVERPARSE_STATUS_SUCCESS) {
+                            resultAfterDestination = resultAfterInnerIpv4header1;
+                          }
+                          else {
+                            (void)(error_handler_fn("_InnerIpv4Header", "destination", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header1), ctxt, sl_base, fieldStartInnerIpv4header4));
+                            resultAfterDestination = resultAfterInnerIpv4header1;
+                          }
+                          if (resultAfterDestination == EVERPARSE_STATUS_SUCCESS) {
+                            /* Validating field options */
+                            size_t currentPosition11_1 = sl_pos[0];
+                            uint64_t fieldStartInnerIpv4header5 = (uint64_t)currentPosition11_1;
+                            size_t scanOffset8 = 0;
+                            size_t offsetBefore2 = scanOffset8;
+                            size_t positionBefore2 = sl_pos[0];
+                            size_t bytesRemainingBefore2 = (sl_len - positionBefore2);
+                            bool hasBytesFor2;
+                            if (offsetBefore2 <= bytesRemainingBefore2) {
+                              hasBytesFor2 = ((size_t)((uint32_t)((versionIhl - 64) * 4) - (uint32_t)20) <= (bytesRemainingBefore2 - offsetBefore2));
+                            }
+                            else {
+                              hasBytesFor2 = false;
+                            }
+                            uint8_t res8;
+                            if (hasBytesFor2) {
+                              scanOffset8 = (offsetBefore2 + (size_t)((uint32_t)((versionIhl - 64) * 4) - (uint32_t)20));
+                              res8 = EVERPARSE_STATUS_SUCCESS;
+                            }
+                            else {
+                              res8 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                            }
+                            uint8_t resultAfterInnerIpv4header2;
+                            if (res8 == EVERPARSE_STATUS_SUCCESS) {
+                              size_t currentPosition12 = sl_pos[0];
+                              size_t newPosition_8 = (currentPosition12 + scanOffset8);
+                              sl_pos[0] = newPosition_8;
+                              resultAfterInnerIpv4header2 = EVERPARSE_STATUS_SUCCESS;
+                            }
+                            else {
+                              resultAfterInnerIpv4header2 = res8;
+                            }
+                            uint8_t resultAfterOptions;
+                            if (resultAfterInnerIpv4header2 == EVERPARSE_STATUS_SUCCESS) {
+                              resultAfterOptions = resultAfterInnerIpv4header2;
+                            }
+                            else {
+                              (void)(error_handler_fn("_InnerIpv4Header", "options", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header2), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header2), ctxt, sl_base, fieldStartInnerIpv4header5));
+                              resultAfterOptions = resultAfterInnerIpv4header2;
+                            }
+                            if (resultAfterOptions == EVERPARSE_STATUS_SUCCESS) {
+                              /* Validating field rest */
+                              size_t currentPosition12_1 = sl_pos[0];
+                              uint64_t fieldStartInnerIpv4header6 = (uint64_t)currentPosition12_1;
+                              size_t scanOffset9 = 0;
+                              size_t offsetBefore3 = scanOffset9;
+                              size_t positionBefore3 = sl_pos[0];
+                              size_t bytesRemainingBefore3 = (sl_len - positionBefore3);
+                              bool hasBytesFor3;
+                              if (offsetBefore3 <= bytesRemainingBefore3) {
+                                hasBytesFor3 = ((size_t)(packet_len - (uint32_t)((versionIhl - 64) * 4)) <= (bytesRemainingBefore3 - offsetBefore3));
+                              }
+                              else {
+                                hasBytesFor3 = false;
+                              }
+                              uint8_t res9;
+                              if (hasBytesFor3) {
+                                scanOffset9 = (offsetBefore3 + (size_t)(packet_len - (uint32_t)((versionIhl - 64) * 4)));
+                                res9 = EVERPARSE_STATUS_SUCCESS;
+                              }
+                              else {
+                                res9 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                              }
+                              uint8_t resultAfterInnerIpv4header3;
+                              if (res9 == EVERPARSE_STATUS_SUCCESS) {
+                                size_t currentPosition13 = sl_pos[0];
+                                size_t newPosition_9 = (currentPosition13 + scanOffset9);
+                                sl_pos[0] = newPosition_9;
+                                resultAfterInnerIpv4header3 = EVERPARSE_STATUS_SUCCESS;
+                              }
+                              else {
+                                resultAfterInnerIpv4header3 = res9;
+                              }
+                              if (resultAfterInnerIpv4header3 == EVERPARSE_STATUS_SUCCESS) {
+                                resultAfterInnerIpv4header_2 = resultAfterInnerIpv4header3;
+                              }
+                              else {
+                                (void)(error_handler_fn("_InnerIpv4Header", "rest", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header3), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header3), ctxt, sl_base, fieldStartInnerIpv4header6));
+                                resultAfterInnerIpv4header_2 = resultAfterInnerIpv4header3;
+                              }
+                            }
+                            else {
+                              resultAfterInnerIpv4header_2 = resultAfterOptions;
+                            }
+                          }
+                          else {
+                            resultAfterInnerIpv4header_2 = resultAfterDestination;
+                          }
+                        }
+                        else {
+                          resultAfterInnerIpv4header_2 = resultAfterSource;
+                        }
+                      }
+                      else {
+                        resultAfterInnerIpv4header_2 = resultAfterHeaderChecksum;
+                      }
+                    }
+                    else {
+                      resultAfterInnerIpv4header_2 = resultAfterProtocol;
+                    }
+                  }
+                  else {
+                    resultAfterInnerIpv4header_2 = resultAfterTtl;
+                  }
+                }
+                else {
+                  resultAfterInnerIpv4header_2 = resultAfterFlagsFragment;
+                }
+              }
+              else {
+                resultAfterInnerIpv4header_2 = resultAfterIdentification;
+              }
+            }
+            else {
+              resultAfterInnerIpv4header_2 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+            }
+          }
+          else {
+            resultAfterInnerIpv4header_2 = resultAfterTotalLength;
+          }
+          if (resultAfterInnerIpv4header_2 == EVERPARSE_STATUS_SUCCESS) {
+            resultAfterInnerIpv4header_1 = resultAfterInnerIpv4header_2;
+          }
+          else {
+            (void)(error_handler_fn("_InnerIpv4Header", "total_length", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header_2), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header_2), ctxt, sl_base, fieldStartInnerIpv4header2));
+            resultAfterInnerIpv4header_1 = resultAfterInnerIpv4header_2;
+          }
+        }
+        else {
+          resultAfterInnerIpv4header_1 = resultAfterTos;
+        }
+      }
+      else {
+        resultAfterInnerIpv4header_1 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+      }
+    }
+    else {
+      resultAfterInnerIpv4header_1 = resultAfterVersionIhl;
+    }
+    if (resultAfterInnerIpv4header_1 == EVERPARSE_STATUS_SUCCESS) {
+      resultAfterInnerIpv4header = resultAfterInnerIpv4header_1;
+    }
+    else {
+      (void)(error_handler_fn("_InnerIpv4Header", "version_ihl", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header_1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header_1), ctxt, sl_base, fieldStartInnerIpv4header1));
+      resultAfterInnerIpv4header = resultAfterInnerIpv4header_1;
+    }
+  }
+  else {
+    resultAfterInnerIpv4header = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+  }
+  if (resultAfterInnerIpv4header == EVERPARSE_STATUS_SUCCESS) {
+    return resultAfterInnerIpv4header;
+  }
+  else {
+    (void)(error_handler_fn("_InnerIpv4Header", "__precondition", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerIpv4header), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerIpv4header), ctxt, sl_base, fieldStartInnerIpv4header));
+    return resultAfterInnerIpv4header;
+  }
+}
+
+uint64_t WireValidateInnerIpv4header(uint32_t packet_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start) {
+  size_t len = (size_t)length;
+  size_t initial = (size_t)start;
+  size_t cursor = initial;
+  uint8_t status = Wire_validate____core__InnerIpv4Header(packet_len, ctxt, handler, input, len, &cursor);
+  uint64_t position = (uint64_t)cursor;
+  return ((EverParse3d_Lowstar_ErrorCode_legacy_kind(status) * 1152921504606846976ULL) + position);
+}
+
+static uint8_t Wire_validate____core__InnerTcp(uint32_t segment_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
+  size_t currentPosition = sl_pos[0];
+  uint64_t fieldStartInnerTcp = (uint64_t)currentPosition;
+  /* Validating field __precondition */
+  bool preconditionConstraintIsOk = (segment_len >= (uint32_t)20);
+  uint8_t resultAfterInnerTcp;
+  if (preconditionConstraintIsOk) {
+    size_t scanOffset = 0;
+    /* Validating field source_port */
+    size_t currentPosition1 = sl_pos[0];
+    uint64_t streamPositionAtSourcePort = (uint64_t)currentPosition1;
+    size_t offsetOfSourcePort = scanOffset;
+    uint64_t startPositionOfSourcePort = (streamPositionAtSourcePort + (uint64_t)offsetOfSourcePort);
+    /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+    size_t offsetBeforeSourcePort = scanOffset;
+    size_t positionBeforeSourcePort = sl_pos[0];
+    size_t bytesRemainingBeforeSourcePort = (sl_len - positionBeforeSourcePort);
+    bool hasBytesForSourcePort;
+    if (offsetBeforeSourcePort <= bytesRemainingBeforeSourcePort) {
+      hasBytesForSourcePort = (2 <= (bytesRemainingBeforeSourcePort - offsetBeforeSourcePort));
+    }
+    else {
+      hasBytesForSourcePort = false;
+    }
+    uint8_t resultOfSourcePort;
+    if (hasBytesForSourcePort) {
+      scanOffset = (offsetBeforeSourcePort + 2);
+      resultOfSourcePort = EVERPARSE_STATUS_SUCCESS;
+    }
+    else {
+      resultOfSourcePort = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+    }
+    uint8_t res;
+    if (resultOfSourcePort == EVERPARSE_STATUS_SUCCESS) {
+      res = resultOfSourcePort;
+    }
+    else {
+      (void)(error_handler_fn("_InnerTcp", "source_port", EverParse3d_ErrorCode_error_reason_of_result(resultOfSourcePort), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfSourcePort), ctxt, sl_base, startPositionOfSourcePort));
+      res = resultOfSourcePort;
+    }
+    uint8_t resultAfterSourcePort;
+    if (res == EVERPARSE_STATUS_SUCCESS) {
+      size_t currentPosition2 = sl_pos[0];
+      size_t newPosition = (currentPosition2 + scanOffset);
+      sl_pos[0] = newPosition;
+      resultAfterSourcePort = EVERPARSE_STATUS_SUCCESS;
+    }
+    else {
+      resultAfterSourcePort = res;
+    }
+    if (resultAfterSourcePort == EVERPARSE_STATUS_SUCCESS) {
+      size_t scanOffset1 = 0;
+      /* Validating field destination_port */
+      size_t currentPosition2_1 = sl_pos[0];
+      uint64_t streamPositionAtDestinationPort = (uint64_t)currentPosition2_1;
+      size_t offsetOfDestinationPort = scanOffset1;
+      uint64_t startPositionOfDestinationPort = (streamPositionAtDestinationPort + (uint64_t)offsetOfDestinationPort);
+      /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+      size_t offsetBeforeDestinationPort = scanOffset1;
+      size_t positionBeforeDestinationPort = sl_pos[0];
+      size_t bytesRemainingBeforeDestinationPort = (sl_len - positionBeforeDestinationPort);
+      bool hasBytesForDestinationPort;
+      if (offsetBeforeDestinationPort <= bytesRemainingBeforeDestinationPort) {
+        hasBytesForDestinationPort = (2 <= (bytesRemainingBeforeDestinationPort - offsetBeforeDestinationPort));
+      }
+      else {
+        hasBytesForDestinationPort = false;
+      }
+      uint8_t resultOfDestinationPort;
+      if (hasBytesForDestinationPort) {
+        scanOffset1 = (offsetBeforeDestinationPort + 2);
+        resultOfDestinationPort = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultOfDestinationPort = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+      }
+      uint8_t res1;
+      if (resultOfDestinationPort == EVERPARSE_STATUS_SUCCESS) {
+        res1 = resultOfDestinationPort;
+      }
+      else {
+        (void)(error_handler_fn("_InnerTcp", "destination_port", EverParse3d_ErrorCode_error_reason_of_result(resultOfDestinationPort), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfDestinationPort), ctxt, sl_base, startPositionOfDestinationPort));
+        res1 = resultOfDestinationPort;
+      }
+      uint8_t resultAfterDestinationPort;
+      if (res1 == EVERPARSE_STATUS_SUCCESS) {
+        size_t currentPosition3 = sl_pos[0];
+        size_t newPosition_1 = (currentPosition3 + scanOffset1);
+        sl_pos[0] = newPosition_1;
+        resultAfterDestinationPort = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultAfterDestinationPort = res1;
+      }
+      if (resultAfterDestinationPort == EVERPARSE_STATUS_SUCCESS) {
+        size_t scanOffset2 = 0;
+        /* Validating field sequence */
+        size_t currentPosition3_1 = sl_pos[0];
+        uint64_t streamPositionAtSequence = (uint64_t)currentPosition3_1;
+        size_t offsetOfSequence = scanOffset2;
+        uint64_t startPositionOfSequence = (streamPositionAtSequence + (uint64_t)offsetOfSequence);
+        /* Checking that we have enough space for a UINT32BE, i.e., 4 bytes */
+        size_t offsetBeforeSequence = scanOffset2;
+        size_t positionBeforeSequence = sl_pos[0];
+        size_t bytesRemainingBeforeSequence = (sl_len - positionBeforeSequence);
+        bool hasBytesForSequence;
+        if (offsetBeforeSequence <= bytesRemainingBeforeSequence) {
+          hasBytesForSequence = (4 <= (bytesRemainingBeforeSequence - offsetBeforeSequence));
+        }
+        else {
+          hasBytesForSequence = false;
+        }
+        uint8_t resultOfSequence;
+        if (hasBytesForSequence) {
+          scanOffset2 = (offsetBeforeSequence + 4);
+          resultOfSequence = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultOfSequence = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+        }
+        uint8_t res2;
+        if (resultOfSequence == EVERPARSE_STATUS_SUCCESS) {
+          res2 = resultOfSequence;
+        }
+        else {
+          (void)(error_handler_fn("_InnerTcp", "sequence", EverParse3d_ErrorCode_error_reason_of_result(resultOfSequence), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfSequence), ctxt, sl_base, startPositionOfSequence));
+          res2 = resultOfSequence;
+        }
+        uint8_t resultAfterSequence;
+        if (res2 == EVERPARSE_STATUS_SUCCESS) {
+          size_t currentPosition4 = sl_pos[0];
+          size_t newPosition_2 = (currentPosition4 + scanOffset2);
+          sl_pos[0] = newPosition_2;
+          resultAfterSequence = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultAfterSequence = res2;
+        }
+        if (resultAfterSequence == EVERPARSE_STATUS_SUCCESS) {
+          size_t scanOffset3 = 0;
+          /* Validating field acknowledgement */
+          size_t currentPosition4_1 = sl_pos[0];
+          uint64_t streamPositionAtAcknowledgement = (uint64_t)currentPosition4_1;
+          size_t offsetOfAcknowledgement = scanOffset3;
+          uint64_t startPositionOfAcknowledgement = (streamPositionAtAcknowledgement + (uint64_t)offsetOfAcknowledgement);
+          /* Checking that we have enough space for a UINT32BE, i.e., 4 bytes */
+          size_t offsetBeforeAcknowledgement = scanOffset3;
+          size_t positionBeforeAcknowledgement = sl_pos[0];
+          size_t bytesRemainingBeforeAcknowledgement = (sl_len - positionBeforeAcknowledgement);
+          bool hasBytesForAcknowledgement;
+          if (offsetBeforeAcknowledgement <= bytesRemainingBeforeAcknowledgement) {
+            hasBytesForAcknowledgement = (4 <= (bytesRemainingBeforeAcknowledgement - offsetBeforeAcknowledgement));
+          }
+          else {
+            hasBytesForAcknowledgement = false;
+          }
+          uint8_t resultOfAcknowledgement;
+          if (hasBytesForAcknowledgement) {
+            scanOffset3 = (offsetBeforeAcknowledgement + 4);
+            resultOfAcknowledgement = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            resultOfAcknowledgement = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+          }
+          uint8_t res3;
+          if (resultOfAcknowledgement == EVERPARSE_STATUS_SUCCESS) {
+            res3 = resultOfAcknowledgement;
+          }
+          else {
+            (void)(error_handler_fn("_InnerTcp", "acknowledgement", EverParse3d_ErrorCode_error_reason_of_result(resultOfAcknowledgement), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfAcknowledgement), ctxt, sl_base, startPositionOfAcknowledgement));
+            res3 = resultOfAcknowledgement;
+          }
+          uint8_t resultAfterAcknowledgement;
+          if (res3 == EVERPARSE_STATUS_SUCCESS) {
+            size_t currentPosition5 = sl_pos[0];
+            size_t newPosition_3 = (currentPosition5 + scanOffset3);
+            sl_pos[0] = newPosition_3;
+            resultAfterAcknowledgement = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            resultAfterAcknowledgement = res3;
+          }
+          if (resultAfterAcknowledgement == EVERPARSE_STATUS_SUCCESS) {
+            size_t currentPosition5_1 = sl_pos[0];
+            uint64_t fieldStartInnerTcp1 = (uint64_t)currentPosition5_1;
+            size_t offsetInDataOffset = 0;
+            /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+            size_t offsetBeforeDataOffset = offsetInDataOffset;
+            size_t positionBeforeDataOffset = sl_pos[0];
+            size_t bytesRemainingBeforeDataOffset = (sl_len - positionBeforeDataOffset);
+            bool hasBytesForDataOffset;
+            if (offsetBeforeDataOffset <= bytesRemainingBeforeDataOffset) {
+              hasBytesForDataOffset = (1 <= (bytesRemainingBeforeDataOffset - offsetBeforeDataOffset));
+            }
+            else {
+              hasBytesForDataOffset = false;
+            }
+            uint8_t resultAfterDataOffset;
+            if (hasBytesForDataOffset) {
+              offsetInDataOffset = (offsetBeforeDataOffset + 1);
+              resultAfterDataOffset = EVERPARSE_STATUS_SUCCESS;
+            }
+            else {
+              resultAfterDataOffset = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+            }
+            uint8_t resultAfterInnerTcp_1;
+            if (resultAfterDataOffset == EVERPARSE_STATUS_SUCCESS) {
+              size_t positionOfDataOffset = sl_pos[0];
+              size_t positionAfterDataOffset = (positionOfDataOffset + 1);
+              uint8_t *bytesOfDataOffset = (sl_base + positionOfDataOffset);
+              sl_pos[0] = positionAfterDataOffset;
+              uint8_t dataOffset = EverParse3d_Prelude_read____UINT8(bytesOfDataOffset);
+              bool dataOffsetConstraintIsOk = ((dataOffset >= 80) && ((uint32_t)((dataOffset / 16) * 4) <= segment_len));
+              if (dataOffsetConstraintIsOk) {
+                size_t scanOffset4 = 0;
+                /* Validating field tcp_flags */
+                size_t currentPosition6 = sl_pos[0];
+                uint64_t streamPositionAtTcpFlags = (uint64_t)currentPosition6;
+                size_t offsetOfTcpFlags = scanOffset4;
+                uint64_t startPositionOfTcpFlags = (streamPositionAtTcpFlags + (uint64_t)offsetOfTcpFlags);
+                /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+                size_t offsetBeforeTcpFlags = scanOffset4;
+                size_t positionBeforeTcpFlags = sl_pos[0];
+                size_t bytesRemainingBeforeTcpFlags = (sl_len - positionBeforeTcpFlags);
+                bool hasBytesForTcpFlags;
+                if (offsetBeforeTcpFlags <= bytesRemainingBeforeTcpFlags) {
+                  hasBytesForTcpFlags = (1 <= (bytesRemainingBeforeTcpFlags - offsetBeforeTcpFlags));
+                }
+                else {
+                  hasBytesForTcpFlags = false;
+                }
+                uint8_t resultOfTcpFlags;
+                if (hasBytesForTcpFlags) {
+                  scanOffset4 = (offsetBeforeTcpFlags + 1);
+                  resultOfTcpFlags = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultOfTcpFlags = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                }
+                uint8_t res4;
+                if (resultOfTcpFlags == EVERPARSE_STATUS_SUCCESS) {
+                  res4 = resultOfTcpFlags;
+                }
+                else {
+                  (void)(error_handler_fn("_InnerTcp", "tcp_flags", EverParse3d_ErrorCode_error_reason_of_result(resultOfTcpFlags), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfTcpFlags), ctxt, sl_base, startPositionOfTcpFlags));
+                  res4 = resultOfTcpFlags;
+                }
+                uint8_t resultAfterTcpFlags;
+                if (res4 == EVERPARSE_STATUS_SUCCESS) {
+                  size_t currentPosition7 = sl_pos[0];
+                  size_t newPosition_4 = (currentPosition7 + scanOffset4);
+                  sl_pos[0] = newPosition_4;
+                  resultAfterTcpFlags = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultAfterTcpFlags = res4;
+                }
+                if (resultAfterTcpFlags == EVERPARSE_STATUS_SUCCESS) {
+                  size_t scanOffset5 = 0;
+                  /* Validating field window */
+                  size_t currentPosition7_1 = sl_pos[0];
+                  uint64_t streamPositionAtWindow = (uint64_t)currentPosition7_1;
+                  size_t offsetOfWindow = scanOffset5;
+                  uint64_t startPositionOfWindow = (streamPositionAtWindow + (uint64_t)offsetOfWindow);
+                  /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+                  size_t offsetBeforeWindow = scanOffset5;
+                  size_t positionBeforeWindow = sl_pos[0];
+                  size_t bytesRemainingBeforeWindow = (sl_len - positionBeforeWindow);
+                  bool hasBytesForWindow;
+                  if (offsetBeforeWindow <= bytesRemainingBeforeWindow) {
+                    hasBytesForWindow = (2 <= (bytesRemainingBeforeWindow - offsetBeforeWindow));
+                  }
+                  else {
+                    hasBytesForWindow = false;
+                  }
+                  uint8_t resultOfWindow;
+                  if (hasBytesForWindow) {
+                    scanOffset5 = (offsetBeforeWindow + 2);
+                    resultOfWindow = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultOfWindow = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                  }
+                  uint8_t res5;
+                  if (resultOfWindow == EVERPARSE_STATUS_SUCCESS) {
+                    res5 = resultOfWindow;
+                  }
+                  else {
+                    (void)(error_handler_fn("_InnerTcp", "window", EverParse3d_ErrorCode_error_reason_of_result(resultOfWindow), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfWindow), ctxt, sl_base, startPositionOfWindow));
+                    res5 = resultOfWindow;
+                  }
+                  uint8_t resultAfterWindow;
+                  if (res5 == EVERPARSE_STATUS_SUCCESS) {
+                    size_t currentPosition8 = sl_pos[0];
+                    size_t newPosition_5 = (currentPosition8 + scanOffset5);
+                    sl_pos[0] = newPosition_5;
+                    resultAfterWindow = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultAfterWindow = res5;
+                  }
+                  if (resultAfterWindow == EVERPARSE_STATUS_SUCCESS) {
+                    size_t scanOffset6 = 0;
+                    /* Validating field checksum */
+                    size_t currentPosition8_1 = sl_pos[0];
+                    uint64_t streamPositionAtChecksum = (uint64_t)currentPosition8_1;
+                    size_t offsetOfChecksum = scanOffset6;
+                    uint64_t startPositionOfChecksum = (streamPositionAtChecksum + (uint64_t)offsetOfChecksum);
+                    /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+                    size_t offsetBeforeChecksum = scanOffset6;
+                    size_t positionBeforeChecksum = sl_pos[0];
+                    size_t bytesRemainingBeforeChecksum = (sl_len - positionBeforeChecksum);
+                    bool hasBytesForChecksum;
+                    if (offsetBeforeChecksum <= bytesRemainingBeforeChecksum) {
+                      hasBytesForChecksum = (2 <= (bytesRemainingBeforeChecksum - offsetBeforeChecksum));
+                    }
+                    else {
+                      hasBytesForChecksum = false;
+                    }
+                    uint8_t resultOfChecksum;
+                    if (hasBytesForChecksum) {
+                      scanOffset6 = (offsetBeforeChecksum + 2);
+                      resultOfChecksum = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultOfChecksum = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                    }
+                    uint8_t res6;
+                    if (resultOfChecksum == EVERPARSE_STATUS_SUCCESS) {
+                      res6 = resultOfChecksum;
+                    }
+                    else {
+                      (void)(error_handler_fn("_InnerTcp", "checksum", EverParse3d_ErrorCode_error_reason_of_result(resultOfChecksum), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfChecksum), ctxt, sl_base, startPositionOfChecksum));
+                      res6 = resultOfChecksum;
+                    }
+                    uint8_t resultAfterChecksum;
+                    if (res6 == EVERPARSE_STATUS_SUCCESS) {
+                      size_t currentPosition9 = sl_pos[0];
+                      size_t newPosition_6 = (currentPosition9 + scanOffset6);
+                      sl_pos[0] = newPosition_6;
+                      resultAfterChecksum = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultAfterChecksum = res6;
+                    }
+                    if (resultAfterChecksum == EVERPARSE_STATUS_SUCCESS) {
+                      size_t scanOffset7 = 0;
+                      /* Validating field urgent */
+                      size_t currentPosition9_1 = sl_pos[0];
+                      uint64_t streamPositionAtUrgent = (uint64_t)currentPosition9_1;
+                      size_t offsetOfUrgent = scanOffset7;
+                      uint64_t startPositionOfUrgent = (streamPositionAtUrgent + (uint64_t)offsetOfUrgent);
+                      /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+                      size_t offsetBeforeUrgent = scanOffset7;
+                      size_t positionBeforeUrgent = sl_pos[0];
+                      size_t bytesRemainingBeforeUrgent = (sl_len - positionBeforeUrgent);
+                      bool hasBytesForUrgent;
+                      if (offsetBeforeUrgent <= bytesRemainingBeforeUrgent) {
+                        hasBytesForUrgent = (2 <= (bytesRemainingBeforeUrgent - offsetBeforeUrgent));
+                      }
+                      else {
+                        hasBytesForUrgent = false;
+                      }
+                      uint8_t resultOfUrgent;
+                      if (hasBytesForUrgent) {
+                        scanOffset7 = (offsetBeforeUrgent + 2);
+                        resultOfUrgent = EVERPARSE_STATUS_SUCCESS;
+                      }
+                      else {
+                        resultOfUrgent = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                      }
+                      uint8_t res7;
+                      if (resultOfUrgent == EVERPARSE_STATUS_SUCCESS) {
+                        res7 = resultOfUrgent;
+                      }
+                      else {
+                        (void)(error_handler_fn("_InnerTcp", "urgent", EverParse3d_ErrorCode_error_reason_of_result(resultOfUrgent), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfUrgent), ctxt, sl_base, startPositionOfUrgent));
+                        res7 = resultOfUrgent;
+                      }
+                      uint8_t resultAfterUrgent;
+                      if (res7 == EVERPARSE_STATUS_SUCCESS) {
+                        size_t currentPosition10 = sl_pos[0];
+                        size_t newPosition_7 = (currentPosition10 + scanOffset7);
+                        sl_pos[0] = newPosition_7;
+                        resultAfterUrgent = EVERPARSE_STATUS_SUCCESS;
+                      }
+                      else {
+                        resultAfterUrgent = res7;
+                      }
+                      if (resultAfterUrgent == EVERPARSE_STATUS_SUCCESS) {
+                        /* Validating field options */
+                        size_t currentPosition10_1 = sl_pos[0];
+                        uint64_t fieldStartInnerTcp2 = (uint64_t)currentPosition10_1;
+                        size_t scanOffset8 = 0;
+                        size_t offsetBefore = scanOffset8;
+                        size_t positionBefore = sl_pos[0];
+                        size_t bytesRemainingBefore = (sl_len - positionBefore);
+                        bool hasBytesFor;
+                        if (offsetBefore <= bytesRemainingBefore) {
+                          hasBytesFor = ((size_t)((uint32_t)((dataOffset / 16) * 4) - (uint32_t)20) <= (bytesRemainingBefore - offsetBefore));
+                        }
+                        else {
+                          hasBytesFor = false;
+                        }
+                        uint8_t res8;
+                        if (hasBytesFor) {
+                          scanOffset8 = (offsetBefore + (size_t)((uint32_t)((dataOffset / 16) * 4) - (uint32_t)20));
+                          res8 = EVERPARSE_STATUS_SUCCESS;
+                        }
+                        else {
+                          res8 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                        }
+                        uint8_t resultAfterInnerTcp_2;
+                        if (res8 == EVERPARSE_STATUS_SUCCESS) {
+                          size_t currentPosition11 = sl_pos[0];
+                          size_t newPosition_8 = (currentPosition11 + scanOffset8);
+                          sl_pos[0] = newPosition_8;
+                          resultAfterInnerTcp_2 = EVERPARSE_STATUS_SUCCESS;
+                        }
+                        else {
+                          resultAfterInnerTcp_2 = res8;
+                        }
+                        uint8_t resultAfterOptions;
+                        if (resultAfterInnerTcp_2 == EVERPARSE_STATUS_SUCCESS) {
+                          resultAfterOptions = resultAfterInnerTcp_2;
+                        }
+                        else {
+                          (void)(error_handler_fn("_InnerTcp", "options", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerTcp_2), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerTcp_2), ctxt, sl_base, fieldStartInnerTcp2));
+                          resultAfterOptions = resultAfterInnerTcp_2;
+                        }
+                        if (resultAfterOptions == EVERPARSE_STATUS_SUCCESS) {
+                          /* Validating field payload */
+                          size_t currentPosition11_1 = sl_pos[0];
+                          uint64_t fieldStartInnerTcp3 = (uint64_t)currentPosition11_1;
+                          size_t scanOffset9 = 0;
+                          size_t offsetBefore1 = scanOffset9;
+                          size_t positionBefore1 = sl_pos[0];
+                          size_t bytesRemainingBefore1 = (sl_len - positionBefore1);
+                          bool hasBytesFor1;
+                          if (offsetBefore1 <= bytesRemainingBefore1) {
+                            hasBytesFor1 = ((size_t)(segment_len - (uint32_t)((dataOffset / 16) * 4)) <= (bytesRemainingBefore1 - offsetBefore1));
+                          }
+                          else {
+                            hasBytesFor1 = false;
+                          }
+                          uint8_t res9;
+                          if (hasBytesFor1) {
+                            scanOffset9 = (offsetBefore1 + (size_t)(segment_len - (uint32_t)((dataOffset / 16) * 4)));
+                            res9 = EVERPARSE_STATUS_SUCCESS;
+                          }
+                          else {
+                            res9 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                          }
+                          uint8_t resultAfterInnerTcp1;
+                          if (res9 == EVERPARSE_STATUS_SUCCESS) {
+                            size_t currentPosition12 = sl_pos[0];
+                            size_t newPosition_9 = (currentPosition12 + scanOffset9);
+                            sl_pos[0] = newPosition_9;
+                            resultAfterInnerTcp1 = EVERPARSE_STATUS_SUCCESS;
+                          }
+                          else {
+                            resultAfterInnerTcp1 = res9;
+                          }
+                          if (resultAfterInnerTcp1 == EVERPARSE_STATUS_SUCCESS) {
+                            resultAfterInnerTcp_1 = resultAfterInnerTcp1;
+                          }
+                          else {
+                            (void)(error_handler_fn("_InnerTcp", "payload", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerTcp1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerTcp1), ctxt, sl_base, fieldStartInnerTcp3));
+                            resultAfterInnerTcp_1 = resultAfterInnerTcp1;
+                          }
+                        }
+                        else {
+                          resultAfterInnerTcp_1 = resultAfterOptions;
+                        }
+                      }
+                      else {
+                        resultAfterInnerTcp_1 = resultAfterUrgent;
+                      }
+                    }
+                    else {
+                      resultAfterInnerTcp_1 = resultAfterChecksum;
+                    }
+                  }
+                  else {
+                    resultAfterInnerTcp_1 = resultAfterWindow;
+                  }
+                }
+                else {
+                  resultAfterInnerTcp_1 = resultAfterTcpFlags;
+                }
+              }
+              else {
+                resultAfterInnerTcp_1 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+              }
+            }
+            else {
+              resultAfterInnerTcp_1 = resultAfterDataOffset;
+            }
+            if (resultAfterInnerTcp_1 == EVERPARSE_STATUS_SUCCESS) {
+              resultAfterInnerTcp = resultAfterInnerTcp_1;
+            }
+            else {
+              (void)(error_handler_fn("_InnerTcp", "data_offset", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerTcp_1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerTcp_1), ctxt, sl_base, fieldStartInnerTcp1));
+              resultAfterInnerTcp = resultAfterInnerTcp_1;
+            }
+          }
+          else {
+            resultAfterInnerTcp = resultAfterAcknowledgement;
+          }
+        }
+        else {
+          resultAfterInnerTcp = resultAfterSequence;
+        }
+      }
+      else {
+        resultAfterInnerTcp = resultAfterDestinationPort;
+      }
+    }
+    else {
+      resultAfterInnerTcp = resultAfterSourcePort;
+    }
+  }
+  else {
+    resultAfterInnerTcp = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+  }
+  if (resultAfterInnerTcp == EVERPARSE_STATUS_SUCCESS) {
+    return resultAfterInnerTcp;
+  }
+  else {
+    (void)(error_handler_fn("_InnerTcp", "__precondition", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerTcp), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerTcp), ctxt, sl_base, fieldStartInnerTcp));
+    return resultAfterInnerTcp;
+  }
+}
+
+uint64_t WireValidateInnerTcp(uint32_t segment_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start) {
+  size_t len = (size_t)length;
+  size_t initial = (size_t)start;
+  size_t cursor = initial;
+  uint8_t status = Wire_validate____core__InnerTcp(segment_len, ctxt, handler, input, len, &cursor);
+  uint64_t position = (uint64_t)cursor;
+  return ((EverParse3d_Lowstar_ErrorCode_legacy_kind(status) * 1152921504606846976ULL) + position);
+}
+
+static uint8_t Wire_validate____core__InnerUdp(uint32_t segment_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
+  size_t currentPosition = sl_pos[0];
+  uint64_t fieldStartInnerUdp = (uint64_t)currentPosition;
+  /* Validating field __precondition */
+  bool preconditionConstraintIsOk = (segment_len >= (uint32_t)8);
+  uint8_t resultAfterInnerUdp;
+  if (preconditionConstraintIsOk) {
+    size_t scanOffset = 0;
+    /* Validating field source_port */
+    size_t currentPosition1 = sl_pos[0];
+    uint64_t streamPositionAtSourcePort = (uint64_t)currentPosition1;
+    size_t offsetOfSourcePort = scanOffset;
+    uint64_t startPositionOfSourcePort = (streamPositionAtSourcePort + (uint64_t)offsetOfSourcePort);
+    /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+    size_t offsetBeforeSourcePort = scanOffset;
+    size_t positionBeforeSourcePort = sl_pos[0];
+    size_t bytesRemainingBeforeSourcePort = (sl_len - positionBeforeSourcePort);
+    bool hasBytesForSourcePort;
+    if (offsetBeforeSourcePort <= bytesRemainingBeforeSourcePort) {
+      hasBytesForSourcePort = (2 <= (bytesRemainingBeforeSourcePort - offsetBeforeSourcePort));
+    }
+    else {
+      hasBytesForSourcePort = false;
+    }
+    uint8_t resultOfSourcePort;
+    if (hasBytesForSourcePort) {
+      scanOffset = (offsetBeforeSourcePort + 2);
+      resultOfSourcePort = EVERPARSE_STATUS_SUCCESS;
+    }
+    else {
+      resultOfSourcePort = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+    }
+    uint8_t res;
+    if (resultOfSourcePort == EVERPARSE_STATUS_SUCCESS) {
+      res = resultOfSourcePort;
+    }
+    else {
+      (void)(error_handler_fn("_InnerUdp", "source_port", EverParse3d_ErrorCode_error_reason_of_result(resultOfSourcePort), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfSourcePort), ctxt, sl_base, startPositionOfSourcePort));
+      res = resultOfSourcePort;
+    }
+    uint8_t resultAfterSourcePort;
+    if (res == EVERPARSE_STATUS_SUCCESS) {
+      size_t currentPosition2 = sl_pos[0];
+      size_t newPosition = (currentPosition2 + scanOffset);
+      sl_pos[0] = newPosition;
+      resultAfterSourcePort = EVERPARSE_STATUS_SUCCESS;
+    }
+    else {
+      resultAfterSourcePort = res;
+    }
+    if (resultAfterSourcePort == EVERPARSE_STATUS_SUCCESS) {
+      size_t scanOffset1 = 0;
+      /* Validating field destination_port */
+      size_t currentPosition2_1 = sl_pos[0];
+      uint64_t streamPositionAtDestinationPort = (uint64_t)currentPosition2_1;
+      size_t offsetOfDestinationPort = scanOffset1;
+      uint64_t startPositionOfDestinationPort = (streamPositionAtDestinationPort + (uint64_t)offsetOfDestinationPort);
+      /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+      size_t offsetBeforeDestinationPort = scanOffset1;
+      size_t positionBeforeDestinationPort = sl_pos[0];
+      size_t bytesRemainingBeforeDestinationPort = (sl_len - positionBeforeDestinationPort);
+      bool hasBytesForDestinationPort;
+      if (offsetBeforeDestinationPort <= bytesRemainingBeforeDestinationPort) {
+        hasBytesForDestinationPort = (2 <= (bytesRemainingBeforeDestinationPort - offsetBeforeDestinationPort));
+      }
+      else {
+        hasBytesForDestinationPort = false;
+      }
+      uint8_t resultOfDestinationPort;
+      if (hasBytesForDestinationPort) {
+        scanOffset1 = (offsetBeforeDestinationPort + 2);
+        resultOfDestinationPort = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultOfDestinationPort = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+      }
+      uint8_t res1;
+      if (resultOfDestinationPort == EVERPARSE_STATUS_SUCCESS) {
+        res1 = resultOfDestinationPort;
+      }
+      else {
+        (void)(error_handler_fn("_InnerUdp", "destination_port", EverParse3d_ErrorCode_error_reason_of_result(resultOfDestinationPort), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfDestinationPort), ctxt, sl_base, startPositionOfDestinationPort));
+        res1 = resultOfDestinationPort;
+      }
+      uint8_t resultAfterDestinationPort;
+      if (res1 == EVERPARSE_STATUS_SUCCESS) {
+        size_t currentPosition3 = sl_pos[0];
+        size_t newPosition_1 = (currentPosition3 + scanOffset1);
+        sl_pos[0] = newPosition_1;
+        resultAfterDestinationPort = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultAfterDestinationPort = res1;
+      }
+      if (resultAfterDestinationPort == EVERPARSE_STATUS_SUCCESS) {
+        size_t currentPosition3_1 = sl_pos[0];
+        uint64_t fieldStartInnerUdp1 = (uint64_t)currentPosition3_1;
+        size_t offsetInLength = 0;
+        /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+        size_t offsetBeforeLength = offsetInLength;
+        size_t positionBeforeLength = sl_pos[0];
+        size_t bytesRemainingBeforeLength = (sl_len - positionBeforeLength);
+        bool hasBytesForLength;
+        if (offsetBeforeLength <= bytesRemainingBeforeLength) {
+          hasBytesForLength = (2 <= (bytesRemainingBeforeLength - offsetBeforeLength));
+        }
+        else {
+          hasBytesForLength = false;
+        }
+        uint8_t resultAfterLength;
+        if (hasBytesForLength) {
+          offsetInLength = (offsetBeforeLength + 2);
+          resultAfterLength = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultAfterLength = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+        }
+        uint8_t resultAfterInnerUdp_1;
+        if (resultAfterLength == EVERPARSE_STATUS_SUCCESS) {
+          size_t positionOfLength = sl_pos[0];
+          size_t positionAfterLength = (positionOfLength + 2);
+          uint8_t *bytesOfLength = (sl_base + positionOfLength);
+          sl_pos[0] = positionAfterLength;
+          uint16_t length = EverParse3d_Prelude_read____UINT16BE(bytesOfLength);
+          bool lengthConstraintIsOk = ((length >= (uint16_t)8) && ((uint32_t)length <= segment_len));
+          if (lengthConstraintIsOk) {
+            size_t scanOffset2 = 0;
+            /* Validating field checksum */
+            size_t currentPosition4 = sl_pos[0];
+            uint64_t streamPositionAtChecksum = (uint64_t)currentPosition4;
+            size_t offsetOfChecksum = scanOffset2;
+            uint64_t startPositionOfChecksum = (streamPositionAtChecksum + (uint64_t)offsetOfChecksum);
+            /* Checking that we have enough space for a UINT16BE, i.e., 2 bytes */
+            size_t offsetBeforeChecksum = scanOffset2;
+            size_t positionBeforeChecksum = sl_pos[0];
+            size_t bytesRemainingBeforeChecksum = (sl_len - positionBeforeChecksum);
+            bool hasBytesForChecksum;
+            if (offsetBeforeChecksum <= bytesRemainingBeforeChecksum) {
+              hasBytesForChecksum = (2 <= (bytesRemainingBeforeChecksum - offsetBeforeChecksum));
+            }
+            else {
+              hasBytesForChecksum = false;
+            }
+            uint8_t resultOfChecksum;
+            if (hasBytesForChecksum) {
+              scanOffset2 = (offsetBeforeChecksum + 2);
+              resultOfChecksum = EVERPARSE_STATUS_SUCCESS;
+            }
+            else {
+              resultOfChecksum = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+            }
+            uint8_t res2;
+            if (resultOfChecksum == EVERPARSE_STATUS_SUCCESS) {
+              res2 = resultOfChecksum;
+            }
+            else {
+              (void)(error_handler_fn("_InnerUdp", "checksum", EverParse3d_ErrorCode_error_reason_of_result(resultOfChecksum), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfChecksum), ctxt, sl_base, startPositionOfChecksum));
+              res2 = resultOfChecksum;
+            }
+            uint8_t resultAfterChecksum;
+            if (res2 == EVERPARSE_STATUS_SUCCESS) {
+              size_t currentPosition5 = sl_pos[0];
+              size_t newPosition_2 = (currentPosition5 + scanOffset2);
+              sl_pos[0] = newPosition_2;
+              resultAfterChecksum = EVERPARSE_STATUS_SUCCESS;
+            }
+            else {
+              resultAfterChecksum = res2;
+            }
+            if (resultAfterChecksum == EVERPARSE_STATUS_SUCCESS) {
+              /* Validating field payload */
+              size_t currentPosition5_1 = sl_pos[0];
+              uint64_t fieldStartInnerUdp2 = (uint64_t)currentPosition5_1;
+              size_t scanOffset3 = 0;
+              size_t offsetBefore = scanOffset3;
+              size_t positionBefore = sl_pos[0];
+              size_t bytesRemainingBefore = (sl_len - positionBefore);
+              bool hasBytesFor;
+              if (offsetBefore <= bytesRemainingBefore) {
+                hasBytesFor = ((size_t)(segment_len - (uint32_t)8) <= (bytesRemainingBefore - offsetBefore));
+              }
+              else {
+                hasBytesFor = false;
+              }
+              uint8_t res3;
+              if (hasBytesFor) {
+                scanOffset3 = (offsetBefore + (size_t)(segment_len - (uint32_t)8));
+                res3 = EVERPARSE_STATUS_SUCCESS;
+              }
+              else {
+                res3 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+              }
+              uint8_t resultAfterInnerUdp_2;
+              if (res3 == EVERPARSE_STATUS_SUCCESS) {
+                size_t currentPosition6 = sl_pos[0];
+                size_t newPosition_3 = (currentPosition6 + scanOffset3);
+                sl_pos[0] = newPosition_3;
+                resultAfterInnerUdp_2 = EVERPARSE_STATUS_SUCCESS;
+              }
+              else {
+                resultAfterInnerUdp_2 = res3;
+              }
+              if (resultAfterInnerUdp_2 == EVERPARSE_STATUS_SUCCESS) {
+                resultAfterInnerUdp_1 = resultAfterInnerUdp_2;
+              }
+              else {
+                (void)(error_handler_fn("_InnerUdp", "payload", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerUdp_2), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerUdp_2), ctxt, sl_base, fieldStartInnerUdp2));
+                resultAfterInnerUdp_1 = resultAfterInnerUdp_2;
+              }
+            }
+            else {
+              resultAfterInnerUdp_1 = resultAfterChecksum;
+            }
+          }
+          else {
+            resultAfterInnerUdp_1 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+          }
+        }
+        else {
+          resultAfterInnerUdp_1 = resultAfterLength;
+        }
+        if (resultAfterInnerUdp_1 == EVERPARSE_STATUS_SUCCESS) {
+          resultAfterInnerUdp = resultAfterInnerUdp_1;
+        }
+        else {
+          (void)(error_handler_fn("_InnerUdp", "length", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerUdp_1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerUdp_1), ctxt, sl_base, fieldStartInnerUdp1));
+          resultAfterInnerUdp = resultAfterInnerUdp_1;
+        }
+      }
+      else {
+        resultAfterInnerUdp = resultAfterDestinationPort;
+      }
+    }
+    else {
+      resultAfterInnerUdp = resultAfterSourcePort;
+    }
+  }
+  else {
+    resultAfterInnerUdp = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+  }
+  if (resultAfterInnerUdp == EVERPARSE_STATUS_SUCCESS) {
+    return resultAfterInnerUdp;
+  }
+  else {
+    (void)(error_handler_fn("_InnerUdp", "__precondition", EverParse3d_ErrorCode_error_reason_of_result(resultAfterInnerUdp), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterInnerUdp), ctxt, sl_base, fieldStartInnerUdp));
+    return resultAfterInnerUdp;
+  }
+}
+
+uint64_t WireValidateInnerUdp(uint32_t segment_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start) {
+  size_t len = (size_t)length;
+  size_t initial = (size_t)start;
+  size_t cursor = initial;
+  uint8_t status = Wire_validate____core__InnerUdp(segment_len, ctxt, handler, input, len, &cursor);
+  uint64_t position = (uint64_t)cursor;
+  return ((EverParse3d_Lowstar_ErrorCode_legacy_kind(status) * 1152921504606846976ULL) + position);
+}
+
+static inline uint8_t Wire_validate____core__RtAttr(EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
+  size_t currentPosition = sl_pos[0];
+  uint64_t fieldStartRtAttr = (uint64_t)currentPosition;
+  size_t offsetInAttrLen = 0;
+  /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+  size_t offsetBeforeAttrLen = offsetInAttrLen;
+  size_t positionBeforeAttrLen = sl_pos[0];
+  size_t bytesRemainingBeforeAttrLen = (sl_len - positionBeforeAttrLen);
+  bool hasBytesForAttrLen;
+  if (offsetBeforeAttrLen <= bytesRemainingBeforeAttrLen) {
+    hasBytesForAttrLen = (2 <= (bytesRemainingBeforeAttrLen - offsetBeforeAttrLen));
+  }
+  else {
+    hasBytesForAttrLen = false;
+  }
+  uint8_t resultAfterAttrLen;
+  if (hasBytesForAttrLen) {
+    offsetInAttrLen = (offsetBeforeAttrLen + 2);
+    resultAfterAttrLen = EVERPARSE_STATUS_SUCCESS;
+  }
+  else {
+    resultAfterAttrLen = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+  }
+  uint8_t resultAfterRtAttr;
+  if (resultAfterAttrLen == EVERPARSE_STATUS_SUCCESS) {
+    size_t positionOfAttrLen = sl_pos[0];
+    size_t positionAfterAttrLen = (positionOfAttrLen + 2);
+    uint8_t *bytesOfAttrLen = (sl_base + positionOfAttrLen);
+    sl_pos[0] = positionAfterAttrLen;
+    uint16_t attrLen = EverParse3d_Prelude_read____UINT16(bytesOfAttrLen);
+    bool attrLenConstraintIsOk = (attrLen >= (uint16_t)4);
+    if (attrLenConstraintIsOk) {
+      size_t scanOffset = 0;
+      /* Validating field attr_type */
+      size_t currentPosition1 = sl_pos[0];
+      uint64_t streamPositionAtAttrType = (uint64_t)currentPosition1;
+      size_t offsetOfAttrType = scanOffset;
+      uint64_t startPositionOfAttrType = (streamPositionAtAttrType + (uint64_t)offsetOfAttrType);
+      /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+      size_t offsetBeforeAttrType = scanOffset;
+      size_t positionBeforeAttrType = sl_pos[0];
+      size_t bytesRemainingBeforeAttrType = (sl_len - positionBeforeAttrType);
+      bool hasBytesForAttrType;
+      if (offsetBeforeAttrType <= bytesRemainingBeforeAttrType) {
+        hasBytesForAttrType = (2 <= (bytesRemainingBeforeAttrType - offsetBeforeAttrType));
+      }
+      else {
+        hasBytesForAttrType = false;
+      }
+      uint8_t resultOfAttrType;
+      if (hasBytesForAttrType) {
+        scanOffset = (offsetBeforeAttrType + 2);
+        resultOfAttrType = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultOfAttrType = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+      }
+      uint8_t res;
+      if (resultOfAttrType == EVERPARSE_STATUS_SUCCESS) {
+        res = resultOfAttrType;
+      }
+      else {
+        (void)(error_handler_fn("_RtAttr", "attr_type", EverParse3d_ErrorCode_error_reason_of_result(resultOfAttrType), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfAttrType), ctxt, sl_base, startPositionOfAttrType));
+        res = resultOfAttrType;
+      }
+      uint8_t resultAfterAttrType;
+      if (res == EVERPARSE_STATUS_SUCCESS) {
+        size_t currentPosition2 = sl_pos[0];
+        size_t newPosition = (currentPosition2 + scanOffset);
+        sl_pos[0] = newPosition;
+        resultAfterAttrType = EVERPARSE_STATUS_SUCCESS;
+      }
+      else {
+        resultAfterAttrType = res;
+      }
+      if (resultAfterAttrType == EVERPARSE_STATUS_SUCCESS) {
+        /* Validating field value */
+        size_t currentPosition2_1 = sl_pos[0];
+        uint64_t fieldStartRtAttr1 = (uint64_t)currentPosition2_1;
+        size_t scanOffset1 = 0;
+        size_t offsetBefore = scanOffset1;
+        size_t positionBefore = sl_pos[0];
+        size_t bytesRemainingBefore = (sl_len - positionBefore);
+        bool hasBytesFor;
+        if (offsetBefore <= bytesRemainingBefore) {
+          hasBytesFor = ((size_t)((uint32_t)attrLen - (uint32_t)4) <= (bytesRemainingBefore - offsetBefore));
+        }
+        else {
+          hasBytesFor = false;
+        }
+        uint8_t res1;
+        if (hasBytesFor) {
+          scanOffset1 = (offsetBefore + (size_t)((uint32_t)attrLen - (uint32_t)4));
+          res1 = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          res1 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+        }
+        uint8_t resultAfterRtAttr_1;
+        if (res1 == EVERPARSE_STATUS_SUCCESS) {
+          size_t currentPosition3 = sl_pos[0];
+          size_t newPosition_1 = (currentPosition3 + scanOffset1);
+          sl_pos[0] = newPosition_1;
+          resultAfterRtAttr_1 = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultAfterRtAttr_1 = res1;
+        }
+        uint8_t resultAfterValue;
+        if (resultAfterRtAttr_1 == EVERPARSE_STATUS_SUCCESS) {
+          resultAfterValue = resultAfterRtAttr_1;
+        }
+        else {
+          (void)(error_handler_fn("_RtAttr", "value", EverParse3d_ErrorCode_error_reason_of_result(resultAfterRtAttr_1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterRtAttr_1), ctxt, sl_base, fieldStartRtAttr1));
+          resultAfterValue = resultAfterRtAttr_1;
+        }
+        if (resultAfterValue == EVERPARSE_STATUS_SUCCESS) {
+          /* Validating field pad */
+          size_t currentPosition3_1 = sl_pos[0];
+          uint64_t fieldStartRtAttr2 = (uint64_t)currentPosition3_1;
+          size_t scanOffset2 = 0;
+          size_t offsetBefore1 = scanOffset2;
+          size_t positionBefore1 = sl_pos[0];
+          size_t bytesRemainingBefore1 = (sl_len - positionBefore1);
+          bool hasBytesFor1;
+          if (offsetBefore1 <= bytesRemainingBefore1) {
+            hasBytesFor1 = ((size_t)(((((uint32_t)attrLen + (uint32_t)3) / (uint32_t)4) * (uint32_t)4) - (uint32_t)attrLen) <= (bytesRemainingBefore1 - offsetBefore1));
+          }
+          else {
+            hasBytesFor1 = false;
+          }
+          uint8_t res2;
+          if (hasBytesFor1) {
+            scanOffset2 = (offsetBefore1 + (size_t)(((((uint32_t)attrLen + (uint32_t)3) / (uint32_t)4) * (uint32_t)4) - (uint32_t)attrLen));
+            res2 = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            res2 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+          }
+          uint8_t resultAfterRtAttr1;
+          if (res2 == EVERPARSE_STATUS_SUCCESS) {
+            size_t currentPosition4 = sl_pos[0];
+            size_t newPosition_2 = (currentPosition4 + scanOffset2);
+            sl_pos[0] = newPosition_2;
+            resultAfterRtAttr1 = EVERPARSE_STATUS_SUCCESS;
+          }
+          else {
+            resultAfterRtAttr1 = res2;
+          }
+          if (resultAfterRtAttr1 == EVERPARSE_STATUS_SUCCESS) {
+            resultAfterRtAttr = resultAfterRtAttr1;
+          }
+          else {
+            (void)(error_handler_fn("_RtAttr", "pad", EverParse3d_ErrorCode_error_reason_of_result(resultAfterRtAttr1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterRtAttr1), ctxt, sl_base, fieldStartRtAttr2));
+            resultAfterRtAttr = resultAfterRtAttr1;
+          }
+        }
+        else {
+          resultAfterRtAttr = resultAfterValue;
+        }
+      }
+      else {
+        resultAfterRtAttr = resultAfterAttrType;
+      }
+    }
+    else {
+      resultAfterRtAttr = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+    }
+  }
+  else {
+    resultAfterRtAttr = resultAfterAttrLen;
+  }
+  if (resultAfterRtAttr == EVERPARSE_STATUS_SUCCESS) {
+    return resultAfterRtAttr;
+  }
+  else {
+    (void)(error_handler_fn("_RtAttr", "attr_len", EverParse3d_ErrorCode_error_reason_of_result(resultAfterRtAttr), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterRtAttr), ctxt, sl_base, fieldStartRtAttr));
+    return resultAfterRtAttr;
+  }
+}
+
+static uint8_t Wire_validate____core__LinkReply(uint32_t msg_len, EVERPARSE_APP_CTXT ctxt, EVERPARSE_ERROR_HANDLER error_handler_fn, uint8_t *sl_base, size_t sl_len, size_t *sl_pos) {
+  size_t currentPosition = sl_pos[0];
+  uint64_t fieldStartLinkReply = (uint64_t)currentPosition;
+  /* Validating field __precondition */
+  bool preconditionConstraintIsOk = (msg_len >= (uint32_t)32);
+  uint8_t resultAfterLinkReply;
+  if (preconditionConstraintIsOk) {
+    size_t currentPosition1 = sl_pos[0];
+    uint64_t fieldStartLinkReply1 = (uint64_t)currentPosition1;
+    size_t offsetInNlmsgLen = 0;
+    /* Checking that we have enough space for a UINT32, i.e., 4 bytes */
+    size_t offsetBeforeNlmsgLen = offsetInNlmsgLen;
+    size_t positionBeforeNlmsgLen = sl_pos[0];
+    size_t bytesRemainingBeforeNlmsgLen = (sl_len - positionBeforeNlmsgLen);
+    bool hasBytesForNlmsgLen;
+    if (offsetBeforeNlmsgLen <= bytesRemainingBeforeNlmsgLen) {
+      hasBytesForNlmsgLen = (4 <= (bytesRemainingBeforeNlmsgLen - offsetBeforeNlmsgLen));
+    }
+    else {
+      hasBytesForNlmsgLen = false;
+    }
+    uint8_t resultAfterNlmsgLen;
+    if (hasBytesForNlmsgLen) {
+      offsetInNlmsgLen = (offsetBeforeNlmsgLen + 4);
+      resultAfterNlmsgLen = EVERPARSE_STATUS_SUCCESS;
+    }
+    else {
+      resultAfterNlmsgLen = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+    }
+    uint8_t resultAfterLinkReply_1;
+    if (resultAfterNlmsgLen == EVERPARSE_STATUS_SUCCESS) {
+      size_t positionOfNlmsgLen = sl_pos[0];
+      size_t positionAfterNlmsgLen = (positionOfNlmsgLen + 4);
+      uint8_t *bytesOfNlmsgLen = (sl_base + positionOfNlmsgLen);
+      sl_pos[0] = positionAfterNlmsgLen;
+      uint32_t nlmsgLen = EverParse3d_Prelude_read____UINT32(bytesOfNlmsgLen);
+      bool nlmsgLenConstraintIsOk = (nlmsgLen == msg_len);
+      if (nlmsgLenConstraintIsOk) {
+        size_t currentPosition2 = sl_pos[0];
+        uint64_t fieldStartLinkReply2 = (uint64_t)currentPosition2;
+        size_t offsetInNlmsgType = 0;
+        /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+        size_t offsetBeforeNlmsgType = offsetInNlmsgType;
+        size_t positionBeforeNlmsgType = sl_pos[0];
+        size_t bytesRemainingBeforeNlmsgType = (sl_len - positionBeforeNlmsgType);
+        bool hasBytesForNlmsgType;
+        if (offsetBeforeNlmsgType <= bytesRemainingBeforeNlmsgType) {
+          hasBytesForNlmsgType = (2 <= (bytesRemainingBeforeNlmsgType - offsetBeforeNlmsgType));
+        }
+        else {
+          hasBytesForNlmsgType = false;
+        }
+        uint8_t resultAfterNlmsgType;
+        if (hasBytesForNlmsgType) {
+          offsetInNlmsgType = (offsetBeforeNlmsgType + 2);
+          resultAfterNlmsgType = EVERPARSE_STATUS_SUCCESS;
+        }
+        else {
+          resultAfterNlmsgType = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+        }
+        uint8_t resultAfterLinkReply_2;
+        if (resultAfterNlmsgType == EVERPARSE_STATUS_SUCCESS) {
+          size_t positionOfNlmsgType = sl_pos[0];
+          size_t positionAfterNlmsgType = (positionOfNlmsgType + 2);
+          uint8_t *bytesOfNlmsgType = (sl_base + positionOfNlmsgType);
+          sl_pos[0] = positionAfterNlmsgType;
+          uint16_t nlmsgType = EverParse3d_Prelude_read____UINT16(bytesOfNlmsgType);
+          bool nlmsgTypeConstraintIsOk = (nlmsgType == (uint16_t)16);
+          if (nlmsgTypeConstraintIsOk) {
+            size_t scanOffset = 0;
+            /* Validating field nlmsg_flags */
+            size_t currentPosition3 = sl_pos[0];
+            uint64_t streamPositionAtNlmsgFlags = (uint64_t)currentPosition3;
+            size_t offsetOfNlmsgFlags = scanOffset;
+            uint64_t startPositionOfNlmsgFlags = (streamPositionAtNlmsgFlags + (uint64_t)offsetOfNlmsgFlags);
+            /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+            size_t offsetBeforeNlmsgFlags = scanOffset;
+            size_t positionBeforeNlmsgFlags = sl_pos[0];
+            size_t bytesRemainingBeforeNlmsgFlags = (sl_len - positionBeforeNlmsgFlags);
+            bool hasBytesForNlmsgFlags;
+            if (offsetBeforeNlmsgFlags <= bytesRemainingBeforeNlmsgFlags) {
+              hasBytesForNlmsgFlags = (2 <= (bytesRemainingBeforeNlmsgFlags - offsetBeforeNlmsgFlags));
+            }
+            else {
+              hasBytesForNlmsgFlags = false;
+            }
+            uint8_t resultOfNlmsgFlags;
+            if (hasBytesForNlmsgFlags) {
+              scanOffset = (offsetBeforeNlmsgFlags + 2);
+              resultOfNlmsgFlags = EVERPARSE_STATUS_SUCCESS;
+            }
+            else {
+              resultOfNlmsgFlags = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+            }
+            uint8_t res;
+            if (resultOfNlmsgFlags == EVERPARSE_STATUS_SUCCESS) {
+              res = resultOfNlmsgFlags;
+            }
+            else {
+              (void)(error_handler_fn("_LinkReply", "nlmsg_flags", EverParse3d_ErrorCode_error_reason_of_result(resultOfNlmsgFlags), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfNlmsgFlags), ctxt, sl_base, startPositionOfNlmsgFlags));
+              res = resultOfNlmsgFlags;
+            }
+            uint8_t resultAfterNlmsgFlags;
+            if (res == EVERPARSE_STATUS_SUCCESS) {
+              size_t currentPosition4 = sl_pos[0];
+              size_t newPosition = (currentPosition4 + scanOffset);
+              sl_pos[0] = newPosition;
+              resultAfterNlmsgFlags = EVERPARSE_STATUS_SUCCESS;
+            }
+            else {
+              resultAfterNlmsgFlags = res;
+            }
+            if (resultAfterNlmsgFlags == EVERPARSE_STATUS_SUCCESS) {
+              size_t scanOffset1 = 0;
+              /* Validating field nlmsg_seq */
+              size_t currentPosition4_1 = sl_pos[0];
+              uint64_t streamPositionAtNlmsgSeq = (uint64_t)currentPosition4_1;
+              size_t offsetOfNlmsgSeq = scanOffset1;
+              uint64_t startPositionOfNlmsgSeq = (streamPositionAtNlmsgSeq + (uint64_t)offsetOfNlmsgSeq);
+              /* Checking that we have enough space for a UINT32, i.e., 4 bytes */
+              size_t offsetBeforeNlmsgSeq = scanOffset1;
+              size_t positionBeforeNlmsgSeq = sl_pos[0];
+              size_t bytesRemainingBeforeNlmsgSeq = (sl_len - positionBeforeNlmsgSeq);
+              bool hasBytesForNlmsgSeq;
+              if (offsetBeforeNlmsgSeq <= bytesRemainingBeforeNlmsgSeq) {
+                hasBytesForNlmsgSeq = (4 <= (bytesRemainingBeforeNlmsgSeq - offsetBeforeNlmsgSeq));
+              }
+              else {
+                hasBytesForNlmsgSeq = false;
+              }
+              uint8_t resultOfNlmsgSeq;
+              if (hasBytesForNlmsgSeq) {
+                scanOffset1 = (offsetBeforeNlmsgSeq + 4);
+                resultOfNlmsgSeq = EVERPARSE_STATUS_SUCCESS;
+              }
+              else {
+                resultOfNlmsgSeq = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+              }
+              uint8_t res1;
+              if (resultOfNlmsgSeq == EVERPARSE_STATUS_SUCCESS) {
+                res1 = resultOfNlmsgSeq;
+              }
+              else {
+                (void)(error_handler_fn("_LinkReply", "nlmsg_seq", EverParse3d_ErrorCode_error_reason_of_result(resultOfNlmsgSeq), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfNlmsgSeq), ctxt, sl_base, startPositionOfNlmsgSeq));
+                res1 = resultOfNlmsgSeq;
+              }
+              uint8_t resultAfterNlmsgSeq;
+              if (res1 == EVERPARSE_STATUS_SUCCESS) {
+                size_t currentPosition5 = sl_pos[0];
+                size_t newPosition_1 = (currentPosition5 + scanOffset1);
+                sl_pos[0] = newPosition_1;
+                resultAfterNlmsgSeq = EVERPARSE_STATUS_SUCCESS;
+              }
+              else {
+                resultAfterNlmsgSeq = res1;
+              }
+              if (resultAfterNlmsgSeq == EVERPARSE_STATUS_SUCCESS) {
+                size_t scanOffset2 = 0;
+                /* Validating field nlmsg_pid */
+                size_t currentPosition5_1 = sl_pos[0];
+                uint64_t streamPositionAtNlmsgPid = (uint64_t)currentPosition5_1;
+                size_t offsetOfNlmsgPid = scanOffset2;
+                uint64_t startPositionOfNlmsgPid = (streamPositionAtNlmsgPid + (uint64_t)offsetOfNlmsgPid);
+                /* Checking that we have enough space for a UINT32, i.e., 4 bytes */
+                size_t offsetBeforeNlmsgPid = scanOffset2;
+                size_t positionBeforeNlmsgPid = sl_pos[0];
+                size_t bytesRemainingBeforeNlmsgPid = (sl_len - positionBeforeNlmsgPid);
+                bool hasBytesForNlmsgPid;
+                if (offsetBeforeNlmsgPid <= bytesRemainingBeforeNlmsgPid) {
+                  hasBytesForNlmsgPid = (4 <= (bytesRemainingBeforeNlmsgPid - offsetBeforeNlmsgPid));
+                }
+                else {
+                  hasBytesForNlmsgPid = false;
+                }
+                uint8_t resultOfNlmsgPid;
+                if (hasBytesForNlmsgPid) {
+                  scanOffset2 = (offsetBeforeNlmsgPid + 4);
+                  resultOfNlmsgPid = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultOfNlmsgPid = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                }
+                uint8_t res2;
+                if (resultOfNlmsgPid == EVERPARSE_STATUS_SUCCESS) {
+                  res2 = resultOfNlmsgPid;
+                }
+                else {
+                  (void)(error_handler_fn("_LinkReply", "nlmsg_pid", EverParse3d_ErrorCode_error_reason_of_result(resultOfNlmsgPid), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfNlmsgPid), ctxt, sl_base, startPositionOfNlmsgPid));
+                  res2 = resultOfNlmsgPid;
+                }
+                uint8_t resultAfterNlmsgPid;
+                if (res2 == EVERPARSE_STATUS_SUCCESS) {
+                  size_t currentPosition6 = sl_pos[0];
+                  size_t newPosition_2 = (currentPosition6 + scanOffset2);
+                  sl_pos[0] = newPosition_2;
+                  resultAfterNlmsgPid = EVERPARSE_STATUS_SUCCESS;
+                }
+                else {
+                  resultAfterNlmsgPid = res2;
+                }
+                if (resultAfterNlmsgPid == EVERPARSE_STATUS_SUCCESS) {
+                  size_t scanOffset3 = 0;
+                  /* Validating field ifi_family */
+                  size_t currentPosition6_1 = sl_pos[0];
+                  uint64_t streamPositionAtIfiFamily = (uint64_t)currentPosition6_1;
+                  size_t offsetOfIfiFamily = scanOffset3;
+                  uint64_t startPositionOfIfiFamily = (streamPositionAtIfiFamily + (uint64_t)offsetOfIfiFamily);
+                  /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+                  size_t offsetBeforeIfiFamily = scanOffset3;
+                  size_t positionBeforeIfiFamily = sl_pos[0];
+                  size_t bytesRemainingBeforeIfiFamily = (sl_len - positionBeforeIfiFamily);
+                  bool hasBytesForIfiFamily;
+                  if (offsetBeforeIfiFamily <= bytesRemainingBeforeIfiFamily) {
+                    hasBytesForIfiFamily = (1 <= (bytesRemainingBeforeIfiFamily - offsetBeforeIfiFamily));
+                  }
+                  else {
+                    hasBytesForIfiFamily = false;
+                  }
+                  uint8_t resultOfIfiFamily;
+                  if (hasBytesForIfiFamily) {
+                    scanOffset3 = (offsetBeforeIfiFamily + 1);
+                    resultOfIfiFamily = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultOfIfiFamily = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                  }
+                  uint8_t res3;
+                  if (resultOfIfiFamily == EVERPARSE_STATUS_SUCCESS) {
+                    res3 = resultOfIfiFamily;
+                  }
+                  else {
+                    (void)(error_handler_fn("_LinkReply", "ifi_family", EverParse3d_ErrorCode_error_reason_of_result(resultOfIfiFamily), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIfiFamily), ctxt, sl_base, startPositionOfIfiFamily));
+                    res3 = resultOfIfiFamily;
+                  }
+                  uint8_t resultAfterIfiFamily;
+                  if (res3 == EVERPARSE_STATUS_SUCCESS) {
+                    size_t currentPosition7 = sl_pos[0];
+                    size_t newPosition_3 = (currentPosition7 + scanOffset3);
+                    sl_pos[0] = newPosition_3;
+                    resultAfterIfiFamily = EVERPARSE_STATUS_SUCCESS;
+                  }
+                  else {
+                    resultAfterIfiFamily = res3;
+                  }
+                  if (resultAfterIfiFamily == EVERPARSE_STATUS_SUCCESS) {
+                    size_t scanOffset4 = 0;
+                    /* Validating field ifi_pad */
+                    size_t currentPosition7_1 = sl_pos[0];
+                    uint64_t streamPositionAtIfiPad = (uint64_t)currentPosition7_1;
+                    size_t offsetOfIfiPad = scanOffset4;
+                    uint64_t startPositionOfIfiPad = (streamPositionAtIfiPad + (uint64_t)offsetOfIfiPad);
+                    /* Checking that we have enough space for a UINT8, i.e., 1 byte */
+                    size_t offsetBeforeIfiPad = scanOffset4;
+                    size_t positionBeforeIfiPad = sl_pos[0];
+                    size_t bytesRemainingBeforeIfiPad = (sl_len - positionBeforeIfiPad);
+                    bool hasBytesForIfiPad;
+                    if (offsetBeforeIfiPad <= bytesRemainingBeforeIfiPad) {
+                      hasBytesForIfiPad = (1 <= (bytesRemainingBeforeIfiPad - offsetBeforeIfiPad));
+                    }
+                    else {
+                      hasBytesForIfiPad = false;
+                    }
+                    uint8_t resultOfIfiPad;
+                    if (hasBytesForIfiPad) {
+                      scanOffset4 = (offsetBeforeIfiPad + 1);
+                      resultOfIfiPad = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultOfIfiPad = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                    }
+                    uint8_t res4;
+                    if (resultOfIfiPad == EVERPARSE_STATUS_SUCCESS) {
+                      res4 = resultOfIfiPad;
+                    }
+                    else {
+                      (void)(error_handler_fn("_LinkReply", "ifi_pad", EverParse3d_ErrorCode_error_reason_of_result(resultOfIfiPad), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIfiPad), ctxt, sl_base, startPositionOfIfiPad));
+                      res4 = resultOfIfiPad;
+                    }
+                    uint8_t resultAfterIfiPad;
+                    if (res4 == EVERPARSE_STATUS_SUCCESS) {
+                      size_t currentPosition8 = sl_pos[0];
+                      size_t newPosition_4 = (currentPosition8 + scanOffset4);
+                      sl_pos[0] = newPosition_4;
+                      resultAfterIfiPad = EVERPARSE_STATUS_SUCCESS;
+                    }
+                    else {
+                      resultAfterIfiPad = res4;
+                    }
+                    if (resultAfterIfiPad == EVERPARSE_STATUS_SUCCESS) {
+                      size_t scanOffset5 = 0;
+                      /* Validating field ifi_type */
+                      size_t currentPosition8_1 = sl_pos[0];
+                      uint64_t streamPositionAtIfiType = (uint64_t)currentPosition8_1;
+                      size_t offsetOfIfiType = scanOffset5;
+                      uint64_t startPositionOfIfiType = (streamPositionAtIfiType + (uint64_t)offsetOfIfiType);
+                      /* Checking that we have enough space for a UINT16, i.e., 2 bytes */
+                      size_t offsetBeforeIfiType = scanOffset5;
+                      size_t positionBeforeIfiType = sl_pos[0];
+                      size_t bytesRemainingBeforeIfiType = (sl_len - positionBeforeIfiType);
+                      bool hasBytesForIfiType;
+                      if (offsetBeforeIfiType <= bytesRemainingBeforeIfiType) {
+                        hasBytesForIfiType = (2 <= (bytesRemainingBeforeIfiType - offsetBeforeIfiType));
+                      }
+                      else {
+                        hasBytesForIfiType = false;
+                      }
+                      uint8_t resultOfIfiType;
+                      if (hasBytesForIfiType) {
+                        scanOffset5 = (offsetBeforeIfiType + 2);
+                        resultOfIfiType = EVERPARSE_STATUS_SUCCESS;
+                      }
+                      else {
+                        resultOfIfiType = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                      }
+                      uint8_t res5;
+                      if (resultOfIfiType == EVERPARSE_STATUS_SUCCESS) {
+                        res5 = resultOfIfiType;
+                      }
+                      else {
+                        (void)(error_handler_fn("_LinkReply", "ifi_type", EverParse3d_ErrorCode_error_reason_of_result(resultOfIfiType), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIfiType), ctxt, sl_base, startPositionOfIfiType));
+                        res5 = resultOfIfiType;
+                      }
+                      uint8_t resultAfterIfiType;
+                      if (res5 == EVERPARSE_STATUS_SUCCESS) {
+                        size_t currentPosition9 = sl_pos[0];
+                        size_t newPosition_5 = (currentPosition9 + scanOffset5);
+                        sl_pos[0] = newPosition_5;
+                        resultAfterIfiType = EVERPARSE_STATUS_SUCCESS;
+                      }
+                      else {
+                        resultAfterIfiType = res5;
+                      }
+                      if (resultAfterIfiType == EVERPARSE_STATUS_SUCCESS) {
+                        size_t scanOffset6 = 0;
+                        /* Validating field ifi_index */
+                        size_t currentPosition9_1 = sl_pos[0];
+                        uint64_t streamPositionAtIfiIndex = (uint64_t)currentPosition9_1;
+                        size_t offsetOfIfiIndex = scanOffset6;
+                        uint64_t startPositionOfIfiIndex = (streamPositionAtIfiIndex + (uint64_t)offsetOfIfiIndex);
+                        /* Checking that we have enough space for a UINT32, i.e., 4 bytes */
+                        size_t offsetBeforeIfiIndex = scanOffset6;
+                        size_t positionBeforeIfiIndex = sl_pos[0];
+                        size_t bytesRemainingBeforeIfiIndex = (sl_len - positionBeforeIfiIndex);
+                        bool hasBytesForIfiIndex;
+                        if (offsetBeforeIfiIndex <= bytesRemainingBeforeIfiIndex) {
+                          hasBytesForIfiIndex = (4 <= (bytesRemainingBeforeIfiIndex - offsetBeforeIfiIndex));
+                        }
+                        else {
+                          hasBytesForIfiIndex = false;
+                        }
+                        uint8_t resultOfIfiIndex;
+                        if (hasBytesForIfiIndex) {
+                          scanOffset6 = (offsetBeforeIfiIndex + 4);
+                          resultOfIfiIndex = EVERPARSE_STATUS_SUCCESS;
+                        }
+                        else {
+                          resultOfIfiIndex = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                        }
+                        uint8_t res6;
+                        if (resultOfIfiIndex == EVERPARSE_STATUS_SUCCESS) {
+                          res6 = resultOfIfiIndex;
+                        }
+                        else {
+                          (void)(error_handler_fn("_LinkReply", "ifi_index", EverParse3d_ErrorCode_error_reason_of_result(resultOfIfiIndex), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIfiIndex), ctxt, sl_base, startPositionOfIfiIndex));
+                          res6 = resultOfIfiIndex;
+                        }
+                        uint8_t resultAfterIfiIndex;
+                        if (res6 == EVERPARSE_STATUS_SUCCESS) {
+                          size_t currentPosition10 = sl_pos[0];
+                          size_t newPosition_6 = (currentPosition10 + scanOffset6);
+                          sl_pos[0] = newPosition_6;
+                          resultAfterIfiIndex = EVERPARSE_STATUS_SUCCESS;
+                        }
+                        else {
+                          resultAfterIfiIndex = res6;
+                        }
+                        if (resultAfterIfiIndex == EVERPARSE_STATUS_SUCCESS) {
+                          size_t scanOffset7 = 0;
+                          /* Validating field ifi_flags */
+                          size_t currentPosition10_1 = sl_pos[0];
+                          uint64_t streamPositionAtIfiFlags = (uint64_t)currentPosition10_1;
+                          size_t offsetOfIfiFlags = scanOffset7;
+                          uint64_t startPositionOfIfiFlags = (streamPositionAtIfiFlags + (uint64_t)offsetOfIfiFlags);
+                          /* Checking that we have enough space for a UINT32, i.e., 4 bytes */
+                          size_t offsetBeforeIfiFlags = scanOffset7;
+                          size_t positionBeforeIfiFlags = sl_pos[0];
+                          size_t bytesRemainingBeforeIfiFlags = (sl_len - positionBeforeIfiFlags);
+                          bool hasBytesForIfiFlags;
+                          if (offsetBeforeIfiFlags <= bytesRemainingBeforeIfiFlags) {
+                            hasBytesForIfiFlags = (4 <= (bytesRemainingBeforeIfiFlags - offsetBeforeIfiFlags));
+                          }
+                          else {
+                            hasBytesForIfiFlags = false;
+                          }
+                          uint8_t resultOfIfiFlags;
+                          if (hasBytesForIfiFlags) {
+                            scanOffset7 = (offsetBeforeIfiFlags + 4);
+                            resultOfIfiFlags = EVERPARSE_STATUS_SUCCESS;
+                          }
+                          else {
+                            resultOfIfiFlags = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                          }
+                          uint8_t res7;
+                          if (resultOfIfiFlags == EVERPARSE_STATUS_SUCCESS) {
+                            res7 = resultOfIfiFlags;
+                          }
+                          else {
+                            (void)(error_handler_fn("_LinkReply", "ifi_flags", EverParse3d_ErrorCode_error_reason_of_result(resultOfIfiFlags), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIfiFlags), ctxt, sl_base, startPositionOfIfiFlags));
+                            res7 = resultOfIfiFlags;
+                          }
+                          uint8_t resultAfterIfiFlags;
+                          if (res7 == EVERPARSE_STATUS_SUCCESS) {
+                            size_t currentPosition11 = sl_pos[0];
+                            size_t newPosition_7 = (currentPosition11 + scanOffset7);
+                            sl_pos[0] = newPosition_7;
+                            resultAfterIfiFlags = EVERPARSE_STATUS_SUCCESS;
+                          }
+                          else {
+                            resultAfterIfiFlags = res7;
+                          }
+                          if (resultAfterIfiFlags == EVERPARSE_STATUS_SUCCESS) {
+                            size_t scanOffset8 = 0;
+                            /* Validating field ifi_change */
+                            size_t currentPosition11_1 = sl_pos[0];
+                            uint64_t streamPositionAtIfiChange = (uint64_t)currentPosition11_1;
+                            size_t offsetOfIfiChange = scanOffset8;
+                            uint64_t startPositionOfIfiChange = (streamPositionAtIfiChange + (uint64_t)offsetOfIfiChange);
+                            /* Checking that we have enough space for a UINT32, i.e., 4 bytes */
+                            size_t offsetBeforeIfiChange = scanOffset8;
+                            size_t positionBeforeIfiChange = sl_pos[0];
+                            size_t bytesRemainingBeforeIfiChange = (sl_len - positionBeforeIfiChange);
+                            bool hasBytesForIfiChange;
+                            if (offsetBeforeIfiChange <= bytesRemainingBeforeIfiChange) {
+                              hasBytesForIfiChange = (4 <= (bytesRemainingBeforeIfiChange - offsetBeforeIfiChange));
+                            }
+                            else {
+                              hasBytesForIfiChange = false;
+                            }
+                            uint8_t resultOfIfiChange;
+                            if (hasBytesForIfiChange) {
+                              scanOffset8 = (offsetBeforeIfiChange + 4);
+                              resultOfIfiChange = EVERPARSE_STATUS_SUCCESS;
+                            }
+                            else {
+                              resultOfIfiChange = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                            }
+                            uint8_t res8;
+                            if (resultOfIfiChange == EVERPARSE_STATUS_SUCCESS) {
+                              res8 = resultOfIfiChange;
+                            }
+                            else {
+                              (void)(error_handler_fn("_LinkReply", "ifi_change", EverParse3d_ErrorCode_error_reason_of_result(resultOfIfiChange), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultOfIfiChange), ctxt, sl_base, startPositionOfIfiChange));
+                              res8 = resultOfIfiChange;
+                            }
+                            uint8_t resultAfterIfiChange;
+                            if (res8 == EVERPARSE_STATUS_SUCCESS) {
+                              size_t currentPosition12 = sl_pos[0];
+                              size_t newPosition_8 = (currentPosition12 + scanOffset8);
+                              sl_pos[0] = newPosition_8;
+                              resultAfterIfiChange = EVERPARSE_STATUS_SUCCESS;
+                            }
+                            else {
+                              resultAfterIfiChange = res8;
+                            }
+                            if (resultAfterIfiChange == EVERPARSE_STATUS_SUCCESS) {
+                              /* Validating field attrs */
+                              size_t currentPosition12_1 = sl_pos[0];
+                              uint64_t fieldStartLinkReply3 = (uint64_t)currentPosition12_1;
+                              size_t n_sz = (size_t)(msg_len - (uint32_t)32);
+                              size_t positionBefore = sl_pos[0];
+                              size_t bytesRemainingBefore = (sl_len - positionBefore);
+                              bool hasBytes = (n_sz <= bytesRemainingBefore);
+                              uint8_t resultAfterLinkReply_3;
+                              if (!(hasBytes)) {
+                                resultAfterLinkReply_3 = EVERPARSE_STATUS_ERROR_NOT_ENOUGH_DATA;
+                              }
+                              else {
+                                size_t currentPosition13 = sl_pos[0];
+                                size_t tr = (currentPosition13 + n_sz);
+                                uint8_t res9 = EVERPARSE_STATUS_SUCCESS;
+                                bool stop = false;
+                                while (!(stop)) {
+                                  size_t positionBeforeListElement = sl_pos[0];
+                                  size_t bytesRemainingBeforeListElement = (tr - positionBeforeListElement);
+                                  bool hasMore = (1 <= bytesRemainingBeforeListElement);
+                                  if (!(hasMore)) {
+                                    stop = true;
+                                  }
+                                  else {
+                                    size_t currentPosition14 = sl_pos[0];
+                                    uint64_t fieldStartLinkReply4 = (uint64_t)currentPosition14;
+                                    uint8_t resultAfterLinkReply_4 = Wire_validate____core__RtAttr(ctxt, error_handler_fn, sl_base, tr, sl_pos);
+                                    uint8_t r;
+                                    if (resultAfterLinkReply_4 == EVERPARSE_STATUS_SUCCESS) {
+                                      r = resultAfterLinkReply_4;
+                                    }
+                                    else {
+                                      (void)(error_handler_fn("_LinkReply", "attrs.element", EverParse3d_ErrorCode_error_reason_of_result(resultAfterLinkReply_4), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterLinkReply_4), ctxt, sl_base, fieldStartLinkReply4));
+                                      r = resultAfterLinkReply_4;
+                                    }
+                                    if (!(r == EVERPARSE_STATUS_SUCCESS)) {
+                                      res9 = r;
+                                      stop = true;
+                                    }
+                                  }
+                                }
+                                if (res9 == EVERPARSE_STATUS_SUCCESS) {
+                                  resultAfterLinkReply_3 = res9;
+                                }
+                                else {
+                                  resultAfterLinkReply_3 = res9;
+                                }
+                              }
+                              if (resultAfterLinkReply_3 == EVERPARSE_STATUS_SUCCESS) {
+                                resultAfterLinkReply_2 = resultAfterLinkReply_3;
+                              }
+                              else {
+                                (void)(error_handler_fn("_LinkReply", "attrs", EverParse3d_ErrorCode_error_reason_of_result(resultAfterLinkReply_3), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterLinkReply_3), ctxt, sl_base, fieldStartLinkReply3));
+                                resultAfterLinkReply_2 = resultAfterLinkReply_3;
+                              }
+                            }
+                            else {
+                              resultAfterLinkReply_2 = resultAfterIfiChange;
+                            }
+                          }
+                          else {
+                            resultAfterLinkReply_2 = resultAfterIfiFlags;
+                          }
+                        }
+                        else {
+                          resultAfterLinkReply_2 = resultAfterIfiIndex;
+                        }
+                      }
+                      else {
+                        resultAfterLinkReply_2 = resultAfterIfiType;
+                      }
+                    }
+                    else {
+                      resultAfterLinkReply_2 = resultAfterIfiPad;
+                    }
+                  }
+                  else {
+                    resultAfterLinkReply_2 = resultAfterIfiFamily;
+                  }
+                }
+                else {
+                  resultAfterLinkReply_2 = resultAfterNlmsgPid;
+                }
+              }
+              else {
+                resultAfterLinkReply_2 = resultAfterNlmsgSeq;
+              }
+            }
+            else {
+              resultAfterLinkReply_2 = resultAfterNlmsgFlags;
+            }
+          }
+          else {
+            resultAfterLinkReply_2 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+          }
+        }
+        else {
+          resultAfterLinkReply_2 = resultAfterNlmsgType;
+        }
+        if (resultAfterLinkReply_2 == EVERPARSE_STATUS_SUCCESS) {
+          resultAfterLinkReply_1 = resultAfterLinkReply_2;
+        }
+        else {
+          (void)(error_handler_fn("_LinkReply", "nlmsg_type", EverParse3d_ErrorCode_error_reason_of_result(resultAfterLinkReply_2), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterLinkReply_2), ctxt, sl_base, fieldStartLinkReply2));
+          resultAfterLinkReply_1 = resultAfterLinkReply_2;
+        }
+      }
+      else {
+        resultAfterLinkReply_1 = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+      }
+    }
+    else {
+      resultAfterLinkReply_1 = resultAfterNlmsgLen;
+    }
+    if (resultAfterLinkReply_1 == EVERPARSE_STATUS_SUCCESS) {
+      resultAfterLinkReply = resultAfterLinkReply_1;
+    }
+    else {
+      (void)(error_handler_fn("_LinkReply", "nlmsg_len", EverParse3d_ErrorCode_error_reason_of_result(resultAfterLinkReply_1), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterLinkReply_1), ctxt, sl_base, fieldStartLinkReply1));
+      resultAfterLinkReply = resultAfterLinkReply_1;
+    }
+  }
+  else {
+    resultAfterLinkReply = EVERPARSE_STATUS_ERROR_CONSTRAINT_FAILED;
+  }
+  if (resultAfterLinkReply == EVERPARSE_STATUS_SUCCESS) {
+    return resultAfterLinkReply;
+  }
+  else {
+    (void)(error_handler_fn("_LinkReply", "__precondition", EverParse3d_ErrorCode_error_reason_of_result(resultAfterLinkReply), EverParse3d_Lowstar_ErrorCode_legacy_kind(resultAfterLinkReply), ctxt, sl_base, fieldStartLinkReply));
+    return resultAfterLinkReply;
+  }
+}
+
+uint64_t WireValidateLinkReply(uint32_t msg_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start) {
+  size_t len = (size_t)length;
+  size_t initial = (size_t)start;
+  size_t cursor = initial;
+  uint8_t status = Wire_validate____core__LinkReply(msg_len, ctxt, handler, input, len, &cursor);
   uint64_t position = (uint64_t)cursor;
   return ((EverParse3d_Lowstar_ErrorCode_legacy_kind(status) * 1152921504606846976ULL) + position);
 }

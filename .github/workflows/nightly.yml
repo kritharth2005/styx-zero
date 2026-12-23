@@ -1,0 +1,30 @@
+# Runs too long for every push (decision 0034 Part E): the fuzz build's tests
+# labelled "nightly". Today that is Feature 3's 10^6 randomized lifecycle
+# traces under ASan and UBSan, about 41 minutes on an i7-12700H. The 10^5
+# traces and the depth-40 explorer stay on push, in ci.yml's fuzz job.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-nightly:
+    name: clang-19 / fuzz (nightly)
+    runs-on: ubuntu-24.04
+    # About 41 min locally; a 2-vCPU runner may take twice that.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography clang-19 llvm-19 libclang-rt-19-dev libfuzzer-19-dev
+      # The preset names plain clang/clang++; select the versioned binaries.
+      - run: cmake --preset fuzz -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
+      - run: cmake --build --preset fuzz
+      - run: ctest --preset fuzz-nightly

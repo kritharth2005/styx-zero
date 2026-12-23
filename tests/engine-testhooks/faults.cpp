@@ -114,4 +114,8 @@ void worker_fault_point(u32 worker) noexcept
     }
 }
 
+// The program injects nothing at the handshake thread's steps; the driver
+// tests do (tests/engine/epoch_cancel_test.cpp).
+void handshake_fault_point(HandshakeStep /*step*/, u32 /*peer*/, u32 /*epoch*/) noexcept {}
+
 } // namespace styx::engine

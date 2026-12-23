@@ -59,7 +59,7 @@ enum class SendStatus : u8 {
 
 struct SendResult {
     SendStatus status = SendStatus::no_usable_keypair;
-    bool rekey_wanted = false; // §5: we initiated it and it is ≥ 120 s or ≥ REKEY_AFTER_MESSAGES
+    bool rekey_wanted = false; // §5: past REKEY_AFTER_MESSAGES, or ours and > 120 s old
 };
 
 // §6.1 drops. Dropping a bad packet is a normal result, not an error.
@@ -97,7 +97,7 @@ struct CommitResult {
     bool authenticated = false;
     bool promoted = false;           // step 8: its keypair moved from next to current
     bool endpoint_candidate = false; // step 10: the new highest counter; roam to its source
-    bool rekey_wanted = false;       // we initiated it and it is ≥ 165 s old (§7)
+    bool rekey_wanted = false;       // we initiated it and it is > 165 s old (§7)
     std::span<u8 const> packet;      // step 13: the inner packet without padding
 };
 

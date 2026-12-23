@@ -242,7 +242,7 @@ struct PeerSessions {          // per peer
 - **Counter blocks.** A sender reserves `n` counters with one `send_counter.fetch_add(n, std::memory_order_relaxed)` for a batch of `n` packets, then assigns them in order. The atomic cost is per batch, and several sending threads can share one keypair.
 - A keypair is usable for sending only if it is `current`, younger than 180 s, and the whole reserved block is below `REJECT_AFTER_MESSAGES`. Otherwise the call returns "no usable keypair" and the caller queues the packet and asks for a handshake.
 - The encrypt API takes a span of packets, not one packet, so CPU-dispatch and vector setup happen once per batch. Encryption is in place in a caller-provided buffer with 16 bytes of headroom for the header and 16 + 15 bytes of tailroom for the tag and padding.
-- The send result reports "rekey wanted" when this side initiated the keypair and its age ≥ 120 s or its counter ≥ `REKEY_AFTER_MESSAGES`. Acting on it belongs to the caller.
+- The send result reports "rekey wanted" when the next send counter is past `REKEY_AFTER_MESSAGES` (either side), or this side initiated the keypair and its age is over 120 s: WireGuard's `keep_key_fresh`, aligned in Feature 3 (decision 0031; the first version gated both on the initiator and used ≥). Acting on it belongs to the caller.
 
 ---
 

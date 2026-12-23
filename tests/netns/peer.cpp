@@ -253,6 +253,8 @@ std::string_view drop_name(DropReason r)
         return "no_index";
     case DropReason::no_keypair:
         return "no_keypair";
+    case DropReason::refused:
+        return "refused";
     }
     return "?";
 }

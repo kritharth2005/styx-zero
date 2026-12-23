@@ -3,10 +3,17 @@
 #include "styx/core/assert.hpp"
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
+#include "styx/crypto/aead.hpp"
 #include "styx/engine/config.hpp"
 #include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/wake.hpp"
+#include "styx/io/coalescer.hpp"
+#include "styx/io/csum.hpp"
+#include "styx/io/headers.hpp"
+#include "styx/io/segmenter.hpp"
+#include "styx/lifecycle/automaton.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/thread.hpp"
 #include "styx/os/tun.hpp"
@@ -27,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <cstdlib>
 #include <cstring>
@@ -61,7 +69,9 @@ constexpr u32 none = ~u32{0}; // end of a staged list
 struct TxEntry {
     BufId buf;
     u32 length = 0;
-    u32 dest = 0; // index into tx_dest_
+    u32 dest = 0;   // index into tx_dest_
+    u32 offset = 0; // where the datagram (or GSO message) starts in the buffer
+    u16 gso = 0;    // Feature 4 §2.2: UDP_SEGMENT size; 0 for one datagram
 };
 
 // A decrypted packet waiting for the TUN write: its buffer and where in it
@@ -74,6 +84,58 @@ constexpr u32 tx_offset = rt::headroom - proto::data_header_size;
 // A received datagram may fill the buffer after the headroom.
 constexpr usize rx_room = rt::small_stride - rt::headroom;
 constexpr u32 no_dest = ~u32{0};
+
+// Feature 4: the largest UDP_SEGMENT message and segment count (0038 D4).
+constexpr usize gso_max_bytes = 65507;
+constexpr usize gso_max_segments = 64;
+// Where a TUN read with the virtio-net header starts in a Large buffer: the
+// inner packet then sits at the headroom, like a Small buffer's.
+constexpr usize vnet_read_at = rt::headroom - io::vnet::size;
+constexpr usize max_superpacket = io::max_ip_len;
+// Feature 4 §4.1: receives per recvmmsg with GRO on, each armed with a
+// Small buffer plus a Large one for the rest of a 64 KiB batch.
+constexpr usize gro_batch = 8;
+constexpr usize gro_room = io::max_ip_len; // a GRO batch's largest UDP payload
+
+// Feature 4 §4.2: the coalescer's writes, each one writev to the TUN queue
+// behind its virtio-net header.
+class TunSink final : public io::CoalescerSink {
+public:
+    TunSink(int fd, WorkerCounters& c) noexcept
+        : fd_(fd)
+        , c_(c)
+    {
+    }
+
+    void write(io::VnetHdr const& vh, std::span<std::span<u8 const> const> pieces) noexcept override
+    {
+        STYX_ASSERT(pieces.size() < iov_.size());
+        io::write_vnet_hdr(hdr_, vh);
+        iov_.at(0) = iovec{.iov_base = hdr_.data(), // NOLINT(misc-include-cleaner): see the include
+                           .iov_len = hdr_.size()};
+        usize n = 1;
+        for (auto const p : pieces) {
+            // writev takes iovec, which is not const-qualified; it only reads.
+            iov_.at(n++) = iovec{.iov_base = const_cast<u8*>(p.data()), // NOLINT(*-const-cast)
+                                 .iov_len = p.size()};
+        }
+        auto const w = os::write_packetv(fd_, std::span(iov_).first(n));
+        if (!w || !*w) {
+            c_.tun_write_drop.add();
+            return;
+        }
+        c_.tun_writes.add();
+        if (pieces.size() > 1) {
+            c_.tun_coalesced.add();
+        }
+    }
+
+private:
+    int fd_;
+    WorkerCounters& c_;
+    std::array<u8, io::vnet::size> hdr_{};
+    std::array<iovec, io::Coalescer::segment_cap + 2> iov_{}; // NOLINT(misc-include-cleaner)
+};
 
 // Packets held for a peer that has no usable keypair (§5.3): per peer a
 // FIFO of at most max_staged_per_peer, oldest dropped first; per worker at
@@ -209,10 +271,24 @@ public:
             h.msg_iovlen = 1;
             rx_iov_.at(k).iov_len = rx_room;
         }
+        for (usize k = 0; k < gro_batch; ++k) {
+            msghdr& h = gro_msg_.at(k).msg_hdr;
+            h.msg_name = &rx_addr_.at(k);
+            h.msg_iov = gro_iov_.at(k).data();
+            h.msg_iovlen = gro_iov_.at(k).size();
+            gro_iov_.at(k).at(0).iov_len = rx_room;
+            gro_iov_.at(k).at(1).iov_len = gro_room - rx_room;
+        }
         for (usize i = 0; i < tx_msg_.size(); ++i) {
             msghdr& h = tx_msg_.at(i).msg_hdr;
             h.msg_namelen = sizeof(sockaddr_in6);
             h.msg_iov = &tx_iov_.at(i);
+            h.msg_iovlen = 1;
+        }
+        for (usize i = 0; i < split_msg_.size(); ++i) {
+            msghdr& h = split_msg_.at(i).msg_hdr;
+            h.msg_namelen = sizeof(sockaddr_in6);
+            h.msg_iov = &split_iov_.at(i);
             h.msg_iovlen = 1;
         }
     }
@@ -254,6 +330,7 @@ public:
             {
                 session::RcuReadLock const lock;
                 endpoint_cache_peer_ = no_peer;
+                rx_peer_ = no_peer;
                 if (udp_out) {
                     flush_sends();
                 }
@@ -297,11 +374,14 @@ private:
         while (budget > 0 && (udp || tun)) {
             if (udp) {
                 usize const got = serve_udp(std::min(budget, slice), udp);
-                budget -= got;
+                budget -= std::min(got, budget);
             }
             if (tun && budget > 0) {
-                usize const got = serve_tun(std::min(budget, slice), tun);
-                budget -= got;
+                // With offloads one read can carry up to 64 segments; they
+                // count against the budget, which may run out mid-read.
+                usize const got = vnet_ ? serve_tun_vnet(std::min(budget, slice), tun)
+                                        : serve_tun(std::min(budget, slice), tun);
+                budget -= std::min(got, budget);
             }
         }
     }
@@ -310,6 +390,9 @@ private:
 
     usize serve_udp(usize want, bool& more) noexcept
     {
+        if (gro_) {
+            return serve_udp_gro(want, more);
+        }
         usize k = 0;
         for (; k < want; ++k) {
             auto const b = pool_.alloc_bytes(SizeClass::small);
@@ -348,7 +431,129 @@ private:
             pool_.free(b);
             return;
         }
-        std::span<u8> const d(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len);
+        on_single(b, std::span<u8>(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len),
+                  rx_addr_.at(i));
+    }
+
+    // Feature 4 §4.1: up to R receives, each maybe a GRO batch. Returns the
+    // datagrams taken, which may exceed `want`.
+    usize serve_udp_gro(usize want, bool& more) noexcept
+    {
+        if (pool_.available(SizeClass::large) < gro_batch) {
+            pause_udp(true); // §8.4: R Large buffers or none
+            more = false;
+            return 0;
+        }
+        usize k = 0;
+        usize const r = std::min(want, gro_batch);
+        for (; k < r; ++k) {
+            auto const s = pool_.alloc_bytes(SizeClass::small);
+            if (!s) {
+                break;
+            }
+            auto const l = pool_.alloc_bytes(SizeClass::large);
+            if (!l) {
+                pool_.free(s->id);
+                break;
+            }
+            rx_buf_.at(k) = s->id;
+            gro_large_.at(k) = l->id;
+            auto& iov = gro_iov_.at(k);
+            iov.at(0).iov_base = s->bytes.subspan(rt::headroom, rx_room).data();
+            iov.at(1).iov_base =
+                l->bytes.subspan(rt::headroom + rx_room, gro_room - rx_room).data();
+            msghdr& h = gro_msg_.at(k).msg_hdr;
+            h.msg_namelen = sizeof(sockaddr_in6);
+            h.msg_control = gro_ctl_.at(k).data();
+            h.msg_controllen = os::gro_cmsg_space;
+        }
+        if (k == 0) {
+            pause_udp();
+            more = false;
+            return 0;
+        }
+        auto const n = os::recv_batch(slot_.udp.get(), std::span(gro_msg_).first(k));
+        usize const got = n.value_or(0);
+        usize taken = 0;
+        for (usize i = 0; i < got; ++i) {
+            taken += on_gro_message(i);
+        }
+        for (usize i = got; i < k; ++i) {
+            pool_.free(rx_buf_.at(i));
+            pool_.free(gro_large_.at(i));
+        }
+        if (got < k) {
+            more = false;
+        }
+        return taken;
+    }
+
+    // One receive: a datagram or a GRO batch of `g`-byte datagrams. A long
+    // one is made contiguous in the Large buffer.
+    usize on_gro_message(usize i) noexcept
+    {
+        mmsghdr const& m = gro_msg_.at(i);
+        BufId const small = rx_buf_.at(i);
+        BufId const large = gro_large_.at(i);
+        if ((m.msg_hdr.msg_flags & MSG_TRUNC) != 0 || m.msg_len == 0) {
+            counters().malformed.add();
+            pool_.free(small);
+            pool_.free(large);
+            return 1;
+        }
+        usize const len = m.msg_len;
+        usize g = os::gro_segment_size(m.msg_hdr);
+        if (g == 0 || g >= len) {
+            g = len;
+        }
+        BufId b = small;
+        auto* at = static_cast<u8*>(gro_iov_.at(i).at(0).iov_base);
+        if (len <= rx_room) {
+            pool_.free(large);
+            if (g == len) {
+                // The common case without GRO merging: as before.
+                std::span<u8> const d(at, len);
+                on_single(b, d, rx_addr_.at(i));
+                return 1;
+            }
+        } else {
+            u8* const whole = pool_.bytes(large).subspan(rt::headroom, gro_room).data();
+            std::memcpy(whole, at, rx_room);
+            pool_.free(small);
+            b = large;
+            at = whole;
+        }
+        std::span<u8> const all(at, len);
+        usize const segs = (len + g - 1) / g;
+        if (segs > 1) {
+            counters().rx_gro_messages.add();
+            counters().rx_gro_segments.add(segs);
+        }
+        bool kept = false;
+        for (usize off = 0; off < len; off += g) {
+            std::span<u8> const d = all.subspan(off, std::min(g, len - off));
+            auto const type = proto::classify(d);
+            if (!type) {
+                counters().malformed.add();
+                continue;
+            }
+            if (*type != proto::MessageType::data) {
+                to_handshake(d, rx_addr_.at(i));
+                continue;
+            }
+            kept = on_data(b, d, rx_addr_.at(i)) || kept;
+        }
+        if (kept) {
+            hold(b);
+        } else {
+            pool_.free(b);
+        }
+        return segs;
+    }
+
+    // One datagram alone in buffer `b`.
+    void on_single(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
+    {
         auto const type = proto::classify(d);
         if (!type) {
             counters().malformed.add();
@@ -356,11 +561,23 @@ private:
             return;
         }
         if (*type != proto::MessageType::data) {
-            to_handshake(d, rx_addr_.at(i));
+            to_handshake(d, from);
             pool_.free(b);
             return;
         }
-        on_data(b, d, rx_addr_.at(i));
+        if (!on_data(b, d, from)) {
+            pool_.free(b);
+        } else if (vnet_) {
+            hold(b); // without vnet_ the buffer went to deliver_
+        }
+    }
+
+    // A buffer holding packets offered to the coalescer, freed after the
+    // TUN flush.
+    void hold(BufId b) noexcept
+    {
+        STYX_ASSERT(held_n_ < held_.size()); // at most one per datagram or receive in a wakeup
+        held_.at(held_n_++) = b;
     }
 
     void to_handshake(std::span<u8 const> d, sockaddr_in6 const& from) noexcept
@@ -386,27 +603,33 @@ private:
         }
     }
 
-    void on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
+    // One data message in buffer `b`. True if a packet waits for the TUN
+    // flush (deliver_ or the caller then keeps `b`); false: free `b`.
+    [[nodiscard]] bool on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
     {
         auto const rx = sessions().decrypt(d, now_);
         if (!rx) {
             counters().rx_drop.at(static_cast<usize>(rx.error())).add();
-            pool_.free(b);
-            return;
+            return false;
         }
         PeerId const peer = rx->keypair->peer;
+        // A GRO batch is nearly always one peer: look it up once (0046).
+        if (rx_peer_ != static_cast<u32>(peer)) {
+            rx_peer_ = static_cast<u32>(peer);
+            rx_owned_ = peers().immutable(peer).owner == slot_.id;
+            rx_act_ = &peers().activity(peer);
+        }
         // §3: commit() runs only on the peer's owner. Steering makes this
         // hold; a packet that arrives elsewhere is dropped, never committed.
-        if (peers().immutable(peer).owner != slot_.id) {
+        if (!rx_owned_) {
             counters().misrouted.add();
-            pool_.free(b);
-            return;
+            return false;
         }
         auto const c = sessions().commit(*rx, now_);
-        PeerActivity& act = peers().activity(peer);
+        PeerActivity& act = *rx_act_;
         u32 const tick = tick_of(now_);
         if (c.authenticated) {
-            store_tick(act.last_rx, tick);
+            touch(act, act.last_rx, tick, peer, lifecycle::wake_rx);
         }
         if (c.endpoint_candidate) {
             roam(peer, from);
@@ -419,10 +642,22 @@ private:
         }
         switch (c.kind) {
         case CommitKind::deliver: {
-            store_tick(act.last_data_rx, tick);
+            touch(act, act.last_data_rx, tick, peer, lifecycle::wake_rx);
             counters().rx_data.add();
+            if (vnet_) {
+                // Feature 4 §4.2 and §6: to the coalescer, which writes it
+                // merged or alone, in order within its flow.
+                auto const at = static_cast<usize>(c.packet.data() - d.data());
+                std::span<u8> const p = d.subspan(at, c.packet.size());
+                if (auto const h = io::parse_inner(p); h && h->total_len == p.size()) {
+                    coalescer_.offer(p, *h, tun_sink_);
+                } else {
+                    tun_sink_.write(io::VnetHdr{}, std::array{std::span<u8 const>(p)});
+                }
+                return true;
+            }
             deliver_.at(deliver_n_++) = Delivery{.buf = b, .packet = c.packet};
-            return;
+            return true;
         }
         case CommitKind::keepalive:
             counters().rx_keepalive.add();
@@ -431,7 +666,7 @@ private:
             counters().rx_drop.at(static_cast<usize>(c.reason)).add();
             break;
         }
-        pool_.free(b);
+        return false;
     }
 
     // §6.1 step 10, the roaming rule: only the owner writes the endpoint.
@@ -472,6 +707,13 @@ private:
 
     void flush_tun() noexcept
     {
+        if (vnet_) {
+            coalescer_.flush(tun_sink_);
+            for (usize i = 0; i < held_n_; ++i) {
+                pool_.free(held_.at(i));
+            }
+            held_n_ = 0;
+        }
         for (usize i = 0; i < deliver_n_; ++i) {
             Delivery const& d = deliver_.at(i);
             auto const w = os::write_packet(slot_.tun.get(), d.packet);
@@ -581,10 +823,7 @@ private:
             send_staged(peer); // packets staged earlier go first
         }
         if (!staging_.empty(static_cast<u32>(peer))) {
-            for (usize k = 0; k < count; ++k) {
-                stage(peer, tun_buf_.at(group_.at(k)), tun_len_.at(group_.at(k)));
-            }
-            want_handshake(peer, WantReason::staged);
+            stage_group(peer, count);
             return;
         }
         for (usize k = 0; k < count; ++k) {
@@ -593,11 +832,26 @@ private:
         }
         if (!encrypt_and_queue(peer, *to, count,
                                [&](usize k) { return tun_buf_.at(group_.at(k)); })) {
-            for (usize k = 0; k < count; ++k) {
-                stage(peer, tun_buf_.at(group_.at(k)), tun_len_.at(group_.at(k)));
-            }
-            want_handshake(peer, WantReason::staged);
+            stage_group(peer, count);
         }
+    }
+
+    // No keypair can send group_[0, count): stage the packets and ask for
+    // a handshake, or, for a disabled peer, drop them (feature 3 §6.6;
+    // checked only here, off the path of packets that have a keypair).
+    void stage_group(PeerId peer, usize count) noexcept
+    {
+        if (peers().control(peer).enabled.load(std::memory_order_relaxed) == 0) {
+            counters().disabled_drop.add(count);
+            for (usize k = 0; k < count; ++k) {
+                pool_.free(tun_buf_.at(group_.at(k)));
+            }
+            return;
+        }
+        for (usize k = 0; k < count; ++k) {
+            stage(peer, tun_buf_.at(group_.at(k)), tun_len_.at(group_.at(k)));
+        }
+        want_handshake(peer, WantReason::staged);
     }
 
     // `buffer` is the packet's whole buffer (pool bytes()).
@@ -618,11 +872,7 @@ private:
         if (r.status != SendStatus::ok) {
             return false;
         }
-        PeerActivity& act = peers().activity(peer);
-        u32 const tick = tick_of(now_);
-        store_tick(act.last_tx, tick);
-        store_tick(act.last_data_tx, tick);
-        counters().tx_data.add(count);
+        note_sent(peer, count);
         u32 dest = no_dest; // added with the first packet that fits
         for (usize k = 0; k < count; ++k) {
             if (tx_n_ == tx_.size()) {
@@ -639,13 +889,35 @@ private:
             if (dest == no_dest) {
                 dest = add_dest(to);
             }
-            tx_.at(tx_n_++) =
-                TxEntry{.buf = buf_of(k), .length = tx_pkt_.at(k).wire_len, .dest = dest};
+            tx_.at(tx_n_++) = TxEntry{.buf = buf_of(k),
+                                      .length = tx_pkt_.at(k).wire_len,
+                                      .dest = dest,
+                                      .offset = tx_offset,
+                                      .gso = 0};
         }
         if (r.rekey_wanted) {
             want_handshake(peer, WantReason::rekey_on_send);
         }
         return true;
+    }
+
+    // After encrypting `count` packets for `peer`: activity ticks and the
+    // counter, once per batch (Feature 3 §3.2).
+    void note_sent(PeerId peer, usize count) noexcept
+    {
+        PeerActivity& act = peers().activity(peer);
+        u32 const tick = tick_of(now_);
+        store_tick(act.last_tx, tick);
+        if (act.last_data_tx.load(std::memory_order_relaxed) != tick) {
+            // Feature 3 §3.2: the first data sent since the last receive.
+            // Stored before tx_data, which publishes it (seq_cst in touch).
+            if (!tick_after(act.tx_first_since_rx.load(std::memory_order_relaxed),
+                            act.last_rx.load(std::memory_order_relaxed))) {
+                act.tx_first_since_rx.store(tick, std::memory_order_relaxed);
+            }
+            touch(act, act.last_data_tx, tick, peer, lifecycle::wake_tx);
+        }
+        counters().tx_data.add(count);
     }
 
     // Stores a destination for the entries about to be queued; returns its
@@ -696,7 +968,7 @@ private:
         auto const p = static_cast<u32>(peer);
         if (staging_.empty(p)) {
             staging_.drop_generation(p) =
-                peers().activity(peer).drop_staged_generation.load(std::memory_order_relaxed);
+                peers().control(peer).staged_gen.load(std::memory_order_relaxed);
         }
         counters().staged.add();
         if (auto const dropped = staging_.push(p, b, len)) {
@@ -713,8 +985,7 @@ private:
         while (p != none) {
             u32 const next = staging_.next_peer(p);
             PeerId const peer{p};
-            u32 const gen =
-                peers().activity(peer).drop_staged_generation.load(std::memory_order_relaxed);
+            u32 const gen = peers().control(peer).staged_gen.load(std::memory_order_relaxed);
             if (gen != staging_.drop_generation(p)) {
                 while (!staging_.empty(p)) {
                     counters().staged_dropped.add();
@@ -755,13 +1026,26 @@ private:
         while (tx_n_ > 0) {
             for (usize i = 0; i < tx_n_; ++i) {
                 TxEntry const& e = tx_.at(i);
-                tx_iov_.at(i).iov_base = pool_.bytes(e.buf).data() + tx_offset;
+                msghdr& h = tx_msg_.at(i).msg_hdr;
+                tx_iov_.at(i).iov_base = pool_.bytes(e.buf).data() + e.offset;
                 tx_iov_.at(i).iov_len = e.length;
-                tx_msg_.at(i).msg_hdr.msg_name = &tx_dest_.at(e.dest);
+                h.msg_name = &tx_dest_.at(e.dest);
+                if (e.gso != 0) {
+                    os::set_udp_segment(h, tx_ctl_.at(i), e.gso);
+                } else if (h.msg_control != nullptr) {
+                    os::clear_control(h);
+                }
             }
             auto const sent = os::send_batch(slot_.udp.get(), std::span(tx_msg_).first(tx_n_));
             usize done = 0;
-            if (!sent) {
+            if (!sent && tx_.at(0).gso != 0 &&
+                (sent.error().code == EIO || sent.error().code == EINVAL)) {
+                // Feature 4 §2.2: UDP_SEGMENT refused. GSO off for good; resend as singles.
+                gso_ = false;
+                counters().tx_gso_fallbacks.add();
+                send_split(tx_.at(0));
+                done = 1;
+            } else if (!sent) {
                 // The first message failed (no route, ...): drop it.
                 counters().udp_send_error.add();
                 done = 1;
@@ -784,19 +1068,328 @@ private:
         want_writable_ = false;
     }
 
+    // Feature 4 §2.2 fallback: one GSO message sent as single datagrams.
+    void send_split(TxEntry const& e) noexcept
+    {
+        u8* const base = pool_.bytes(e.buf).data() + e.offset;
+        usize const segs = (e.length + e.gso - 1) / e.gso;
+        STYX_ASSERT(segs <= split_msg_.size());
+        for (usize k = 0; k < segs; ++k) {
+            usize const at = k * e.gso;
+            split_iov_.at(k).iov_base = base + at; // NOLINT(*-pointer-arithmetic): within e.length
+            split_iov_.at(k).iov_len = std::min<usize>(e.gso, e.length - at);
+            split_msg_.at(k).msg_hdr.msg_name = &tx_dest_.at(e.dest);
+        }
+        usize done = 0;
+        while (done < segs) {
+            auto const n =
+                os::send_batch(slot_.udp.get(), std::span(split_msg_).subspan(done, segs - done));
+            if (!n || *n == 0) {
+                counters().udp_send_error.add(segs - done);
+                break;
+            }
+            done += *n;
+        }
+    }
+
+    // --- send with the virtio-net header (Feature 4 §3) -------------------
+
+    // Reads up to `want` segments from the TUN queue: singles are batched as
+    // before, super-packets segmented and sent as UDP_SEGMENT messages.
+    usize serve_tun_vnet(usize want, bool& more) noexcept
+    {
+        usize taken = 0;
+        tun_n_ = 0;
+        // One Large buffer per wakeup takes whatever does not fit a Small
+        // one; it is free again after each super-packet is segmented.
+        auto const in = pool_.alloc_bytes(SizeClass::large);
+        if (!in) {
+            pause_tun(true);
+            more = false;
+            return 0;
+        }
+        while (taken < want) {
+            // §8.4: a Small buffer for the read and a Large one for a
+            // super-packet's output.
+            if (pool_.available(SizeClass::large) < 1 || pool_.available(SizeClass::small) < 1) {
+                pause_tun(pool_.available(SizeClass::large) < 1);
+                more = false;
+                break;
+            }
+            if (tun_n_ == batch) {
+                route_and_send(tun_n_);
+                tun_n_ = 0;
+            }
+            // Scatter: a single packet lands in place in the Small buffer; a
+            // super-packet continues into the Large one.
+            auto const b = pool_.alloc_bytes(SizeClass::small);
+            STYX_ASSERT(b.has_value());
+            std::span<u8> const small = b->bytes.subspan(vnet_read_at);
+            std::span<u8> const big =
+                in->bytes.subspan(vnet_read_at, io::vnet::size + max_superpacket);
+            std::array<iovec, 2> iov{{
+                {.iov_base = small.data(), .iov_len = small.size()},
+                {.iov_base = big.subspan(small.size()).data(),
+                 .iov_len = big.size() - small.size()},
+            }};
+            auto const len = os::read_packetv(slot_.tun.get(), iov);
+            if (!len || *len == 0) {
+                pool_.free(b->id);
+                more = false;
+                break;
+            }
+            if (*len <= small.size() && on_tun_small(b->id, small.first(*len))) {
+                ++taken;
+                continue;
+            }
+            // A super-packet (or a GSO read that fit): make it contiguous.
+            std::ranges::copy(small.first(std::min(*len, small.size())), big.begin());
+            pool_.free(b->id);
+            taken += on_tun_read(big.first(*len));
+        }
+        route_and_send(tun_n_);
+        tun_n_ = 0;
+        pool_.free(in->id);
+        return taken;
+    }
+
+    // A read that fit a Small buffer: a non-GSO packet joins the batch in
+    // place. False for a GSO read (a super-packet).
+    bool on_tun_small(BufId b, std::span<u8> read) noexcept
+    {
+        if (read.size() <= io::vnet::size) {
+            counters().vnet_bad.add();
+            pool_.free(b);
+            return true;
+        }
+        std::span<u8> const pkt = read.subspan(io::vnet::size);
+        auto const vh =
+            io::parse_vnet_hdr(std::span<u8 const>(read).first<io::vnet::size>(), pkt.size());
+        if (!vh) {
+            counters().vnet_bad.add();
+            pool_.free(b);
+            return true;
+        }
+        if (vh->gso_type != io::vnet::gso_none) {
+            return false;
+        }
+        if (pkt.size() > rt_.mtu) {
+            counters().malformed.add();
+            pool_.free(b);
+            return true;
+        }
+        if ((vh->flags & io::vnet::needs_csum) != 0) {
+            // The field holds the pseudo-header sum; summing over it
+            // finishes the checksum (parse_vnet_hdr bounded both offsets).
+            usize const field = usize{vh->csum_start} + vh->csum_offset;
+            u16 folded = io::csum_fold(csum_.partial(pkt.subspan(vh->csum_start), 0));
+            if (vh->csum_offset == io::vnet::csum_offset_udp && folded == 0) {
+                folded = io::udp_csum_zero; // RFC 768: 0 means no checksum
+            }
+            std::memcpy(pkt.subspan(field, sizeof folded).data(), &folded, sizeof folded);
+        }
+        tun_buf_.at(tun_n_) = b;
+        tun_data_.at(tun_n_) = pool_.bytes(b).data();
+        tun_len_.at(tun_n_) = static_cast<u32>(pkt.size());
+        ++tun_n_;
+        return true;
+    }
+
+    // One TUN read: the virtio-net header and the packet after it. Returns
+    // the segments it counts for.
+    usize on_tun_read(std::span<u8 const> read) noexcept
+    {
+        if (read.size() <= io::vnet::size) {
+            counters().vnet_bad.add();
+            return 1;
+        }
+        std::span<u8 const> const pkt = read.subspan(io::vnet::size);
+        auto const vh = io::parse_vnet_hdr(read.first<io::vnet::size>(), pkt.size());
+        if (!vh) {
+            counters().vnet_bad.add();
+            return 1;
+        }
+        if (vh->gso_type == io::vnet::gso_none) {
+            counters().malformed.add(); // over a Small buffer, so over the MTU
+            return 1;
+        }
+        auto const sp = io::plan_segments(*vh, pkt);
+        if (!sp) {
+            (sp.error() == io::SegmentError::not_segmentable ? counters().inner_bad
+                                                             : counters().vnet_bad)
+                .add();
+            return 1;
+        }
+        // Packets read before this one go first (one flow stays in order).
+        route_and_send(tun_n_);
+        tun_n_ = 0;
+        send_superpacket(*vh, *sp, pkt);
+        return sp->count;
+    }
+
+    [[nodiscard]] io::SegmentLayout layout() const noexcept
+    {
+        return io::SegmentLayout{.head_room = proto::data_header_size,
+                                 .tail_room = crypto::aead_tag_size,
+                                 .mtu = rt_.mtu};
+    }
+
+    // §3.1 for one super-packet.
+    void send_superpacket(io::VnetHdr const& vh, io::SuperPacket const& sp,
+                          std::span<u8 const> pkt) noexcept
+    {
+        usize const count = sp.count;
+        if (sp.inner.payload_offset() + vh.gso_size > rt_.mtu) {
+            counters().malformed.add(count); // segments would exceed the tunnel MTU
+            return;
+        }
+        auto const view = proto::InnerPacketView::parse(pkt);
+        if (!view) {
+            counters().inner_bad.add(count);
+            return;
+        }
+        auto const peer = rt_.routes.lookup(view->family(), view->destination());
+        if (!peer) {
+            counters().no_route.add(count);
+            return;
+        }
+        counters().tx_superpackets.add();
+        counters().tx_segments.add(count);
+        auto const to = endpoint_of(*peer);
+        if (!to) {
+            counters().no_endpoint.add(count);
+            return;
+        }
+        if (!staging_.empty(static_cast<u32>(*peer))) {
+            send_staged(*peer);
+        }
+        // No GSO, or packets staged: segments go the single-packet way.
+        if (!gso_ || !staging_.empty(static_cast<u32>(*peer))) {
+            split_to_singles(vh, sp, pkt, 0);
+            return;
+        }
+        usize const full = io::padded_length(sp.inner.payload_offset() + vh.gso_size, rt_.mtu) +
+                           proto::data_header_size + crypto::aead_tag_size;
+        usize const per_msg = std::min(gso_max_segments, gso_max_bytes / full);
+        usize first = 0;
+        while (first < count) {
+            auto const out = pool_.alloc_bytes(SizeClass::large);
+            if (!out) {
+                counters().pool_large_exhausted.add();
+                counters().udp_send_error.add(count - first);
+                return;
+            }
+            std::span<u8> const room =
+                out->bytes.subspan(tx_offset, std::min(per_msg * full, gso_max_bytes));
+            auto const n = io::segment(csum_, vh, sp, pkt, layout(), first, room,
+                                       std::span(segs_).first(per_msg));
+            if (!n || *n == 0) {
+                pool_.free(out->id);
+                counters().malformed.add(count - first);
+                return;
+            }
+            for (usize k = 0; k < *n; ++k) {
+                io::Segment const& g = segs_.at(k);
+                tx_pkt_.at(k) = TxPacket{
+                    .buffer = room.subspan(g.offset, proto::data_header_size + g.padded_len +
+                                                         crypto::aead_tag_size),
+                    .inner_len = static_cast<u32>(g.inner_len),
+                    .wire_len = 0};
+            }
+            auto const r = sessions().encrypt(*peer, std::span(tx_pkt_).first(*n), rt_.mtu, now_);
+            if (r.status != SendStatus::ok) {
+                // No usable keypair: the rest goes the single-packet way,
+                // which stages it and asks for a handshake.
+                pool_.free(out->id);
+                split_to_singles(vh, sp, pkt, first);
+                return;
+            }
+            note_sent(*peer, *n);
+            if (r.rekey_wanted) {
+                want_handshake(*peer, WantReason::rekey_on_send);
+            }
+            usize total = 0;
+            for (usize k = 0; k < *n; ++k) {
+                total += tx_pkt_.at(k).wire_len;
+            }
+            queue_message(*to,
+                          TxEntry{.buf = out->id,
+                                  .length = static_cast<u32>(total),
+                                  .dest = 0,
+                                  .offset = tx_offset,
+                                  .gso = static_cast<u16>(*n > 1 ? tx_pkt_.at(0).wire_len : 0)});
+            first += *n;
+        }
+    }
+
+    // Segments [first, count) of a super-packet, each into a Small buffer,
+    // then through route_and_send.
+    void split_to_singles(io::VnetHdr const& vh, io::SuperPacket const& sp, std::span<u8 const> pkt,
+                          usize first) noexcept
+    {
+        tun_n_ = 0;
+        for (usize i = first; i < sp.count; ++i) {
+            if (tun_n_ == batch) {
+                route_and_send(tun_n_);
+                tun_n_ = 0;
+            }
+            auto const b = pool_.alloc_bytes(SizeClass::small);
+            if (!b) {
+                counters().pool_exhausted.add();
+                counters().udp_send_error.add(sp.count - i);
+                break;
+            }
+            std::array<io::Segment, 1> seg{};
+            auto const n =
+                io::segment(csum_, vh, sp, pkt, layout(), i,
+                            b->bytes.subspan(tx_offset, rt::small_stride - tx_offset), seg);
+            if (!n || *n != 1) {
+                counters().malformed.add();
+                pool_.free(b->id);
+                continue;
+            }
+            tun_buf_.at(tun_n_) = b->id;
+            tun_data_.at(tun_n_) = b->bytes.data();
+            tun_len_.at(tun_n_) = static_cast<u32>(seg[0].inner_len);
+            ++tun_n_;
+        }
+        route_and_send(tun_n_);
+        tun_n_ = 0;
+    }
+
+    // Queues one prepared message (its destination filled in here).
+    void queue_message(sockaddr_in6 const& to, TxEntry e) noexcept
+    {
+        if (tx_n_ == tx_.size()) {
+            flush_sends();
+        }
+        if (tx_n_ == tx_.size()) {
+            counters().udp_send_error.add(e.gso != 0 ? (e.length + e.gso - 1) / e.gso : 1);
+            pool_.free(e.buf);
+            return;
+        }
+        e.dest = add_dest(to);
+        if (e.gso != 0) {
+            counters().tx_gso_messages.add();
+        }
+        tx_.at(tx_n_++) = e;
+    }
+
     // --- rare events to control -------------------------------------------
+
+    // Feature 3 §6.2 (wake.hpp): stores a changed activity tick, then takes
+    // the wake bit for it if control asked for one.
+    void touch(PeerActivity& act, std::atomic<u32>& field, u32 tick, PeerId peer, u8 bit) noexcept
+    {
+        touch_activity(field, act.wake, tick, bit,
+                       [&]() noexcept { return event(WorkerEventKind::activity, peer, bit); });
+    }
 
     void want_handshake(PeerId peer, WantReason why) noexcept
     {
-        std::atomic<u8>& flag = peers().activity(peer).handshake_wanted;
-        // A plain load first: no read-modify-write while the flag is set.
-        if (flag.load(std::memory_order_relaxed) != 0 ||
-            flag.exchange(1, std::memory_order_relaxed) != 0) {
-            return;
-        }
-        if (!event(WorkerEventKind::handshake_wanted, peer, static_cast<u8>(why))) {
-            flag.store(0, std::memory_order_relaxed); // raised again by the next packet
-        }
+        engine::want_handshake(peers().activity(peer).handshake_wanted, [&]() noexcept {
+            return event(WorkerEventKind::handshake_wanted, peer, static_cast<u8>(why));
+        });
     }
 
     bool event(WorkerEventKind kind, PeerId peer, u8 detail) noexcept
@@ -815,19 +1408,16 @@ private:
 
     // --- backpressure (§5.3) ------------------------------------------------
 
-    void pause_udp() noexcept
+    void pause_udp(bool large = false) noexcept { pause(udp_paused_, large); }
+    void pause_tun(bool large = false) noexcept { pause(tun_paused_, large); }
+    void pause(bool& paused, bool large) noexcept
     {
-        if (!udp_paused_) {
-            udp_paused_ = true;
+        if (!paused) {
+            paused = true;
             counters().pool_exhausted.add();
-            (void)event(WorkerEventKind::pool_exhausted, PeerId{0}, 0);
-        }
-    }
-    void pause_tun() noexcept
-    {
-        if (!tun_paused_) {
-            tun_paused_ = true;
-            counters().pool_exhausted.add();
+            if (large) {
+                counters().pool_large_exhausted.add();
+            }
             (void)event(WorkerEventKind::pool_exhausted, PeerId{0}, 0);
         }
     }
@@ -838,8 +1428,11 @@ private:
     void update_interest() noexcept
     {
         if (pool_.available(SizeClass::small) > 0) {
-            udp_paused_ = false;
-            tun_paused_ = false;
+            // With GRO a receive needs R Large buffers too (§8.4).
+            udp_paused_ = udp_paused_ && gro_ && pool_.available(SizeClass::large) < gro_batch;
+            // With the virtio-net header a TUN read needs two Large
+            // buffers too (§8.4).
+            tun_paused_ = tun_paused_ && vnet_ && pool_.available(SizeClass::large) < 2;
         }
         u32 const udp_events =
             (udp_paused_ ? 0U : u32{EPOLLIN}) | (want_writable_ ? u32{EPOLLOUT} : 0U);
@@ -902,9 +1495,35 @@ private:
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
+    u32 rx_peer_ = no_peer; // on_data's last peer, this wakeup
+    bool rx_owned_ = false;
+    PeerActivity* rx_act_ = nullptr;
 
     bool udp_paused_ = false;
     bool tun_paused_ = false;
+
+    // Feature 4.
+    bool vnet_ = rt_.io.vnet_hdr;
+    bool gso_ = rt_.io.udp_gso; // turned off for good on a refused UDP_SEGMENT
+    bool gro_ = rt_.io.udp_gro;
+    io::Coalescer coalescer_{io::CoalescerConfig{
+        .udp = (rt_.io.tun_offloads & (os::tun_offload::uso4 | os::tun_offload::uso6)) ==
+               (os::tun_offload::uso4 | os::tun_offload::uso6),
+        .single_flags = 0}};
+    TunSink tun_sink_{slot_.tun.get(), slot_.counters};
+    std::array<BufId, batch> held_{}; // buffers the coalescer's packets are in
+    usize held_n_ = 0;
+    std::array<mmsghdr, gro_batch> gro_msg_{};
+    std::array<std::array<iovec, 2>, gro_batch> gro_iov_{}; // NOLINT(misc-include-cleaner)
+    std::array<BufId, gro_batch> gro_large_{};
+    std::array<std::array<u8, os::gro_cmsg_space>, gro_batch> gro_ctl_{};
+    io::CsumKernels csum_ = io::select_csum();
+    usize tun_n_ = 0; // single packets read this wakeup, waiting for route_and_send
+    std::array<io::Segment, gso_max_segments> segs_{};
+    std::array<std::array<u8, os::gso_cmsg_space>, 2 * batch> tx_ctl_{};
+    std::array<mmsghdr, gso_max_segments> split_msg_{};
+    std::array<iovec, gso_max_segments>
+        split_iov_{}; // NOLINT(misc-include-cleaner): see the include
 #if STYX_POOL_CHECKS
     i64 paused_since_ns_ = 0; // the §5.3 leak check, checked builds only
 #endif

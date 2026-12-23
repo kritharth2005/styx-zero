@@ -4,21 +4,28 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/exit_code.hpp"
-#include "styx/engine/interim_lifecycle.hpp"
+#include "styx/engine/lifecycle_driver.hpp"
 #include "styx/engine/liveness.hpp"
 #include "styx/engine/log.hpp"
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/constants.hpp"
+#include "styx/lifecycle/events.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/poll.hpp"
+#include "styx/os/rtnl.hpp"
 #include "styx/os/sd_notify.hpp"
 #include "styx/os/signals.hpp"
 #include "styx/os/timerfd.hpp"
 #include "styx/os/udp.hpp"
+#include "styx/proto/constants.hpp"
+#include "styx/proto/messages.hpp"
 #include "styx/rt/clock.hpp"
 #include "styx/rt/push_result.hpp"
 #include "styx/rt/timer_wheel.hpp"
 #include "styx/session/handshake.hpp"
+#include "styx/session/keypair.hpp"
 #include "styx/session/rcu.hpp"
 #include "styx/session/sessions.hpp"
 
@@ -74,6 +81,8 @@ std::string_view drop_name(session::DropReason r) noexcept
         return "no_index";
     case R::no_keypair:
         return "no_keypair";
+    case R::refused:
+        return "refused";
     }
     return "?";
 }
@@ -88,7 +97,7 @@ struct DropCounter {
     std::string_view name;
     Counter WorkerCounters::* field;
 };
-constexpr std::array<DropCounter, 9> drop_counters = {{
+constexpr std::array<DropCounter, 11> drop_counters = {{
     {.name = "misrouted", .field = &WorkerCounters::misrouted},
     {.name = "malformed", .field = &WorkerCounters::malformed},
     {.name = "no_route", .field = &WorkerCounters::no_route},
@@ -98,6 +107,8 @@ constexpr std::array<DropCounter, 9> drop_counters = {{
     {.name = "tun_write_drop", .field = &WorkerCounters::tun_write_drop},
     {.name = "handshake_ring_full", .field = &WorkerCounters::handshake_ring_full},
     {.name = "events_dropped", .field = &WorkerCounters::events_dropped},
+    {.name = "vnet_bad", .field = &WorkerCounters::vnet_bad},
+    {.name = "inner_bad", .field = &WorkerCounters::inner_bad},
 }};
 
 u64 sum(Runtime const& rt, Counter WorkerCounters::* f) noexcept
@@ -127,17 +138,17 @@ u64 sum_rx_drop(Runtime const& rt, usize i) noexcept
 
 } // namespace
 
-class Control final : public LifecycleActions {
+class Control final : public DriverIo {
 public:
     Control(Runtime& r, os::SignalFd const& signals, os::TimerFd timer, os::Epoll epoll,
-            MonoTime now, u64 seed)
+            MonoTime now)
         : rt_(r)
         , signals_(signals)
         , timer_(std::move(timer))
         , epoll_(std::move(epoll))
         , wheel_(now)
         , stats_(&Control::on_stats, this)
-        , lifecycle_(*r.peers, wheel_, *this, seed)
+        , lifecycle_(*r.peers, wheel_, *this)
         , socket_polls_(r.workers)
         , liveness_(1 + r.workers)
         , samples_(1 + r.workers)
@@ -161,7 +172,7 @@ public:
     {
         MonoTime const start = rt::clock_now();
         wheel_.start(stats_, MonoTime{start.ns + ns_per_s});
-        lifecycle_.start(start);
+        lifecycle_.start(rt_.configured_peers, start);
         std::array<epoll_event, 3> ev{};
         std::optional<MonoTime> armed;
         int timeout = 0;
@@ -201,35 +212,37 @@ public:
         }
     }
 
-    // --- LifecycleActions ---------------------------------------------------
+    // --- DriverIo (feature 3 §6) ---------------------------------------------
 
-    void request_initiation(PeerId peer) noexcept override
+    void request(HandshakeRequest const& req) noexcept override
     {
-        if (rt_.peers->activity(peer).initiation_requested.exchange(1, std::memory_order_relaxed) !=
-            0) {
-            return; // one is outstanding (§2 dedup)
+        auto const r = rt_.requests->try_push_notify(req);
+        STYX_ASSERT(r != rt::PushResult::full); // deduplicated per (peer, kind): cannot fill
+        if (r == rt::PushResult::pushed_wake) {
+            rt_.handshake_bell->ring();
         }
-        request(HandshakeRequest{.kind = RequestKind::initiate, .peer = static_cast<u32>(peer)});
     }
 
-    void request_zero_keys(PeerId peer) noexcept override
-    {
-        request(HandshakeRequest{.kind = RequestKind::zero_keys, .peer = static_cast<u32>(peer)});
-    }
+    void ring_workers() noexcept override { rt_.ring_workers(); }
 
-    void drop_staged(PeerId peer) noexcept override
-    {
-        std::atomic<u32>& gen = rt_.peers->activity(peer).drop_staged_generation;
-        gen.store(gen.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-        rt_.ring_workers();
-    }
+    void fill_random(std::span<u8> out) noexcept override { rt_.rng->fill(out); }
 
-    bool send_keepalive(PeerId peer, std::string_view why) noexcept override
+    lifecycle::Keys keys(PeerId peer, MonoTime now) noexcept override
     {
-        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
-        if (to.sin6_family == 0) {
-            return false;
+        session::RcuReadLock const lock;
+        session::Keypair const* k = rt_.sessions->slots(peer).current;
+        if (k == nullptr) {
+            return {};
         }
+        return lifecycle::Keys{.usable = now - k->created < lifecycle::reject_after_time_ns &&
+                                         k->send_counter.load(std::memory_order_relaxed) <
+                                             proto::reject_after_messages,
+                               .created = k->created,
+                               .we_initiated = k->we_initiated};
+    }
+
+    bool send_keepalive(PeerId peer, sockaddr_in6 const& to, std::string_view why) noexcept override
+    {
         session::TxPacket pkt{.buffer = std::span(keepalive_), .inner_len = 0, .wire_len = 0};
         MonoTime const now = rt::clock_now();
         {
@@ -251,16 +264,9 @@ public:
         return true;
     }
 
-private:
-    void request(HandshakeRequest const& req) const noexcept
-    {
-        auto const r = rt_.requests->try_push_notify(req);
-        STYX_ASSERT(r != rt::PushResult::full);
-        if (r == rt::PushResult::pushed_wake) {
-            rt_.handshake_bell->ring();
-        }
-    }
+    [[nodiscard]] LifecycleDriver const& lifecycle() const noexcept { return lifecycle_; }
 
+private:
     // An exit code when the engine is to stop.
     std::optional<int> on_signal() noexcept
     {
@@ -298,6 +304,8 @@ private:
         case HandshakeEvent::initiation_failed:
             log_event("initiation-failed", {"peer=", peer});
             break;
+        case HandshakeEvent::seen:
+            break;
         case HandshakeEvent::responded:
             log_event("responded", {"peer=", peer});
             break;
@@ -324,22 +332,29 @@ private:
 
     void on_worker_event(WorkerSlot const& w, WorkerEvent const& e, MonoTime now) noexcept
     {
-        PeerId const peer{e.peer};
         switch (e.kind) {
         case WorkerEventKind::handshake_wanted:
-            lifecycle_.on_handshake_wanted(peer, static_cast<WantReason>(e.detail), now);
+            if (static_cast<WantReason>(e.detail) != WantReason::staged) {
+                log_event("rekey-wanted",
+                          {"peer=", Num(e.peer),
+                           static_cast<WantReason>(e.detail) == WantReason::rekey_on_send
+                               ? " on=send"
+                               : " on=receive"});
+            }
             break;
         case WorkerEventKind::endpoint_changed:
             log_event("endpoint-changed", {"peer=", Num(e.peer), " worker=", Num(w.id)});
             break;
         case WorkerEventKind::promoted:
             log_event("promoted", {"peer=", Num(e.peer), " worker=", Num(w.id)});
-            lifecycle_.on_promoted(peer, now);
             break;
         case WorkerEventKind::pool_exhausted:
             log_event("pool-exhausted", {"worker=", Num(w.id)});
             break;
+        case WorkerEventKind::activity:
+            break;
         }
+        lifecycle_.on_worker_event(e, now);
     }
 
     // Once a second: report new drops and received keepalives from the
@@ -349,7 +364,9 @@ private:
         auto& self = *static_cast<Control*>(ctx);
         self.poll_counters();
         self.poll_socket_drops();
+        self.poll_tun_drops();
         self.check_liveness(now);
+        self.lifecycle_.sweep(now);
         self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
     }
 
@@ -444,7 +461,59 @@ public:
         }
     }
 
+    // Feature 4 §8.3: the TUN device's own drop counters, since startup.
+    void poll_tun_drops() noexcept
+    {
+        auto const l = read_link();
+        if (!l) {
+            return;
+        }
+        u64 const rx = l->rx_dropped - link_base_.rx_dropped;
+        u64 const tx = l->tx_dropped - link_base_.tx_dropped;
+        if (rx != rt_.tun_rx_dropped || tx != rt_.tun_tx_dropped) {
+            rt_.tun_rx_dropped = rx;
+            rt_.tun_tx_dropped = tx;
+            log_event("warning", {"what=tun_drops rx_dropped=", Num(rx), " tx_dropped=", Num(tx)});
+        }
+    }
+
+    // A6: the TUN's qdisc and txqueuelen, logged once; the drop baseline.
+    void start_tun_stats() noexcept
+    {
+        auto fd = os::open_rtnl();
+        tun_ifindex_ = os::interface_index(rt_.interface_name);
+        if (!fd || tun_ifindex_ == 0) {
+            log({"tun-stats: off (no rtnetlink socket or interface)"});
+            return;
+        }
+        rtnl_ = std::move(*fd);
+        auto const l = read_link();
+        if (!l) {
+            return;
+        }
+        link_base_ = *l;
+        // NOLINTNEXTLINE(*-reinterpret-cast): the qdisc name's bytes as text
+        std::string_view qdisc(reinterpret_cast<char const*>(l->qdisc.data()), l->qdisc.size());
+        qdisc = qdisc.substr(0, qdisc.find('\0'));
+        log({"tun: txqueuelen=", Num(l->txqlen), " qdisc=", qdisc.empty() ? "none" : qdisc});
+    }
+
 private:
+    // One RTM_GETLINK; a failure turns the stats off, logged once.
+    std::optional<proto::LinkInfo> read_link() noexcept
+    {
+        if (!rtnl_.valid()) {
+            return std::nullopt;
+        }
+        auto const reply = os::get_link(rtnl_.get(), tun_ifindex_, link_buf_);
+        auto const l = reply ? proto::parse_link_reply(*reply) : std::nullopt;
+        if (!l) {
+            log({"tun-stats: off (", reply ? "bad reply" : reply.error().call, ")"});
+            rtnl_ = os::Fd{};
+        }
+        return l;
+    }
+
     static void report_drop(std::string_view name, u64 now_total, u64& seen, u64& logged) noexcept
     {
         if (now_total > seen && logged < logged_per_kind) {
@@ -460,7 +529,7 @@ private:
     os::Epoll epoll_;
     rt::TimerWheel wheel_;
     rt::Timer stats_;
-    InterimLifecycle lifecycle_;
+    LifecycleDriver lifecycle_;
     std::array<u8, session::SessionTable::tx_buffer_size(0)> keepalive_{};
     u64 keepalives_tx_ = 0;
     u64 keepalives_rx_ = 0;
@@ -478,6 +547,10 @@ private:
         bool failed = false;
     };
     std::vector<SocketDropPoll> socket_polls_;
+    os::Fd rtnl_; // §8.3; closed when a read fails
+    u32 tun_ifindex_ = 0;
+    proto::LinkInfo link_base_;
+    std::array<u8, 16384> link_buf_{}; // one RTM_NEWLINK reply
 
     LivenessMonitor liveness_;
     std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
@@ -498,17 +571,14 @@ ControlPtr make_control(Runtime& rt, os::SignalFd const& signals) noexcept
         log_error("control", !timer ? timer.error() : epoll.error());
         return nullptr;
     }
-    std::array<u8, sizeof(u64)> seed_bytes{};
-    rt.rng->fill(seed_bytes);
-    u64 seed = 0;
-    std::memcpy(&seed, seed_bytes.data(), sizeof seed);
     ControlPtr control(new Control(rt, signals, std::move(*timer),
                                    std::move(*epoll), // NOLINT(*-owning-memory)
-                                   rt::clock_now(), seed));
+                                   rt::clock_now()));
     if (!control->add_sources()) {
         log({"control: epoll_ctl failed"});
         return nullptr;
     }
+    control->start_tun_stats();
     return control;
 }
 
@@ -516,6 +586,12 @@ int run_control(Runtime& rt, Control& control) noexcept
 {
     int const code = control.loop();
     control.poll_socket_drops(); // so the summary includes the last period
+    control.poll_tun_drops();
+    // Feature 3 §6.3, §11.2: the netns tests require zero corrections.
+    LifecycleDriver const& d = control.lifecycle();
+    log_event("lifecycle-summary", {"lifecycle_sweep_corrections=", Num(d.sweep_corrections()),
+                                    " keepalives_sent=", Num(d.keepalives_sent()), " stale_result=",
+                                    Num(d.counter(lifecycle::CounterId::stale_result))});
     rt.stopping.store(true, std::memory_order_release);
     rt.ring_workers();
     rt.handshake_bell->ring();
@@ -527,16 +603,48 @@ void log_summary(Runtime const& rt) noexcept
     // One line per worker, then the totals; counts only.
     for (auto const& w : rt.worker_slots) {
         WorkerCounters const& c = w->counters;
-        log_event("worker-summary", {"worker=",          Num(w->id),
-                                     " rx_data=",        Num(c.rx_data.get()),
-                                     " rx_keepalive=",   Num(c.rx_keepalive.get()),
-                                     " tx_data=",        Num(c.tx_data.get()),
-                                     " handshake_jobs=", Num(c.handshake_jobs.get()),
-                                     " misrouted=",      Num(c.misrouted.get()),
-                                     " staged=",         Num(c.staged.get()),
-                                     " send_blocked=",   Num(c.send_blocked.get()),
-                                     " wakeups=",        Num(w->heartbeat.beats.get()),
-                                     " socket_drops=",   Num(w->socket_drops.total.get())});
+        log_event("worker-summary", {"worker=",
+                                     Num(w->id),
+                                     " rx_data=",
+                                     Num(c.rx_data.get()),
+                                     " rx_keepalive=",
+                                     Num(c.rx_keepalive.get()),
+                                     " tx_data=",
+                                     Num(c.tx_data.get()),
+                                     " handshake_jobs=",
+                                     Num(c.handshake_jobs.get()),
+                                     " misrouted=",
+                                     Num(c.misrouted.get()),
+                                     " staged=",
+                                     Num(c.staged.get()),
+                                     " send_blocked=",
+                                     Num(c.send_blocked.get()),
+                                     " wakeups=",
+                                     Num(w->heartbeat.beats.get()),
+                                     " socket_drops=",
+                                     Num(w->socket_drops.total.get()),
+                                     " tx_superpackets=",
+                                     Num(c.tx_superpackets.get()),
+                                     " tx_segments=",
+                                     Num(c.tx_segments.get()),
+                                     " tx_gso_messages=",
+                                     Num(c.tx_gso_messages.get()),
+                                     " tx_gso_fallbacks=",
+                                     Num(c.tx_gso_fallbacks.get()),
+                                     " vnet_bad=",
+                                     Num(c.vnet_bad.get()),
+                                     " inner_bad=",
+                                     Num(c.inner_bad.get()),
+                                     " rx_gro_messages=",
+                                     Num(c.rx_gro_messages.get()),
+                                     " rx_gro_segments=",
+                                     Num(c.rx_gro_segments.get()),
+                                     " tun_writes=",
+                                     Num(c.tun_writes.get()),
+                                     " tun_coalesced=",
+                                     Num(c.tun_coalesced.get()),
+                                     " pool_large_exhausted=",
+                                     Num(c.pool_large_exhausted.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),
@@ -544,7 +652,8 @@ void log_summary(Runtime const& rt) noexcept
                " misrouted=", Num(sum(rt, &WorkerCounters::misrouted)),
                " queue_full_drop=", Num(sum(rt, &WorkerCounters::staged_dropped)),
                " handshake_ring_full=", Num(sum(rt, &WorkerCounters::handshake_ring_full)),
-               " socket_drops=", Num(socket_drops_total(rt))});
+               " socket_drops=", Num(socket_drops_total(rt)), " tun_rx_dropped=",
+               Num(rt.tun_rx_dropped), " tun_tx_dropped=", Num(rt.tun_tx_dropped)});
 }
 
 } // namespace styx::engine

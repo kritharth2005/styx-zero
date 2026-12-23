@@ -12,6 +12,8 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/x25519.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/constants.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/proto/messages.hpp"
 #include "styx/rt/push_result.hpp"
@@ -84,32 +86,50 @@ static_assert(std::is_trivially_copyable_v<HandshakeJob>);
 // Handshake thread -> control (SPSC, never dropped).
 enum class HandshakeEvent : u8 {
     initiation_sent,   // our message 1 went out
-    initiation_failed, // no endpoint, no index, or the send failed
+    initiation_failed, // `detail`: InitiationFailure
     responded,         // we answered a peer's initiation; its keypair is in `next`
     established,       // our initiation completed; the keypair is current
     cookie_reply_sent, // under load: we answered with a cookie
     cookie_stored,     // the peer answered us with a cookie
+    seen,              // an authenticated handshake message that completed nothing
     dropped,           // a handshake message failed a check (`detail`: DropReason)
+};
+enum class InitiationFailure : u8 {
+    no_endpoint, // feature 3 HandshakeFailed(no_endpoint)
+    slab_full,   // no index or keypair slot: HandshakeFailed(slab_full)
+    cancelled,   // its epoch is gone: HandshakeFailed(disabled)
+    send_failed, // sendto failed; treated as a lost packet (the retry resends)
 };
 struct HandshakeResult {
     HandshakeEvent kind = HandshakeEvent::dropped;
     bool needs_confirmation = false; // established: send a keepalive at once
     u8 detail = 0;
-    u32 peer = 0; // a PeerId; unset for drops before the peer is known
+    u32 peer = 0;  // a PeerId; unset for drops before the peer is known
+    u32 epoch = 0; // feature 3 §6.4: the epoch it was produced under
+    // established, responded: the source of the message completed, where
+    // the confirmation keepalive goes (§4.5 SendKeepalive{to = src})
+    sockaddr_in6 source{};
 };
 
-// Control -> handshake thread (SPSC). Cannot fill: at most one initiate
-// per peer is outstanding (initiation_requested), and a zero_keys request
-// is sent at most once per REJECT_AFTER_TIME x 3 per peer; the ring holds
-// 2 x max_peers. Overflow is asserted.
+// Control -> handshake thread (SPSC, feature 3 §6.4). Deduplicated per
+// (peer, kind) by PeerControl::queued, so at most 4 x max_peers are ever
+// queued; the ring holds that many and overflow is asserted.
 enum class RequestKind : u8 {
-    initiate,  // send an initiation to the peer's endpoint
-    zero_keys, // §9.3: retire every keypair of the peer (installs are this thread's)
+    initiate,     // send an initiation to the peer's endpoint
+    zero_slots,   // ZeroKeys{slots}: retire every keypair slot
+    zero_pending, // ZeroKeys{pending}: destroy the pending initiation
+    disable,      // both
 };
+inline constexpr usize request_kinds = 4;
 struct HandshakeRequest {
     RequestKind kind = RequestKind::initiate;
     u32 peer = 0;
+    u32 epoch = 0; // the epoch current when it was queued
 };
+[[nodiscard]] constexpr u8 request_bit(RequestKind k) noexcept
+{
+    return static_cast<u8>(1U << static_cast<u32>(k));
+}
 
 // Worker -> control: rare events (SPSC per worker; dropped and counted when
 // full, since the next packet that needs one raises it again).
@@ -118,6 +138,7 @@ enum class WorkerEventKind : u8 {
     endpoint_changed, // the roaming rule moved the peer's endpoint
     promoted,         // a responder keypair was confirmed by the peer's first data
     pool_exhausted,   // a source was paused for want of buffers
+    activity,         // feature 3 §6.2: this worker took a wake bit (`detail`)
 };
 enum class WantReason : u8 { staged, rekey_on_send, rekey_on_receive };
 struct WorkerEvent {
@@ -128,27 +149,49 @@ struct WorkerEvent {
 
 // --- the peer table (§7) ---------------------------------------------------
 
-// Per-packet facts (§2), written by any worker with a relaxed store only
-// when the value changed (control also writes last_tx when it sends a
-// keepalive); read by the control thread when a timer fires. Racing
-// stores of nearby ticks may leave either: the rules read them as
-// "about when", to within a tick.
+// Per-packet facts (§2; feature 3 §3.2), written by workers with a store
+// only when the tick changed; read by the control thread when it evaluates
+// the peer. Racing stores of nearby ticks may leave either: the rules read
+// them as "about when", to within a tick. Each starts at
+// never_tick(now) (feature 3 §3.2: older than 2^30 ticks reads as never).
 struct alignas(rt::cache_line) PeerActivity {
-    std::atomic<u32> last_rx{0};      // tick of the last authenticated packet
-    std::atomic<u32> last_data_rx{0}; // ... that carried data
+    std::atomic<u32> last_rx{0};      // rx_any: tick of the last authenticated packet (owner)
+    std::atomic<u32> last_data_rx{0}; // rx_data: ... that carried data (owner)
     std::atomic<u32> last_tx{0};      // tick of the last packet sent (data or keepalive)
-    std::atomic<u32> last_data_tx{0}; // ... that carried data
+    std::atomic<u32> last_data_tx{0}; // tx_data: ... that carried data (any worker)
+    // tx_first_since_rx: on sending data, if not after last_rx, set to the
+    // send's tick (any worker).
+    std::atomic<u32> tx_first_since_rx{0};
     // Set by a worker that needs a handshake (exchange: the one that sets
-    // it raises the event); cleared by control when it has acted.
+    // it raises the event); cleared by control as it handles the event.
     std::atomic<u8> handshake_wanted{0};
-    // Set by control when it asks the handshake thread to initiate; cleared
-    // by the handshake thread when it takes the request (dedup, §2).
-    // Written by control (set) and the handshake thread (clear).
-    std::atomic<u8> initiation_requested{0};
-    // Bumped by control to make workers drop this peer's staged packets
-    // (§9.3: REKEY_ATTEMPT_TIME passed with no handshake).
-    std::atomic<u32> drop_staged_generation{0};
+    // Feature 3 §6.2 wake bits (lifecycle::wake_rx, wake_tx): control sets
+    // a bit with fetch_or, the worker that sees the edge clears it with
+    // fetch_and and raises an activity event. seq_cst on both sides.
+    std::atomic<u8> wake{0};
 };
+
+// Feature 3 §3.1, §6.4, §6.5: what control publishes about a peer for the
+// handshake thread and the workers. Written by control, except `queued`,
+// which the handshake thread also clears; a cache line of its own, apart
+// from the workers' activity stores.
+struct alignas(rt::cache_line) PeerControl {
+    std::atomic<u32> epoch{0};          // read by the handshake thread (§6.4)
+    std::atomic<u32> initiate_epoch{0}; // the epoch of the latest initiate wanted
+    std::atomic<u32> staged_gen{0};     // bumped to purge staged packets (§6.5)
+    std::atomic<u8> enabled{0};         // 0: workers drop, the handshake thread refuses
+    // request_bit(kind) set while a request of that kind is queued: set by
+    // control, cleared by the handshake thread as it takes the request.
+    std::atomic<u8> queued{0};
+};
+
+// A tick that reads as "never" (older than 2^30 ticks) for the next 2^30
+// ticks (about 52 days) after `now`.
+[[nodiscard]] inline u32 never_tick(MonoTime now) noexcept
+{
+    constexpr u32 never_shift = 31; // 2^31 back: older than 2^30 for 2^30 ticks
+    return tick_of(now) - (u32{1} << never_shift);
+}
 
 // The relaxed store-on-change of §2.
 inline void store_tick(std::atomic<u32>& field, u32 tick) noexcept
@@ -167,6 +210,10 @@ public:
         crypto::X25519PublicKey public_key{};
         u32 owner = 0; // §3.3: peer_id % W, the worker that receives its data
         u16 persistent_keepalive_s = 0;
+        // Feature 3 §10.1 ([StyxPeer]): the configured mode and the
+        // always-on probe interval.
+        lifecycle::Intent intent = lifecycle::Intent::on_demand;
+        u16 probe_after_s = lifecycle::default_probe_after_s;
     };
 
     // Sized once, before any thread starts.
@@ -188,6 +235,9 @@ public:
     [[nodiscard]] Endpoint& endpoint(PeerId p) noexcept { return endpoints_[index(p)]; }
     [[nodiscard]] Endpoint const& endpoint(PeerId p) const noexcept { return endpoints_[index(p)]; }
     [[nodiscard]] PeerActivity& activity(PeerId p) const noexcept { return activity_[index(p)]; }
+    [[nodiscard]] PeerControl& control(PeerId p) const noexcept { return control_[index(p)]; }
+    // Sets every activity tick to never_tick(now). Before threads start.
+    void clear_activity(MonoTime now) noexcept;
 
     // §3.3: the owner worker of a peer, and whether a local index steers to
     // it. The BPF program sends index i to member (i & 0xff) % W.
@@ -214,6 +264,19 @@ private:
     // Arrays of cache-line-aligned elements, never resized.
     std::unique_ptr<Endpoint[]> endpoints_;    // NOLINT(*-avoid-c-arrays)
     std::unique_ptr<PeerActivity[]> activity_; // NOLINT(*-avoid-c-arrays)
+    std::unique_ptr<PeerControl[]> control_;   // NOLINT(*-avoid-c-arrays)
+};
+
+// Feature 3 §6.4: what the handshake engine's install gate reads. A
+// response may install its keypair only if the initiation it answers was
+// sent under the peer's current epoch and the peer is enabled; an
+// initiation is answered only if the peer is enabled.
+struct InstallGateState {
+    PeerTable const* peers = nullptr;
+    // Per peer, the epoch of the last initiation sent. Handshake thread only.
+    std::vector<u32> initiated_epoch;
+
+    [[nodiscard]] static bool allows(void const* ctx, PeerId peer, bool initiator) noexcept;
 };
 
 // The index-table size that leaves every owner worker's share of slots at
@@ -255,11 +318,24 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter no_endpoint;
     Counter staged;
     Counter staged_dropped;
+    Counter disabled_drop; // feature 3 §6.6: a packet for a disabled peer
     Counter udp_send_error;
     Counter tun_write_drop;
     Counter pool_exhausted;
     Counter send_blocked; // a send batch found the UDP buffer full: wait for EPOLLOUT
     Counter events_dropped;
+    // Feature 4 §8.4.
+    Counter tx_superpackets;      // TUN reads that carried more than one segment
+    Counter tx_segments;          // segments those super-packets were split into
+    Counter tx_gso_messages;      // UDP messages sent with UDP_SEGMENT
+    Counter tx_gso_fallbacks;     // UDP_SEGMENT refused: GSO off on this socket (§2.2)
+    Counter vnet_bad;             // a TUN read whose virtio-net header breaks §2.1
+    Counter inner_bad;            // a super-packet whose inner headers do not validate
+    Counter rx_gro_messages;      // UDP receives that carried more than one datagram
+    Counter rx_gro_segments;      // datagrams in those receives
+    Counter tun_writes;           // TUN writes with the virtio-net header
+    Counter tun_coalesced;        // of those, writes that carried merged packets
+    Counter pool_large_exhausted; // a pause or drop for want of Large buffers
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.

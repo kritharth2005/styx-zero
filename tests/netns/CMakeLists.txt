@@ -129,6 +129,27 @@ foreach(workers 1 2 4)
     endforeach()
 endforeach()
 
+# Feature 3 §11.3 (M2): lost handshake at rekey. The rekey matrix's stream
+# with the first k = 1, 3 and 11 rekey initiations dropped by an nftables
+# rule, at W = 1 and 4, against both stock implementations, both roles: 24
+# runs of 3 to 4 min each. Label "lifecycle" (decision 0033: Feature 3's
+# netns tests run as their own CI job, preset netns-lifecycle) and "slow"
+# (§11.3: over 2 minutes); the netns and netns-slow presets leave them out.
+foreach(workers 1 4)
+    foreach(impl kernel wggo)
+        foreach(role styx stock)
+            foreach(k 1 3 11)
+                set(name NetnsLifecycle.w${workers}.${impl}.lost-handshake-k${k}.${role}_initiates)
+                add_test(NAME ${name}
+                    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh lost-handshake ${impl} ${role})
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "lifecycle;slow" TIMEOUT 420 RESOURCE_LOCK styx_netns_stream
+                    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=${workers};STYX_LOST_K=${k}")
+            endforeach()
+        endforeach()
+    endforeach()
+endforeach()
+
 # Feature 2 M4 (§12; decision 0025), at W = 2 against the kernel:
 # crashloop: 100 x SIGKILL at a random time during traffic, then restart;
 # traffic flows both ways within 10 s each time. sigterm: SIGTERM under
@@ -145,3 +166,19 @@ foreach(scenario crashloop sigterm wedge backpressure socket-drops)
         LABELS netns TIMEOUT 600 RESOURCE_LOCK styx_netns_stream
         ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endforeach()
+
+# Feature 4 M3 (0041): engine to engine with GRO on the veth pair, so the
+# multi-datagram GRO receive path runs. W = 2 also runs the owner check.
+add_test(NAME NetnsEngine.w2.engine.gro
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh gro engine styx)
+set_tests_properties(NetnsEngine.w2.engine.gro PROPERTIES
+    LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+
+# Feature 4 §11.2 (M4): a 30 s TCP flow each way at the default socket
+# buffers; retransmissions and UDP drops are logged for M5 (0043).
+add_test(NAME NetnsEngine.w1.kernel.tcp-drops
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh tcp-drops kernel styx)
+set_tests_properties(NetnsEngine.w1.kernel.tcp-drops PROPERTIES
+    LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=1")

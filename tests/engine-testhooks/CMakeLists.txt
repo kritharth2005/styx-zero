@@ -13,23 +13,27 @@ endif()
 option(STYX_NETNS_TEST_HOOKS
     "Build styx-engine-testhooks, the engine with test hooks (never in a Release build)"
     ${_hooks_default})
-if(NOT STYX_NETNS_TEST_HOOKS)
-    return()
-endif()
 
-# The release build never contains hooks: refuse the combination outright,
-# so not even an explicit -D can produce it.
+# The release build never contains hooks or fault points: refuse the hooks
+# outright, so not even an explicit -D can produce them, and build no
+# fault-point copy.
 if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
-    message(FATAL_ERROR "STYX_NETNS_TEST_HOOKS builds styx-engine-testhooks; "
-        "it is not allowed in a ${CMAKE_BUILD_TYPE} build (docs/ENGINEERING.md invariant 11).")
+    if(STYX_NETNS_TEST_HOOKS)
+        message(FATAL_ERROR "STYX_NETNS_TEST_HOOKS builds styx-engine-testhooks; "
+            "it is not allowed in a ${CMAKE_BUILD_TYPE} build (docs/ENGINEERING.md invariant 11).")
+    endif()
+    return()
 endif()
 
 # The fault-point build (feature 2 §11, M4; decision 0025): styx::os, and
 # the two libraries that call into it, compiled again from the same sources
 # with STYX_FAULT_POINTS=1. In this copy every startup system call asks
-# os::fault_point whether to fail, and each worker wakeup calls
-# engine::worker_fault_point; faults.cpp defines both. styx-engine links the
-# originals, in which neither exists.
+# os::fault_point whether to fail, each worker wakeup calls
+# engine::worker_fault_point and each handshake thread step calls
+# engine::handshake_fault_point; faults.cpp defines them for the program,
+# and the feature 3 driver tests (tests/engine/epoch_cancel_test.cpp) for
+# themselves. Built in every non-Release build, for those tests;
+# styx-engine links the originals, in which none exists.
 function(styx_fault_point_copy target copy)
     get_target_property(dir ${target} SOURCE_DIR)
     get_target_property(sources ${target} SOURCES)
@@ -52,6 +56,10 @@ endfunction()
 styx_fault_point_copy(styx_os styx_os_faults)
 styx_fault_point_copy(styx_rt styx_rt_faults)
 styx_fault_point_copy(styx_engine styx_engine_faults)
+
+if(NOT STYX_NETNS_TEST_HOOKS)
+    return()
+endif()
 
 add_library(styx_test_hooks STATIC hooks.cpp faults.cpp)
 styx_target_defaults(styx_test_hooks)

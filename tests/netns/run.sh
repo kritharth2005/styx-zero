@@ -7,8 +7,10 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure | socket-drops; by hand only: baseline
-#   IMPL      kernel | wggo
+#             backpressure | socket-drops | lost-handshake | gro | tcp-drops;
+#             by hand only:
+#             baseline, m5-gro (IMPL engine)
+#   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
 # Environment: STYX_NETNS_PEER, STYX_NETNS_STREAM, STYX_NETNS_FLOOD,
@@ -17,7 +19,9 @@
 #   to keep logs in), STYX_REKEY_STRICT (rekey only: 1, the default, fails on
 #   any loss anywhere in the stream, §10.4 as written, for quiet machines;
 #   0 judges loss only around the rekey against the stream's background, for
-#   shared CI runners. Decision 0017).
+#   shared CI runners. Decision 0017), STYX_LOST_K (lost-handshake only: the
+#   number of rekey initiations to drop), STYX_ENGINE_OFFLOAD (engine mode:
+#   auto or off, written as [Styx] Offload; unset leaves the default, auto).
 #
 # Engine mode (feature 2 M3; decision 0024): with STYX_NETNS_ENGINE set to
 # a styx-engine binary, Styx is the engine instead of the test peer, run
@@ -61,6 +65,9 @@ fail() {
         kill -TERM "$styx_pid" 2>/dev/null || true
         wait "$styx_pid" 2>/dev/null || true
     fi
+    # A stream test that failed: was it a receive buffer overflowing (CF-6)?
+    # Decision 0033 item 3.
+    case $scenario in rekey | lost-handshake) drops_report ;; esac
     log "--- styx.log"; cat "$work/styx.log" >&2 || true
     if [[ $impl == wggo ]]; then log "--- wireguard-go.log"; tail -50 "$work/wggo.log" >&2 || true; fi
     log "--- wg show"; ip netns exec "$nsB" wg show "$wgif" >&2 || true
@@ -147,10 +154,15 @@ setup() {
         done
         [[ -S /var/run/wireguard/$wgif.sock ]] || fail "wireguard-go did not create its UAPI socket"
         ;;
+    engine)
+        inB ip tuntap add dev "$wgif" mode tun multi_queue
+        ;;
     esac
-    inB wg set "$wgif" private-key "$work/stock.key" listen-port 51820 \
-        peer "$styx_pub" preshared-key "$work/psk" allowed-ips 10.77.0.1/32 \
-        endpoint 192.0.2.1:51820
+    if [[ $impl != engine ]]; then
+        inB wg set "$wgif" private-key "$work/stock.key" listen-port 51820 \
+            peer "$styx_pub" preshared-key "$work/psk" allowed-ips 10.77.0.1/32 \
+            endpoint 192.0.2.1:51820
+    fi
     inB ip addr add 10.77.0.2/24 dev "$wgif"
     inB ip link set "$wgif" mtu "$mtu" txqueuelen 10000 up
 }
@@ -179,6 +191,9 @@ start_engine() {
         printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.2/32\n' "$stock_pub" "$psk"
         if [[ -n $endpoint ]]; then printf 'Endpoint = %s\n' "$endpoint"; fi
         printf '\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\nMaxPeers = 4\n' "$tun" "$mtu" "$workers"
+        # Feature 4 §11.2: the matrix runs with offloads on (the default)
+        # and again with STYX_ENGINE_OFFLOAD=off.
+        if [[ -n ${STYX_ENGINE_OFFLOAD:-} ]]; then printf 'Offload = %s\n' "$STYX_ENGINE_OFFLOAD"; fi
     } >"$work/engine.conf"
     chmod 600 "$work/engine.conf"
     if ((under_load)); then
@@ -220,6 +235,11 @@ check_engine() {
     grep -E ' (worker-)?summary' "$work/styx.log" >&2 || fail "the engine left no summary"
     if grep -E ' worker-summary .* misrouted=[1-9]' "$work/styx.log" >&2; then
         fail "data packets arrived on a worker that does not own their peer"
+    fi
+    # Feature 3 §6.3, §11.2: the lifecycle safety net never had to act.
+    grep -E ' lifecycle-summary ' "$work/styx.log" >&2 || fail "the engine left no lifecycle summary"
+    if grep -E ' lifecycle-summary lifecycle_sweep_corrections=[1-9]' "$work/styx.log" >&2; then
+        fail "the lifecycle sweep corrected a lost edge or a wrong deadline"
     fi
     if [[ -n ${STYX_ALLOC_GUARD:-} ]]; then
         [[ -f $work/alloc.txt ]] || fail "the alloc guard wrote no report"
@@ -402,7 +422,14 @@ stream_both_ways() { # RATE SECONDS TAG
 # rekey only if it is worse than the stream's loss elsewhere
 # (rekey_window.py); duplicates, or any data packet Styx drops for a keypair
 # reason, fail outright.
+#
+# rekey K: with K > 0, the lost-handshake scenario of feature 3 §11.3. Once
+# the first handshake is done, an nftables rule drops the next K
+# initiations from the side that will rekey (Styx if it initiated, else the
+# stock peer); the stream runs until those K retries and the rekey after
+# them are done, and loss is judged by the windowed rule.
 rekey() {
+    local k=${1:-0}
     if [[ $role == styx ]]; then
         start_styx --endpoint 192.0.2.2:51820 --initiate
         wait_for ' established'
@@ -413,6 +440,10 @@ rekey() {
     fi
     local t0
     t0=$(awk '{print $1}' /proc/uptime)
+    if ((k > 0)); then
+        drop_initiations "$k"
+        strict=0 # §11.3: Feature 2's windowed rule
+    fi
     # Calibration (decision 0016): the highest rate that streams 3 s both
     # ways with no loss. The test runs at half of it (decision 0017): at 80%
     # a loaded 2-vCPU runner lost ~0.6% all through the stream.
@@ -424,11 +455,16 @@ rekey() {
     log "loss rule: $( ((strict == 1)) && echo "strict (no loss anywhere)" || echo "windowed (around the rekey, against the background)")"
     local rate=$((best / 2))
     # Run until the first keypair is 150 s old: past REKEY_AFTER_TIME (120 s),
-    # through the new handshake and the switch to the new keypair.
+    # through the new handshake and the switch to the new keypair. With K
+    # initiations lost, until K retries (at most 5.333 s apart, §5) and 15 s
+    # more have passed: for K = 11, about 194 s, the last retry falling
+    # before the old keypair's REJECT_AFTER_TIME (180 s).
+    local age=150
+    ((k > 0)) && age=$((120 + (k * 5333 + 999) / 1000 + 15))
     local now elapsed secs
     now=$(awk '{print $1}' /proc/uptime)
     elapsed=$(awk -v a="$now" -v b="$t0" 'BEGIN{printf "%d", a-b}')
-    secs=$((150 - elapsed))
+    secs=$((age - elapsed))
     log "calibrated: best=$best pps, streaming $rate pps both ways for ${secs}s"
     local before
     before=$(count_of ' established| responded')
@@ -436,11 +472,7 @@ rekey() {
     stream_both_ways "$rate" "$secs" main || {
         main_lost=1
         log "main stream lost packets; checking where"
-        # Datagrams the kernel dropped at a full socket buffer, before any
-        # program saw them: the engine's (or the peer's) socket in A, the
-        # stream receiver's too. The namespaces are this test's alone, so
-        # the totals are this run's (decision 0027).
-        log "udp drops in A: $(udp_drops "$nsA"); in B: $(udp_drops "$nsB")"
+        drops_report
     }
     local after
     after=$(count_of ' established| responded')
@@ -448,12 +480,80 @@ rekey() {
     if [[ $role == stock ]]; then
         (($(count_of ' promoted') >= 2)) || fail "the new keypair was never promoted"
     fi
+    if ((k > 0)); then
+        check_dropped "$k"
+    fi
     rekey_window "$rate"
     # Strict mode (the default): §10.4 as written, no loss anywhere. The
     # window analysis above still ran, for the log.
     if ((strict == 1 && main_lost == 1)); then
         fail "loss in the stream (STYX_REKEY_STRICT=1: no loss allowed anywhere)"
     fi
+}
+
+# drop_initiations K: in the namespace of the side that will not rekey, an
+# nftables rule drops the next K handshake initiations arriving from the
+# side that will. An initiation is 148 bytes of UDP payload starting 01 00
+# 00 00 (type 1): an IPv4 packet of 176 bytes. `quota until Q bytes` matches
+# while the bytes it has counted, this packet's included, stay below Q, so
+# Q = 176 K + 1 matches exactly the first K; check_dropped confirms it from
+# the rule's counter.
+drop_initiations() {
+    local k=$1 ns=$nsB
+    [[ $role == stock ]] && ns=$nsA
+    ip netns exec "$ns" nft -f - <<NFT || fail "could not install the nftables rule"
+table inet styx_lost {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        udp dport 51820 ip length 176 @th,64,32 0x01000000 quota until $((176 * k + 1)) bytes counter drop
+    }
+}
+NFT
+    log "dropping the next $k initiations into $([[ $role == stock ]] && echo Styx || echo the stock peer)"
+}
+
+# check_dropped K: the rule dropped exactly K initiations, and the rekey
+# completed with the one after them. Styx as initiator: its initiations are
+# the first handshake's, the K lost ones and the one answered (no other
+# rekey fits in the stream). The stock peer as initiator: Styx answered its
+# first initiation and the one after the K lost ones.
+check_dropped() {
+    local k=$1 ns=$nsB dropped
+    [[ $role == stock ]] && ns=$nsA
+    dropped=$(ip netns exec "$ns" nft list table inet styx_lost | sed -n 's/.*counter packets \([0-9]*\).*/\1/p')
+    log "the rule dropped ${dropped:-?} initiations (wanted $k)"
+    [[ $dropped == "$k" ]] || fail "the rule dropped ${dropped:-no} initiations, not $k"
+    if [[ $role == styx ]]; then
+        local sent
+        sent=$(count_of ' initiation-sent')
+        log "Styx sent $sent initiations: 1 + $k lost + 1"
+        ((sent == k + 2)) || fail "Styx sent $sent initiations, not $((k + 2)) (1, then $k lost, then 1)"
+        (($(count_of ' established') == 2)) || fail "the rekey did not complete exactly once"
+    else
+        (($(count_of ' responded') == 2)) || fail "Styx did not answer exactly the first initiation and the one after the $k lost"
+    fi
+}
+
+# drops_report: datagrams the kernel dropped at a full socket buffer, before
+# any program saw them (RcvbufErrors; in A the stream receiver's socket
+# counts too), next to the engine's own count for its sockets (decision
+# 0028). The namespaces are this test's alone, so the totals are this run's
+# (decision 0027). The engine's figure is from its summary once it has
+# stopped, else the sum of its last udp_socket_drops warning per worker.
+drops_report() {
+    local engine_drops=""
+    if [[ -n $engine ]]; then
+        # No match is normal (the engine still running, or no drops): under
+        # set -e and pipefail a failing grep would end the script here.
+        engine_drops=$( (grep ' summary rx_data=' "$work/styx.log" || true) |
+            sed -n 's/.* socket_drops=\([0-9]*\).*/\1/p' | tail -1)
+        if [[ -z $engine_drops ]]; then
+            engine_drops=$( (grep ' warning what=udp_socket_drops' "$work/styx.log" || true) |
+                sed -n 's/.* worker=\([0-9]*\) .* n=\([0-9]*\).*/\1 \2/p' |
+                awk '{n[$1] = $2} END {t = 0; for (w in n) t += n[w]; print t}')
+        fi
+    fi
+    log "udp drops in A: $(udp_drops "$nsA"); in B: $(udp_drops "$nsB")${engine:+; engine socket_drops=${engine_drops:-0}}"
 }
 
 # rekey_window RATE: where the main stream's loss fell relative to the rekey.
@@ -808,6 +908,107 @@ for _ in range(int(sys.argv[1])):
     fi
 }
 
+# Feature 4 M3 gap (0041): engine to engine with GRO on the veth pair, so
+# a GSO send arrives as a real multi-datagram GRO batch.
+start_engine_b() {
+    {
+        printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n' "$(cat "$work/stock.key")"
+        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.1/32\n' "$styx_pub" "$psk"
+        printf 'Endpoint = 192.0.2.1:51820\n\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\n' "$wgif" "$mtu" "$workers"
+    } >"$work/engineB.conf"
+    chmod 600 "$work/engineB.conf"
+    ip netns exec "$nsB" env RUNTIME_DIRECTORY="$work/runB" \
+        STYX_ALLOC_GUARD_OUT="$work/allocB.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
+        "$engine" --config "$work/engineB.conf" >"$work/styxB.log" 2>&1 &
+    styxb_pid=$!
+    pids+=("$styxb_pid")
+}
+
+# NS DST PORT SECONDS: one TCP flow of seeded bytes for SECONDS, from the
+# other namespace to DST in NS; the byte count and SHA-256 must match.
+bulk_tcp() {
+    local ns=$1 dst=$2 port=$3 secs=$4 from=$nsA out
+    [[ $ns == "$nsA" ]] && from=$nsB
+    ip netns exec "$ns" python3 -c 'import socket, hashlib
+s = socket.create_server(("0.0.0.0", '"$port"')); c, _ = s.accept(); h = hashlib.sha256(); n = 0
+while b := c.recv(1 << 20):
+    h.update(b); n += len(b)
+print(n, h.hexdigest())' >"$work/bulk-$port.out" &
+    local rx=$!
+    sleep 0.5
+    out=$(ip netns exec "$from" python3 -c 'import socket, hashlib, random, time
+d = random.Random(4).randbytes(4 << 20); h = hashlib.sha256(); n = 0
+s = socket.create_connection(("'"$dst"'", '"$port"')); end = time.monotonic() + '"$secs"'
+while time.monotonic() < end:
+    s.sendall(d); h.update(d); n += len(d)
+s.close(); print(n, h.hexdigest())') || fail "bulk send to $dst failed"
+    wait "$rx" || fail "bulk receive at $dst failed"
+    [[ $(cat "$work/bulk-$port.out") == "$out" ]] ||
+        fail "bulk TCP to $dst: sent [$out], received [$(cat "$work/bulk-$port.out")]"
+}
+
+sum_field() { # LOG FIELD: the field summed over the worker summaries
+    grep -o " worker-summary .*" "$1" | sed -n "s/.* $2=\([0-9]*\).*/\1/p" | awk '{s += $1} END {print s + 0}'
+}
+
+gro() {
+    [[ -n $engine && $impl == engine ]] || fail "gro runs engine to engine"
+    inA ethtool -K "$vA" gro on >/dev/null
+    inB ethtool -K "$vB" gro on >/dev/null
+    start_engine_b
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    bulk_tcp "$nsB" 10.77.0.2 7101 3 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 7102 3 # B sends
+    kill -TERM "$styxb_pid"
+    wait "$styxb_pid" || fail "engine B exited $?"
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    local f side l
+    for side in A B; do
+        l=$work/styx.log
+        [[ $side == B ]] && l=$work/styxB.log
+        local line="engine $side:"
+        for f in tx_superpackets tx_gso_messages rx_gro_messages rx_gro_segments tun_coalesced misrouted vnet_bad inner_bad socket_drops; do
+            line+=" $f=$(sum_field "$l" "$f")"
+        done
+        log "$line"
+        (($(sum_field "$l" tx_gso_messages) > 0)) || fail "engine $side sent no GSO message"
+        (($(sum_field "$l" rx_gro_messages) > 0)) || fail "engine $side received no multi-datagram GRO batch"
+        (($(sum_field "$l" vnet_bad) + $(sum_field "$l" inner_bad) == 0)) || fail "engine $side counted bad headers"
+    done
+    if [[ -n ${STYX_ALLOC_GUARD:-} ]]; then
+        grep -q '^armed=1' "$work/allocB.txt" || fail "engine B's alloc guard never saw READY"
+        if grep -E '^thread=styx-(w[0-9]+|hs) allocations=[1-9]' "$work/allocB.txt" >&2; then
+            fail "engine B allocated on a worker or the handshake thread after READY"
+        fi
+    fi
+    if grep -E ' worker-summary .* misrouted=[1-9]' "$work/styxB.log" >&2; then
+        fail "engine B: data packets arrived on a worker that does not own their peer"
+    fi
+}
+
+retrans() { ip netns exec "$1" awk '$1 == "Tcp:" && $2 ~ /^[0-9]/ {print $13}' /proc/net/snmp; }
+
+# Feature 4 §11.2 and §15: one 30 s TCP flow each way at the default buffer;
+# the sender's retransmissions and the receiver's UDP drops are recorded.
+tcp_drops() {
+    [[ -n $engine ]] || fail "tcp-drops runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820
+    ping_ok "$nsA" 10.77.0.2
+    grep -E ' io: .* rcvbuf=8388608/4194304 sndbuf=8388608/4194304' "$work/styx.log" >/dev/null ||
+        fail "the 4 MiB socket buffers were not forced"
+    local r0 d0
+    r0=$(retrans "$nsA") d0=$(udp_drops "$nsB")
+    bulk_tcp "$nsB" 10.77.0.2 7103 30
+    log "tcp-drops A->B (engine sends): retransmits $(($(retrans "$nsA") - r0)); B udp before [$d0] after [$(udp_drops "$nsB")]"
+    r0=$(retrans "$nsB") d0=$(udp_drops "$nsA")
+    bulk_tcp "$nsA" 10.77.0.1 7104 30
+    log "tcp-drops B->A (engine receives): retransmits $(($(retrans "$nsB") - r0)); A udp before [$d0] after [$(udp_drops "$nsA")]"
+}
+
 # --- M5 baselines (run by hand; decision 0026) ------------------------------
 # Not registered with ctest. Needs iperf3, and perf for the worker profile;
 # meaningful only with a Release engine. Writes "baseline ..." lines to the
@@ -816,6 +1017,7 @@ for _ in range(int(sys.argv[1])):
 # STYX_BASELINE_PROFILE_ONLY=1 runs only the two worker profiles (M5b).
 # STYX_BASELINE_TCP_RX_RUNS=N runs only N TCP B->A flows, each with the
 # kernel's counters in both namespaces before and after (decision 0027).
+# STYX_BASELINE_M5=1 adds Feature 4's §15 items (needs WIREGUARD_GO).
 
 report() { python3 "$(dirname "$0")/baseline_report.py" "$@"; }
 
@@ -844,9 +1046,10 @@ all_iperf() { # PREFIX
 
 # A fresh engine, one saturating single UDP flow, perf on its workers. A->B
 # is the send path (TUN read, encrypt, UDP send); B->A the receive path.
-profile() { # DIR (tx | rx)
-    local dir=$1 rev=()
+profile() { # DIR (tx | rx) [tcp]: tcp is Feature 4's bulk shape (A7)
+    local dir=$1 shape=${2:-udp} rev=() flow=(-u -b 0 -l $((mtu - 28)))
     [[ $dir == rx ]] && rev=(-R)
+    [[ $shape == tcp ]] && flow=()
     kill -TERM "$styx_pid" 2>/dev/null || true
     wait "$styx_pid" 2>/dev/null || true
     : >"$work/styx.log"
@@ -859,18 +1062,24 @@ profile() { # DIR (tx | rx)
     local period=100003
     perf record -q -e cycles:u -c "$period" -p "$styx_pid" -o "$work/perf-$dir.data" 2>/dev/null &
     local perf_pid=$!
+    perf stat -x, -e raw_syscalls:sys_enter -p "$styx_pid" -o "$work/sys-$dir.txt" 2>/dev/null &
+    local stat_pid=$!
     sleep 0.5
-    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -u -b 0 -l $((mtu - 28)) "${rev[@]}" >/dev/null 2>&1 || true
-    kill -INT "$perf_pid"
-    wait "$perf_pid" 2>/dev/null || true
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 "${flow[@]}" "${rev[@]}" >/dev/null 2>&1 || true
+    kill -INT "$perf_pid" "$stat_pid"
+    wait "$perf_pid" "$stat_pid" 2>/dev/null || true
     kill -TERM "$styx_pid"
     wait "$styx_pid" 2>/dev/null || true
     local field packets wakeups
     field=$([[ $dir == tx ]] && echo tx_data || echo rx_data)
-    packets=$(grep -o " worker-summary .*" "$work/styx.log" | sed -n "s/.* $field=\([0-9]*\).*/\1/p" | awk '{s += $1} END {print s + 0}')
-    wakeups=$(grep -o " worker-summary .*" "$work/styx.log" | sed -n 's/.* wakeups=\([0-9]*\).*/\1/p' | awk '{s += $1} END {print s + 0}')
+    packets=$(sum_field "$work/styx.log" "$field")
+    wakeups=$(sum_field "$work/styx.log" wakeups)
+    dir=$dir${2:+-$2}
     grep ' worker-summary' "$work/styx.log" | while read -r line; do log "baseline profile $dir: $line"; done
-    perf script -F comm,ip,sym,dso -i "$work/perf-$dir.data" 2>/dev/null |
+    local calls
+    calls=$(awk -F, '/raw_syscalls/ {print $1}' "$work/sys-${1}.txt" 2>/dev/null)
+    log "baseline profile $dir: syscalls ${calls:-?} packets $packets per packet $(awk -v c="${calls:-0}" -v p="$packets" 'BEGIN {printf "%.4f", p ? c / p : 0}')"
+    perf script -F comm,ip,sym,dso -i "$work/perf-${1}.data" 2>/dev/null |
         report profile --period "$period" --packets "$packets" --wakeups "$wakeups" \
             >"$work/profile-$dir.txt" 2>&1 || true
     while read -r line; do log "baseline profile $dir: $line"; done <"$work/profile-$dir.txt"
@@ -920,6 +1129,93 @@ tcp_rx_probe() { # RUN
     log "baseline tcp-rx $i: sender retransmits by second: $(report retrans "$f.json")"
 }
 
+# Feature 4 M5 (§15). CPU per byte: a process's CPU time (all its threads)
+# and the whole machine's busy time, each over the bytes received.
+proc_ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
+busy_ticks() { awk '$1 == "cpu" {print $2 + $3 + $4 + $7 + $8}' /proc/stat; }
+cpu_flow() { # LABEL PID|- IPERF-ARGS...: one 10 s TCP flow, A is the client
+    local label=$1 pid=$2 p0=0 p1=0 b0 b1 f="$work/cpu-${1// /_}.json"
+    shift 2
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    [[ $pid != - ]] && p0=$(proc_ticks "$pid")
+    b0=$(busy_ticks)
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 10 -J "$@" >"$f" 2>/dev/null || true
+    b1=$(busy_ticks)
+    [[ $pid != - ]] && p1=$(proc_ticks "$pid")
+    local bytes hz
+    bytes=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["end"]["sum_received"]["bytes"])' "$f" 2>/dev/null || echo 0)
+    hz=$(getconf CLK_TCK)
+    log "baseline cpu $label: $(report iperf "$f"); $(awk -v p=$((p1 - p0)) -v m=$((b1 - b0)) -v b="$bytes" -v hz="$hz" \
+        'BEGIN {if (b == 0) {print "no bytes"; exit}; printf "process %.3f ns/byte, machine %.3f ns/byte", p * 1e9 / hz / b, m * 1e9 / hz / b}')"
+}
+rtt_loaded() { # LABEL IPERF-ARGS...: RTT A->B while one TCP flow saturates the tunnel
+    local label=$1
+    shift
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 14 "$@" >/dev/null 2>&1 &
+    local ip=$!
+    sleep 2
+    inA ping -n -c 2000 -i 0.005 -W 1 10.77.0.2 >"$work/rtt-load-${label// /_}.txt" 2>&1 || true
+    wait "$ip" 2>/dev/null || true
+    log "baseline rtt loaded $label: $(report rtt "$work/rtt-load-${label// /_}.txt")"
+}
+long_flow() { # DIR (tx | rx): a fresh engine, one 30 s TCP flow; retransmits and socket drops
+    local dir=$1 rev=() f="$work/long-$1.json"
+    [[ $dir == rx ]] && rev=(-R)
+    kill -TERM "$styx_pid" 2>/dev/null || true
+    wait "$styx_pid" 2>/dev/null || true
+    : >"$work/styx.log"
+    launch_engine
+    wait_for ' ready$' 10
+    ping_ok "$nsA" 10.77.0.2
+    inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5201 -t 30 -J "${rev[@]}" >"$f" 2>/dev/null || true
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    log "baseline 30s $dir: $(report iperf "$f"); engine socket_drops $(sum_field "$work/styx.log" socket_drops)"
+    launch_engine
+    wait_for ' ready$' 10 2
+    ping_ok "$nsA" 10.77.0.2
+}
+m5() { # the §15 items the baseline above does not cover
+    : >"$work/styx.log" # profile() left the engine stopped
+    launch_engine
+    wait_for ' ready$' 10
+    ping_ok "$nsA" 10.77.0.2
+    inA ethtool -K "$vA" gro on >/dev/null || fail "m5 needs ethtool"
+    inB ethtool -K "$vB" gro on >/dev/null || fail "m5 needs ethtool"
+    log "baseline m5: veth GRO on from here"
+    cpu_flow "engine tcp A->B" "$styx_pid"
+    cpu_flow "engine tcp B->A" "$styx_pid" -R
+    rtt_loaded "engine upload A->B"
+    rtt_loaded "engine download B->A" -R
+    long_flow tx
+    long_flow rx
+    profile tx tcp
+    profile rx tcp
+}
+
+# By hand, engine to engine: the receive profile on real GRO batches, which
+# a kernel WireGuard sender's single datagrams do not form on veth (M5).
+m5_gro() {
+    [[ -n $engine && $impl == engine ]] || fail "m5-gro runs engine to engine"
+    inA ethtool -K "$vA" gro on >/dev/null
+    inB ethtool -K "$vB" gro on >/dev/null
+    start_engine_b
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    profile rx tcp
+    profile tx tcp
+    engine_stopped=1
+}
+
 baseline() {
     [[ -n $engine ]] || fail "baseline runs in engine mode"
     command -v iperf3 >/dev/null || fail "baseline needs iperf3"
@@ -955,6 +1251,7 @@ baseline() {
     else
         log "baseline: no perf, no worker profile"
     fi
+    [[ -n ${STYX_BASELINE_M5:-} ]] && m5
     # Reference: kernel WireGuard on both sides, same topology and keys.
     kill -TERM "$styx_pid" 2>/dev/null || true
     wait "$styx_pid" 2>/dev/null || true
@@ -968,6 +1265,24 @@ baseline() {
     ping_ok "$nsA" 10.77.0.2
     rtt "kernel-kernel" "$nsA" 10.77.0.2
     all_iperf "kernel-kernel"
+    if [[ -n ${STYX_BASELINE_M5:-} ]]; then
+        cpu_flow "kernel tcp A->B" -
+        cpu_flow "kernel tcp B->A" - -R
+        rtt_loaded "kernel upload A->B"
+        # wireguard-go in A, same keys (§15: CPU per byte against it).
+        inA ip link del "wa$id"
+        ip netns exec "$nsA" "${WIREGUARD_GO:?}" -f "wg$id" >"$work/wggo-a.log" 2>&1 &
+        local wpid=$! n
+        pids+=("$wpid")
+        for ((n = 0; n < 50; n++)); do [[ -S /var/run/wireguard/wg$id.sock ]] && break; sleep 0.1; done
+        inA wg set "wg$id" private-key "$work/styx.key" listen-port 51820 \
+            peer "$stock_pub" preshared-key "$work/psk" allowed-ips 10.77.0.2/32 endpoint 192.0.2.2:51820
+        inA ip addr add 10.77.0.1/24 dev "wg$id"
+        inA ip link set "wg$id" mtu "$mtu" up
+        ping_ok "$nsA" 10.77.0.2
+        cpu_flow "wireguard-go tcp A->B" "$wpid"
+        cpu_flow "wireguard-go tcp B->A" "$wpid" -R
+    fi
     engine_stopped=1
 }
 
@@ -981,6 +1296,10 @@ simultaneous) simultaneous ;;
 cookie) cookie ;;
 clock-back) clock_back ;;
 rekey) rekey ;;
+lost-handshake)
+    [[ -n $engine ]] || fail "lost-handshake runs in engine mode only"
+    rekey "${STYX_LOST_K:?STYX_LOST_K}"
+    ;;
 transcript) transcript ;;
 roam) roam ;;
 crashloop) crashloop ;;
@@ -988,7 +1307,10 @@ sigterm) sigterm ;;
 wedge) wedge ;;
 backpressure) backpressure ;;
 socket-drops) socket_drops ;;
+gro) gro ;;
+tcp-drops) tcp_drops ;;
 baseline) baseline ;;
+m5-gro) m5_gro ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true

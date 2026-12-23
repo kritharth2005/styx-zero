@@ -18,6 +18,7 @@
 #include "styx/os/thread.hpp"
 #include "styx/os/tun.hpp"
 #include "styx/os/udp.hpp"
+#include "styx/rt/clock.hpp"
 #include "styx/rt/doorbell.hpp"
 #include "styx/rt/mpsc_ring.hpp"
 #include "styx/rt/spsc_ring.hpp"
@@ -38,6 +39,7 @@
 #include <cstdlib>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -47,10 +49,6 @@
 namespace styx::engine {
 namespace {
 
-// The UDP socket buffers asked for (the kernel caps them at rmem_max and
-// wmem_max): room for the bursts that queue while a worker serves its
-// other source.
-constexpr int udp_buffer_bytes = 4 << 20;
 constexpr i64 latch_deadline_ns = 5 * ns_per_s;
 constexpr i64 stop_deadline_ns = ns_per_s; // §8.2
 
@@ -78,18 +76,63 @@ void fail(std::string_view step, std::string_view what) noexcept
     log({step, ": ", what});
 }
 
+// One TUN queue; with offloads, the vnet header and the offloads the
+// kernel accepts (refused ones are off, not fatal).
+std::optional<os::Fd> open_tun(Runtime& rt, EngineConfig const& cfg) noexcept
+{
+    auto fd = os::open_tun_queue(cfg.interface_name, true, cfg.offload);
+    if (!fd) {
+        log_error("tun", fd.error());
+        return std::nullopt;
+    }
+    if (!cfg.offload) {
+        return std::move(*fd);
+    }
+    if (auto r = os::set_tun_vnet_header(fd->get()); !r) {
+        log_error("tun", r.error());
+        return std::nullopt;
+    }
+    auto const flags = os::set_tun_offloads(fd->get(), true);
+    if (!flags) {
+        log_error("tun", flags.error());
+        return std::nullopt;
+    }
+    rt.io.tun_offloads = *flags;
+    return std::move(*fd);
+}
+
+// Feature 4 §2.2: GSO on send and GRO on receive, each on only when every
+// worker socket takes it.
+void probe_udp_offloads(Runtime& rt, EngineConfig const& cfg, int fd, bool first) noexcept
+{
+    bool const gso = cfg.offload && os::udp_gso_supported(fd);
+    rt.io.udp_gso = first ? gso : rt.io.udp_gso && gso;
+    bool const gro = cfg.offload && os::set_udp_gro(fd, true);
+    rt.io.udp_gro = first ? gro : rt.io.udp_gro && gro;
+}
+
+// §2.2: GRO on every socket or none (a GRO batch needs 64 KiB buffers).
+void settle_udp_gro(Runtime const& rt, EngineConfig const& cfg) noexcept
+{
+    if (cfg.offload && !rt.io.udp_gro) {
+        for (auto const& w : rt.worker_slots) {
+            (void)os::set_udp_gro(w->udp.get(), false);
+        }
+    }
+}
+
 bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
 {
     // TUN queues, one per worker (§3.4, K3), then the MTU and link.
     std::vector<os::Fd> tun;
     for (u32 i = 0; i < rt.workers; ++i) {
-        auto fd = os::open_tun_queue(cfg.interface_name, true);
+        auto fd = open_tun(rt, cfg);
         if (!fd) {
-            log_error("tun", fd.error());
             return false;
         }
         tun.push_back(std::move(*fd));
     }
+    rt.io.vnet_hdr = cfg.offload;
     if (auto r = os::set_mtu_and_up(cfg.interface_name, cfg.mtu); !r) {
         log_error("tun", r.error());
         return false;
@@ -97,12 +140,19 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
     // UDP sockets bound in worker order (§3.1), then the steering program
     // on member 0 (§3.2).
     for (u32 i = 0; i < rt.workers; ++i) {
-        auto udp = os::open_udp_reuseport(os::UdpOptions{
-            .port = cfg.listen_port, .buffer_bytes = udp_buffer_bytes, .fwmark = cfg.fwmark});
+        auto udp = os::open_udp_reuseport(
+            os::UdpOptions{.port = cfg.listen_port,
+                           .recv_buffer = static_cast<int>(cfg.socket_recv_buffer),
+                           .send_buffer = static_cast<int>(cfg.socket_send_buffer),
+                           .fwmark = cfg.fwmark});
         if (!udp) {
             log_error("udp", udp.error());
             return false;
         }
+        if (auto const b = os::socket_buffers(udp->get())) {
+            rt.io.socket_buffers = *b; // the same for every socket
+        }
+        probe_udp_offloads(rt, cfg, udp->get(), i == 0);
         auto bell = rt::Doorbell::create();
         auto events = rt::SpscRing<WorkerEvent>::create(worker_event_ring_capacity);
         if (!bell || !events) {
@@ -112,6 +162,14 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
         rt.worker_slots.push_back(std::make_unique<WorkerSlot>(
             i, std::move(*udp), std::move(tun[i]), std::move(*bell), std::move(*events)));
     }
+    settle_udp_gro(rt, cfg);
+    // §2.3: one line with what the kernel accepted (the same for every
+    // worker: offloads are per device, GSO per kernel).
+    log({"io: vnet_hdr=", Num(rt.io.vnet_hdr ? 1 : 0), " tun_offloads=", Num(rt.io.tun_offloads),
+         " udp_gso=", Num(rt.io.udp_gso ? 1 : 0), " udp_gro=", Num(rt.io.udp_gro ? 1 : 0),
+         " workers=", Num(rt.workers), " rcvbuf=", Num(rt.io.socket_buffers.recv), "/",
+         Num(cfg.socket_recv_buffer), " sndbuf=", Num(rt.io.socket_buffers.send), "/",
+         Num(cfg.socket_send_buffer)});
     auto const program = os::steering_program(rt.workers);
     if (auto r = os::attach_reuseport_cbpf(rt.worker(0).udp.get(), program); !r) {
         log_error("steering", r.error());
@@ -135,6 +193,7 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
     // Step 6: allocation.
     usize const max_peers = cfg.max_peers;
     rt->peers = std::make_unique<PeerTable>(max_peers, cfg.workers);
+    rt->peers->clear_activity(rt::clock_now());
     rt->indices =
         std::make_unique<session::IndexTable>(index_table_live_for(max_peers, cfg.workers), rng);
     auto sessions = session::SessionTable::create({.max_peers = max_peers}, *rt->indices);
@@ -146,10 +205,15 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
     }
     rt->sessions = std::move(*sessions);
     rt->index_policy = session::IndexPolicy{.accepts = &owner_accepts, .ctx = rt->peers.get()};
+    rt->gate.peers = rt->peers.get();
+    rt->gate.initiated_epoch.assign(max_peers, 0);
     auto hs = session::HandshakeEngine::create(
         session::StaticIdentity::from_private(cfg.private_key.bytes()),
-        session::HandshakeConfig{.rate_limit = {}, .index_policy = rt->index_policy}, rng,
-        *rt->indices, *rt->sessions);
+        session::HandshakeConfig{
+            .rate_limit = {},
+            .index_policy = rt->index_policy,
+            .install_gate = {.allows = &InstallGateState::allows, .ctx = &rt->gate}},
+        rng, *rt->indices, *rt->sessions);
     if (!hs) {
         std::array<char, 512> msg{};
         usize const n = hs.error().describe(msg);
@@ -176,14 +240,17 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
         im.public_key = pc.public_key;
         im.owner = PeerTable::owner_of(*id, cfg.workers);
         im.persistent_keepalive_s = pc.persistent_keepalive_s;
+        im.intent = pc.intent;
+        im.probe_after_s = pc.probe_after_s;
         if (pc.endpoint) {
             rt->peers->endpoint(*id).store(*pc.endpoint); // before publication (§7)
         }
     }
+    rt->configured_peers = cfg.peers.size();
     rt->routes.finish();
     rt->handshake_jobs = boxed(rt::MpscRing<HandshakeJob>::create(handshake_ring_capacity));
     rt->handshake_results = boxed(rt::SpscRing<HandshakeResult>::create(result_ring_capacity));
-    rt->requests = boxed(rt::SpscRing<HandshakeRequest>::create(2 * max_peers));
+    rt->requests = boxed(rt::SpscRing<HandshakeRequest>::create(request_kinds * max_peers));
     rt->handshake_bell = boxed(rt::Doorbell::create());
     rt->control_bell = boxed(rt::Doorbell::create());
     if (!rt->handshake_jobs || !rt->handshake_results || !rt->requests || !rt->handshake_bell ||

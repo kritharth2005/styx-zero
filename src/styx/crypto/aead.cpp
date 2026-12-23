@@ -9,6 +9,10 @@
 #include <EverCrypt_AutoConfig2.h>
 #include <EverCrypt_Chacha20Poly1305.h>
 
+#ifdef STYX_AEAD_AVX2
+#include "styx/crypto/detail/aead_avx2.h"
+#endif
+
 #include <array>
 #include <expected>
 #include <span>
@@ -48,9 +52,53 @@ std::array<u8, aead_nonce_size> counter_nonce(u64 counter) noexcept
 
 namespace detail {
 
+bool aead_one_pass() noexcept
+{
+#ifdef STYX_AEAD_AVX2
+    return EverCrypt_AutoConfig2_has_vec256();
+#else
+    return false;
+#endif
+}
+
 void aead_encrypt_nonce(SecretKey32 const& key, std::span<u8 const, aead_nonce_size> nonce,
                         std::span<u8 const> ad, std::span<u8> data,
                         std::span<u8, aead_tag_size> tag) noexcept
+{
+#ifdef STYX_AEAD_AVX2
+    if (aead_one_pass()) {
+        u8 none = 0;
+        styx_aead_avx2_encrypt(in(key.bytes()), in(nonce), len32(ad.size()), in(ad),
+                               len32(data.size()), data_ptr(data, none), tag.data());
+        return;
+    }
+#endif
+    aead_encrypt_hacl(key, nonce, ad, data, tag);
+}
+
+std::expected<void, CryptoError> aead_decrypt_nonce(SecretKey32 const& key,
+                                                    std::span<u8 const, aead_nonce_size> nonce,
+                                                    std::span<u8 const> ad, std::span<u8> data,
+                                                    std::span<u8 const, aead_tag_size> tag) noexcept
+{
+#ifdef STYX_AEAD_AVX2
+    if (aead_one_pass()) {
+        // Checks the tag before writing; on failure `data` is unchanged.
+        u8 none = 0;
+        u32 const r = styx_aead_avx2_decrypt(in(key.bytes()), in(nonce), len32(ad.size()), in(ad),
+                                             len32(data.size()), data_ptr(data, none), in(tag));
+        if (r != 0) {
+            return std::unexpected(CryptoError::authentication_failed);
+        }
+        return {};
+    }
+#endif
+    return aead_decrypt_hacl(key, nonce, ad, data, tag);
+}
+
+void aead_encrypt_hacl(SecretKey32 const& key, std::span<u8 const, aead_nonce_size> nonce,
+                       std::span<u8 const> ad, std::span<u8> data,
+                       std::span<u8, aead_tag_size> tag) noexcept
 {
     // In place: `m` and `cipher` are the same buffer, which HACL* allows.
     u8 none = 0;
@@ -59,10 +107,10 @@ void aead_encrypt_nonce(SecretKey32 const& key, std::span<u8 const, aead_nonce_s
                                             len32(data.size()), d, d, tag.data());
 }
 
-std::expected<void, CryptoError> aead_decrypt_nonce(SecretKey32 const& key,
-                                                    std::span<u8 const, aead_nonce_size> nonce,
-                                                    std::span<u8 const> ad, std::span<u8> data,
-                                                    std::span<u8 const, aead_tag_size> tag) noexcept
+std::expected<void, CryptoError> aead_decrypt_hacl(SecretKey32 const& key,
+                                                   std::span<u8 const, aead_nonce_size> nonce,
+                                                   std::span<u8 const> ad, std::span<u8> data,
+                                                   std::span<u8 const, aead_tag_size> tag) noexcept
 {
     // Returns 0 on success; on failure HACL* leaves `m` (here also the
     // ciphertext) unchanged.

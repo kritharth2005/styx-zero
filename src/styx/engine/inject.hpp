@@ -1,21 +1,49 @@
 #pragma once
 
-// The engine's fault point (feature 2 §12 M4; decision 0025): the worker
-// loop calls it once per wakeup, so a test can wedge a worker and watch the
-// liveness check (§8.3) abort the process. It exists only in the
+// The engine's fault points (feature 2 §12 M4; decision 0025). The worker
+// loop calls worker_fault_point once per wakeup, so a test can wedge a
+// worker and watch the liveness check (§8.3) abort the process. The
+// handshake thread calls handshake_fault_point at each step of its work
+// (feature 3 §11.2), so a test can disable a peer at that point and check
+// that nothing is then done for its old epoch. They exist only in the
 // fault-point build that tests/engine-testhooks/ compiles from these
 // sources with STYX_FAULT_POINTS=1; in every other build, release
-// included, neither the call nor the symbol exists (see
+// included, neither the calls nor the symbols exist (see
 // styx/os/inject.hpp).
 
 #include "styx/core/types.hpp"
 
 namespace styx::engine {
 
+// The handshake thread's steps, in the order one handshake meets them.
+enum class HandshakeStep : u8 {
+    request_taken,    // a request from control popped, before it is acted on
+    initiation_built, // message 1 built, before the epoch re-check
+    initiation_sent,  // re-checked, about to be sent
+    job_taken,        // a message from a worker, before the engine sees it
+    install_check,    // a handshake consumed, before the install gate decides
+    result_ready,     // a result about to be reported to control
+};
+
+// For a step that has no peer yet.
+inline constexpr u32 no_peer = ~u32{0};
+
 #if STYX_FAULT_POINTS
 // Defined by the test program that links the fault-point build. May block
 // forever.
 void worker_fault_point(u32 worker) noexcept;
+// `epoch` is the one the step acts under (the request's, the initiation's,
+// the result's), or 0 where there is none.
+void handshake_fault_point(HandshakeStep step, u32 peer, u32 epoch) noexcept;
 #endif
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+inline void at_handshake_step([[maybe_unused]] HandshakeStep step, [[maybe_unused]] u32 peer,
+                              [[maybe_unused]] u32 epoch) noexcept
+{
+#if STYX_FAULT_POINTS
+    handshake_fault_point(step, peer, epoch);
+#endif
+}
 
 } // namespace styx::engine

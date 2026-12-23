@@ -7,13 +7,16 @@
 
 #include <linux/sock_diag.h> // SK_MEMINFO_*
 #include <netinet/in.h>
+#include <netinet/udp.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <span>
 
 namespace styx::os {
@@ -27,7 +30,99 @@ std::expected<void, Error> set_int(int fd, int level, int name, int value, char 
     return {};
 }
 
+// A forced buffer size; without CAP_NET_ADMIN, the capped one.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at its two calls
+std::expected<void, Error> set_buffer(int fd, int forced, int plain, int bytes)
+{
+    char const* const call = "setsockopt SO_RCVBUFFORCE/SO_SNDBUFFORCE";
+    if (!injected(call) && ::setsockopt(fd, SOL_SOCKET, forced, &bytes, sizeof bytes) == 0) {
+        return {};
+    }
+    if (errno != EPERM) { // an injected fault sets EIO
+        return std::unexpected(Error{.call = call, .code = errno});
+    }
+    return set_int(fd, SOL_SOCKET, plain, bytes, "setsockopt SO_RCVBUF/SO_SNDBUF");
+}
+
+int get_int(int fd, int name) noexcept
+{
+    int v = 0;
+    socklen_t len = sizeof v;
+    return ::getsockopt(fd, SOL_SOCKET, name, &v, &len) == 0 ? v : -1;
+}
+
 } // namespace
+
+std::expected<SocketBuffers, Error> socket_buffers(int fd) noexcept
+{
+    int const recv = get_int(fd, SO_RCVBUF);
+    int const send = get_int(fd, SO_SNDBUF);
+    if (recv < 0 || send < 0) {
+        return std::unexpected(Error{.call = "getsockopt SO_RCVBUF/SO_SNDBUF", .code = errno});
+    }
+    return SocketBuffers{.recv = static_cast<u32>(recv), .send = static_cast<u32>(send)};
+}
+
+#ifndef UDP_SEGMENT
+#define UDP_SEGMENT 103 // NOLINT(cppcoreguidelines-macro-usage): linux/udp.h's value
+#endif
+#ifndef UDP_GRO
+#define UDP_GRO 104 // NOLINT(cppcoreguidelines-macro-usage): linux/udp.h's value
+#endif
+
+static_assert(CMSG_SPACE(sizeof(u16)) <= gso_cmsg_space);
+
+bool udp_gso_supported(int fd) noexcept
+{
+    int const zero = 0;
+    return !injected("setsockopt UDP_SEGMENT") &&
+           ::setsockopt(fd, SOL_UDP, UDP_SEGMENT, &zero, sizeof zero) == 0;
+}
+
+void set_udp_segment(msghdr& h, std::span<u8, gso_cmsg_space> room, u16 segment_size) noexcept
+{
+    std::ranges::fill(room, u8{0});
+    h.msg_control = room.data();
+    h.msg_controllen = CMSG_SPACE(sizeof segment_size);
+    cmsghdr* const c = CMSG_FIRSTHDR(&h);
+    c->cmsg_level = SOL_UDP;
+    c->cmsg_type = UDP_SEGMENT;
+    c->cmsg_len = CMSG_LEN(sizeof segment_size);
+    std::memcpy(CMSG_DATA(c), &segment_size, sizeof segment_size);
+}
+
+void clear_control(msghdr& h) noexcept
+{
+    h.msg_control = nullptr;
+    h.msg_controllen = 0;
+}
+
+static_assert(CMSG_SPACE(sizeof(int)) <= gro_cmsg_space);
+
+bool set_udp_gro(int fd, bool on) noexcept
+{
+    int const v = on ? 1 : 0;
+    return !injected("setsockopt UDP_GRO") && ::setsockopt(fd, SOL_UDP, UDP_GRO, &v, sizeof v) == 0;
+}
+
+u16 gro_segment_size(msghdr const& received) noexcept
+{
+    // CMSG_NXTHDR takes non-const pointers; a copy of the header points at
+    // the same control bytes and is only read through.
+    msghdr h = received;
+    // NOLINTBEGIN(*-pointer-arithmetic,*-reinterpret-cast,*-cstyle-cast): the cmsg macros
+    for (cmsghdr* c = CMSG_FIRSTHDR(&h); c != nullptr; c = CMSG_NXTHDR(&h, c)) {
+        if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO &&
+            c->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            int size = 0;
+            std::memcpy(&size, CMSG_DATA(c), sizeof size);
+            return size > 0 && size <= std::numeric_limits<u16>::max() ? static_cast<u16>(size)
+                                                                       : u16{0};
+        }
+    }
+    // NOLINTEND(*-pointer-arithmetic,*-reinterpret-cast,*-cstyle-cast)
+    return 0;
+}
 
 std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
 {
@@ -42,13 +137,14 @@ std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
     if (auto r = set_int(fd.get(), SOL_SOCKET, SO_REUSEPORT, 1, "setsockopt SO_REUSEPORT"); !r) {
         return std::unexpected(r.error());
     }
-    if (opts.buffer_bytes > 0) {
-        for (int const name : {SO_RCVBUF, SO_SNDBUF}) {
-            if (auto r = set_int(fd.get(), SOL_SOCKET, name, opts.buffer_bytes,
-                                 "setsockopt SO_RCVBUF/SO_SNDBUF");
-                !r) {
-                return std::unexpected(r.error());
-            }
+    if (opts.recv_buffer > 0) {
+        if (auto r = set_buffer(fd.get(), SO_RCVBUFFORCE, SO_RCVBUF, opts.recv_buffer); !r) {
+            return std::unexpected(r.error());
+        }
+    }
+    if (opts.send_buffer > 0) {
+        if (auto r = set_buffer(fd.get(), SO_SNDBUFFORCE, SO_SNDBUF, opts.send_buffer); !r) {
+            return std::unexpected(r.error());
         }
     }
     if (opts.fwmark != 0) {

@@ -12,6 +12,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <array>
@@ -72,7 +73,8 @@ dirent const* next_entry(DIR* d) noexcept
 
 } // namespace
 
-std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue) noexcept
+std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue,
+                                        bool vnet_hdr) noexcept
 {
     auto ifr = request_for(name);
     if (!ifr) {
@@ -90,12 +92,53 @@ std::expected<Fd, Error> open_tun_queue(std::string_view name, bool multi_queue)
     if (multi_queue) {
         flags |= IFF_MULTI_QUEUE;
     }
+    if (vnet_hdr) {
+        flags |= IFF_VNET_HDR;
+    }
     ifr->ifr_flags = static_cast<short>(flags); // NOLINT(*-union-access): the ioctl API
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): ioctl(2) is variadic
     if (injected("ioctl TUNSETIFF") || ::ioctl(fd.get(), TUNSETIFF, &*ifr) != 0) {
         return std::unexpected(Error{.call = "ioctl TUNSETIFF", .code = errno});
     }
     return fd;
+}
+
+std::expected<void, Error> set_tun_vnet_header(int fd) noexcept
+{
+    constexpr int virtio_net_hdr_size = 10; // struct virtio_net_hdr, no num_buffers
+    int size = virtio_net_hdr_size;
+    int le = 1;
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): ioctl(2) is variadic
+    if (injected("ioctl TUNSETVNETHDRSZ") || ::ioctl(fd, TUNSETVNETHDRSZ, &size) != 0) {
+        return std::unexpected(Error{.call = "ioctl TUNSETVNETHDRSZ", .code = errno});
+    }
+    if (injected("ioctl TUNSETVNETLE") || ::ioctl(fd, TUNSETVNETLE, &le) != 0) {
+        return std::unexpected(Error{.call = "ioctl TUNSETVNETLE", .code = errno});
+    }
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg)
+    return {};
+}
+
+std::expected<u32, Error> set_tun_offloads(int fd, bool want) noexcept
+{
+    using namespace tun_offload;
+    constexpr std::array<u32, 3> order{csum | tso4 | tso6 | uso4 | uso6, csum | tso4 | tso6, 0};
+    int last = 0;
+    for (u32 const flags : order) {
+        if (!want && flags != 0) {
+            continue;
+        }
+        // The fault points stand for a kernel that refuses: "USO" the
+        // first set, "TSO" the second (Feature 4 §11.2, fallbacks).
+        bool const refused = (flags == order[0] && injected("ioctl TUNSETOFFLOAD uso")) ||
+                             (flags == order[1] && injected("ioctl TUNSETOFFLOAD tso"));
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): ioctl(2) is variadic
+        if (!refused && ::ioctl(fd, TUNSETOFFLOAD, static_cast<unsigned long>(flags)) == 0) {
+            return flags;
+        }
+        last = refused ? EINVAL : errno;
+    }
+    return std::unexpected(Error{.call = "ioctl TUNSETOFFLOAD", .code = last});
 }
 
 std::expected<void, Error> set_mtu_and_up(std::string_view name, u32 mtu) noexcept
@@ -181,6 +224,40 @@ std::expected<usize, Error> read_packet(int fd, std::span<u8> buf) noexcept
         }
         if (errno != EINTR) {
             return std::unexpected(Error{.call = "read tun", .code = errno});
+        }
+    }
+}
+
+// NOLINTNEXTLINE(misc-include-cleaner): iovec, from <sys/uio.h>
+std::expected<usize, Error> read_packetv(int fd, std::span<iovec const> iov) noexcept
+{
+    for (;;) {
+        ssize_t const n = ::readv(fd, iov.data(), static_cast<int>(iov.size()));
+        if (n >= 0) {
+            return static_cast<usize>(n);
+        }
+        if (errno == EAGAIN) {
+            return 0;
+        }
+        if (errno != EINTR) {
+            return std::unexpected(Error{.call = "read tun", .code = errno});
+        }
+    }
+}
+
+// NOLINTNEXTLINE(misc-include-cleaner): iovec, from <sys/uio.h>
+std::expected<bool, Error> write_packetv(int fd, std::span<iovec const> iov) noexcept
+{
+    for (;;) {
+        ssize_t const n = ::writev(fd, iov.data(), static_cast<int>(iov.size()));
+        if (n >= 0) {
+            return true;
+        }
+        if (errno == EAGAIN) {
+            return false;
+        }
+        if (errno != EINTR) {
+            return std::unexpected(Error{.call = "write tun", .code = errno});
         }
     }
 }

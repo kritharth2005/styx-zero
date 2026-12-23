@@ -10,6 +10,8 @@
 //                     once: the cost of sharing send_counter (§5)
 //   handshake/full    create_initiation + on_initiation + on_response on one
 //                     core, not under load; also reports the responder's share
+//   lifecycle/step-*  feature 3's step() over recorded trace inputs, and a
+//                     quiet deadline in Established alone (§14: < 200 ns)
 //
 // Method (Hoefler and Belli, SC 2015): each case runs `reps` repetitions of a
 // fixed number of operations after a warm-up; the report gives the median
@@ -28,6 +30,12 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/aead.hpp"
 #include "styx/crypto/secret.hpp"
+#include "styx/io/coalescer.hpp"
+#include "styx/io/csum.hpp"
+#include "styx/io/headers.hpp"
+#include "styx/io/segmenter.hpp"
+#include "styx/lifecycle/automaton.hpp"
+#include "styx/lifecycle/schedule.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/rt/buffer_pool.hpp"
 #include "styx/rt/mpsc_ring.hpp"
@@ -77,6 +85,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "random_trace.hpp" // tests/lifecycle: the simulation that records step() inputs
+#include "sim.hpp"
 
 #ifndef STYX_BENCH_FLAGS
 #define STYX_BENCH_FLAGS "unknown"
@@ -555,6 +566,183 @@ void bench_aead(Cycles const& cyc)
     }
 }
 
+// Feature 4 §15: the checksum kernels on L1-resident data.
+void bench_io_csum(Cycles const& cyc)
+{
+    std::vector<io::CsumKernels> kernels{io::csum_scalar()};
+    if (io::csum_avx2().partial != nullptr) {
+        kernels.push_back(io::csum_avx2());
+    }
+    for (auto const& k : kernels) {
+        for (usize const n : {usize{64}, usize{1400}, usize{65535}}) {
+            std::vector<u8> src(n, 0x5A);
+            std::vector<u8> dst(n, 0);
+            usize rounds = n > 4096 ? 256 : 4096;
+            if (g_quick) {
+                rounds = 4;
+            }
+            io::CsumPartial sink = 0;
+            g_rows.push_back(measure(
+                std::format("io/csum/{}/{}", k.name, n), rounds, static_cast<double>(n),
+                [&] {
+                    for (usize r = 0; r < rounds; ++r) {
+                        sink = k.partial(src, sink);
+                    }
+                    asm volatile("" : : "r"(sink) : "memory");
+                },
+                cyc));
+            g_rows.push_back(measure(
+                std::format("io/copy_csum/{}/{}", k.name, n), rounds, static_cast<double>(n),
+                [&] {
+                    for (usize r = 0; r < rounds; ++r) {
+                        sink = k.copy(dst, src, sink);
+                    }
+                    asm volatile("" : : "r"(sink) : "memory");
+                },
+                cyc));
+        }
+    }
+}
+
+// A TCP/IPv4 super-packet as the TUN hands it over: `segments` full
+// segments of `mss` bytes, NEEDS_CSUM, pseudo-header sum in the field.
+std::vector<u8> tcp4_super_packet(usize segments, usize mss)
+{
+    usize const total = 40 + (segments * mss);
+    std::vector<u8> p(total, 0x5A);
+    std::array<u8, 40> const h{0x45,
+                               0,
+                               static_cast<u8>(total >> 8U),
+                               static_cast<u8>(total),
+                               0x12,
+                               0x34,
+                               0x40,
+                               0,
+                               64,
+                               6,
+                               0,
+                               0,
+                               10,
+                               0,
+                               0,
+                               1,
+                               10,
+                               0,
+                               0,
+                               2,
+                               0x9C,
+                               0x40,
+                               0x01,
+                               0xBB,
+                               0,
+                               0,
+                               0,
+                               1,
+                               1,
+                               2,
+                               3,
+                               4,
+                               0x50,
+                               0x10,
+                               0xFF,
+                               0xFF,
+                               0,
+                               0,
+                               0,
+                               0};
+    std::ranges::copy(h, p.begin());
+    return p;
+}
+
+// Feature 4 §15: the segmenter and the coalescer per segment, on a 64 KiB
+// TCP super-packet (MSS 1,380, 47 segments).
+void bench_io_segment_coalesce(Cycles const& cyc)
+{
+    constexpr usize segments = 47;
+    constexpr usize mss = 1380;
+    std::vector<u8> const packet = tcp4_super_packet(segments, mss);
+    io::VnetHdr const vh{.flags = io::vnet::needs_csum,
+                         .gso_type = io::vnet::gso_tcpv4,
+                         .hdr_len = 40,
+                         .gso_size = mss,
+                         .csum_start = 20,
+                         .csum_offset = io::vnet::csum_offset_tcp};
+    auto const sp = io::plan_segments(vh, packet);
+    if (!sp || sp->count != segments) {
+        (void)std::fputs("bench: the super-packet fixture does not plan\n", stderr);
+        return;
+    }
+    io::SegmentLayout const layout{};
+    std::vector<u8> out(segments * (32 + 1424));
+    std::array<io::Segment, segments> segs{};
+    io::CsumKernels const none{
+        .partial = [](std::span<u8 const>, io::CsumPartial s) noexcept { return s; },
+        .copy = [](std::span<u8>, std::span<u8 const>, io::CsumPartial s) noexcept { return s; },
+        .name = "none"};
+    std::vector<io::CsumKernels> kernels{none, io::csum_scalar()};
+    if (io::csum_avx2().partial != nullptr) {
+        kernels.push_back(io::csum_avx2());
+    }
+    usize const rounds = g_quick ? 2 : 512;
+    for (auto const& k : kernels) {
+        g_rows.push_back(measure(
+            std::format("io/segment/tcp4_64k/{}", k.name), rounds * segments, double{mss},
+            [&] {
+                for (usize r = 0; r < rounds; ++r) {
+                    auto const n = io::segment(k, vh, *sp, packet, layout, 0, out, segs);
+                    asm volatile("" : : "r"(n.has_value()) : "memory");
+                }
+            },
+            cyc));
+    }
+
+    // The coalescer: offer and flush; each round restores the rewritten head.
+    std::vector<std::vector<u8>> pkts;
+    pkts.reserve(segments);
+    for (usize i = 0; i < segments; ++i) {
+        auto const s = std::span<u8 const>(out).subspan(segs.at(i).offset + layout.head_room,
+                                                        segs.at(i).inner_len);
+        pkts.emplace_back(s.begin(), s.end());
+    }
+    std::vector<io::InnerHeaders> hs;
+    hs.reserve(pkts.size());
+    for (auto const& p : pkts) {
+        auto const h = io::parse_inner(p);
+        if (!h) {
+            (void)std::fputs("bench: a segment does not parse\n", stderr);
+            return;
+        }
+        hs.push_back(*h);
+    }
+    std::array<u8, 40> const head0 = [&] {
+        std::array<u8, 40> a{};
+        std::ranges::copy(std::span(pkts[0]).first(40), a.begin());
+        return a;
+    }();
+    struct NullSink final : io::CoalescerSink {
+        usize writes = 0;
+        void write(io::VnetHdr const& /*vh*/,
+                   std::span<std::span<u8 const> const> /*pieces*/) noexcept override
+        {
+            ++writes;
+        }
+    } sink;
+    io::Coalescer co(io::CoalescerConfig{});
+    g_rows.push_back(measure(
+        "io/coalesce/tcp4_47", rounds * segments, double{mss},
+        [&] {
+            for (usize r = 0; r < rounds; ++r) {
+                std::ranges::copy(head0, pkts[0].begin());
+                for (usize i = 0; i < segments; ++i) {
+                    co.offer(pkts[i], hs[i], sink);
+                }
+                co.flush(sink);
+            }
+            asm volatile("" : : "r"(sink.writes) : "memory");
+        },
+        cyc));
+}
+
 void bench_tx(Cycles const& cyc)
 {
     for (usize const n : {usize{1}, usize{8}, usize{64}}) {
@@ -943,6 +1131,63 @@ void bench_rt_timer(Cycles const& cyc)
 }
 
 // Pins the calling thread to one CPU (best effort).
+// --- feature 3: the lifecycle automaton (§14: step() < 200 ns median) ----
+
+// step() over the inputs of 200 randomized traces, recorded beforehand with
+// the state each step started from. Each call copies that state (128
+// bytes) first, which the figure includes. Then the commonest input alone:
+// a deadline in Established that finds nothing due.
+void bench_lifecycle_step(Cycles const& cyc)
+{
+    using lifecycle::testing::Sim;
+    std::vector<Sim::StepRecord> recs;
+    for (u64 seed = 1; seed <= 200; ++seed) {
+        Sim sim = lifecycle::testing::random_sim(seed);
+        sim.capture_to(&recs);
+        lifecycle::testing::drive_random(sim, seed);
+    }
+    usize const ops = recs.size();
+    u64 sink = 0;
+    g_rows.push_back(measure(
+        "lifecycle/step-mix", ops, 0,
+        [&] {
+            for (Sim::StepRecord const& r : recs) {
+                lifecycle::State s = r.state;
+                lifecycle::Entropy e = r.entropy;
+                lifecycle::StepResult const out = lifecycle::step(s, r.in, r.now, r.observed, e);
+                sink += out.actions.size();
+                asm volatile("" : : "r"(&s) : "memory");
+            }
+        },
+        cyc));
+    g_rows.back().note = std::format("{} recorded steps of 200 traces", ops);
+
+    std::vector<Sim::StepRecord> quiet;
+    for (Sim::StepRecord const& r : recs) {
+        if (r.in.kind == lifecycle::InputKind::deadline &&
+            r.state.phase == lifecycle::Phase::established && quiet.size() < 4096) {
+            quiet.push_back(r);
+        }
+    }
+    if (!quiet.empty()) {
+        g_rows.push_back(measure(
+            "lifecycle/step-deadline", quiet.size(), 0,
+            [&] {
+                for (Sim::StepRecord const& r : quiet) {
+                    lifecycle::State s = r.state;
+                    lifecycle::Entropy e = r.entropy;
+                    lifecycle::StepResult const out =
+                        lifecycle::step(s, r.in, r.now, r.observed, e);
+                    sink += out.actions.size();
+                    asm volatile("" : : "r"(&s) : "memory");
+                }
+            },
+            cyc));
+        g_rows.back().note = "Deadline in Established";
+    }
+    asm volatile("" : : "r"(sink));
+}
+
 void pin_to(int cpu)
 {
     cpu_set_t one;
@@ -1367,6 +1612,8 @@ int run(std::span<char* const> args)
     Cycles const cyc;
     print_header(cpu, cyc);
     bench_aead(cyc);
+    bench_io_csum(cyc);
+    bench_io_segment_coalesce(cyc);
     bench_rx(cyc);
     bench_tx(cyc);
     bench_handshake(cyc);
@@ -1376,6 +1623,7 @@ int run(std::span<char* const> args)
     bench_rt_seqlock(cyc);
     bench_rt_clock(cyc);
     bench_rt_timer(cyc);
+    bench_lifecycle_step(cyc);
     bench_tx_mt(); // from here on: cases that start other threads
     bench_rt_spsc_mt();
     bench_rt_mpsc_mt();

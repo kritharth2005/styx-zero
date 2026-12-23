@@ -76,3 +76,55 @@ add_test(NAME fuzz_config_10min COMMAND fuzz_config -max_total_time=600 -max_len
 set_tests_properties(fuzz_config_10min PROPERTIES
     LABELS slow TIMEOUT 900
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# The lifecycle automaton (feature 3 §11.4): step() driven from fuzzer bytes
+# through the test simulation, trapping on any violation of P1 to P10.
+styx_add_fuzz_target(fuzz_lifecycle_step lifecycle_fuzz.cpp)
+target_link_libraries(fuzz_lifecycle_step PRIVATE styx::lifecycle)
+# SYSTEM: the simulation is test code under tests/.clang-tidy, not this
+# directory's rules.
+target_include_directories(fuzz_lifecycle_step SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/tests/lifecycle")
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_lifecycle_step")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_lifecycle_step COMMAND fuzz_lifecycle_step -runs=200000 -max_len=512 "${_corpus}")
+set_tests_properties(fuzz_lifecycle_step PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# Feature 4 §11.3: the checksum kernels (scalar, AVX2) against each other
+# and a reference.
+styx_add_fuzz_target(fuzz_io_csum csum_fuzz.cpp)
+target_link_libraries(fuzz_io_csum PRIVATE styx::io)
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_io_csum")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_io_csum COMMAND fuzz_io_csum -runs=200000 -max_len=4096 "${_corpus}")
+set_tests_properties(fuzz_io_csum PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# Feature 4 §11.3: the §7 validators (vnet header, inner IPv4, TCP, UDP; the
+# inner IPv6 validator is fuzz_wire_inner's), the segmenter, the coalescer
+# and the §8.3 link reply, one binary each, chosen by STYX_FUZZ_IO.
+set(_styx_io_targets vnet ipv4 tcp udp segment coalesce link)
+foreach(_name IN LISTS _styx_io_targets)
+    list(FIND _styx_io_targets ${_name} _index)
+    set(_target fuzz_io_${_name})
+    styx_add_fuzz_target(${_target} io_fuzz.cpp)
+    target_compile_definitions(${_target} PRIVATE STYX_FUZZ_IO=${_index})
+    target_link_libraries(${_target} PRIVATE styx::io)
+    set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/${_target}")
+    file(MAKE_DIRECTORY "${_corpus}")
+    # Seeds come from the reference model's vectors
+    # (tools/io-model/gen_io_vectors.py) and are only read.
+    set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/${_name}")
+    if(_name STREQUAL "vnet")
+        set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/segment")
+    elseif(_name STREQUAL "ipv4")
+        set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/inner")
+    elseif(_name STREQUAL "tcp" OR _name STREQUAL "udp")
+        set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/l4")
+    elseif(_name STREQUAL "link")
+        set(_seeds "")
+    endif()
+    add_test(NAME ${_target} COMMAND ${_target} -runs=200000 -max_len=70000 "${_corpus}" ${_seeds})
+    set_tests_properties(${_target} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+endforeach()

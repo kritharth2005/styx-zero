@@ -8,6 +8,7 @@
 #include "styx/engine/config.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/os/fd.hpp"
+#include "styx/os/udp.hpp"
 #include "styx/rt/doorbell.hpp"
 #include "styx/rt/mpsc_ring.hpp"
 #include "styx/rt/spsc_ring.hpp"
@@ -49,13 +50,24 @@ struct WorkerSlot {
     SocketDrops socket_drops;         // written by control (decision 0028)
 };
 
-struct Runtime {
+// Feature 4 §2.3: what the kernel accepted at startup. Set before the
+// workers start; read-only after.
+struct IoCapabilities {
+    bool vnet_hdr = false;            // TUN queues carry the virtio-net header
+    u32 tun_offloads = 0;             // TUNSETOFFLOAD flags in effect (os::tun_offload)
+    bool udp_gso = false;             // UDP_SEGMENT accepted on the worker sockets
+    bool udp_gro = false;             // UDP_GRO on for every worker socket
+    os::SocketBuffers socket_buffers; // §8.1: in effect, as read back
+};
+
+struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per process
     // Fixed by the config.
     std::string interface_name;
     u32 workers = 1;
     u32 mtu = default_mtu;
     u32 pool_small = 1024;
-    u32 pool_large = 64;
+    u32 pool_large = 128;
+    IoCapabilities io;
 
     // Feature 1's state. sessions and handshake refer to indices and rng.
     session::RandomSource* rng = nullptr; // not owned; outlives the engine
@@ -65,7 +77,11 @@ struct Runtime {
     session::IndexPolicy index_policy{};
 
     std::unique_ptr<PeerTable> peers;
+    usize configured_peers = 0; // the first configured_peers of `peers`
     RouteTable routes;
+    // Feature 3 §6.4: the handshake engine's install gate. Its
+    // initiated_epoch array is the handshake thread's.
+    InstallGateState gate;
 
     // Rings (§2) and doorbells; all set by build_runtime before any thread
     // starts.
@@ -85,6 +101,10 @@ struct Runtime {
     // sets `start_failed`), then rings the control doorbell.
     std::atomic<u32> ready_threads{0};
     std::atomic<bool> start_failed{false};
+
+    // Feature 4 §8.3: the TUN's drops since startup; control thread only.
+    u64 tun_rx_dropped = 0;
+    u64 tun_tx_dropped = 0;
 
     [[nodiscard]] WorkerSlot& worker(u32 i) const noexcept { return *worker_slots.at(i); }
     // Rings every worker's doorbell (keypair installed, staged drop, stop).

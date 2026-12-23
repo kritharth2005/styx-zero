@@ -10,7 +10,8 @@ decision 0026). Test tooling, run by hand.
       sample stands for P user-mode cycles, so system calls (kernel mode)
       are excluded, as §14's per-packet figure is. The "feature 2 total"
       line is §14's budget: engine, rt, os, liburcu and vdso (owner's
-      reading, 2026-12-05; decision 0026).
+      reading, 2026-12-05; decision 0026). "CF-4 total" adds Feature 4's
+      per-packet io, without per-byte copy and checksum (Feature 4 A7).
   baseline_report.py netdiff [--match RE] BEFORE AFTER
       Two snapshots of /proc/net/snmp and /proc/net/netstat (concatenated)
       -> the counters that changed (and whose name matches RE), one line.
@@ -35,6 +36,9 @@ CATEGORIES = [
     ("feature 1: validators (EverParse)", re.compile(r"^Wire")),
     ("liburcu", re.compile(r"^urcu_|rcu_")),
     ("feature 2: engine, rt, os", re.compile(r"styx::(engine|rt|os|core)::")),
+    # Feature 4 A7: per-byte copy and checksum have their own target (§15).
+    ("feature 4: copy and checksum", re.compile(r"styx::io::.*(csum|partial|copy)")),
+    ("feature 4: io", re.compile(r"styx::io::")),
 ]
 
 
@@ -51,6 +55,8 @@ def category(dso, sym):
 
 # What §14's per-packet budget counts.
 FEATURE2 = {"feature 2: engine, rt, os", "liburcu", "vdso (clock_gettime)"}
+# What Feature 4's CF-4 counts (A7): the above plus Feature 4's per-packet io.
+CF4 = FEATURE2 | {"feature 4: io"}
 
 
 def counters(path):
@@ -148,6 +154,8 @@ def profile(a):
            f" worker user cycles/packet {total * per:.0f} ({total} samples)"]
     f2 = sum(n for name, n in by_cat.items() if name in FEATURE2)
     out.append(f"  feature 2 total (§14 budget 50)    {f2 * per:7.1f} cycles/packet")
+    cf4 = sum(n for name, n in by_cat.items() if name in CF4)
+    out.append(f"  CF-4 total (F4 §15 target 50)      {cf4 * per:7.1f} cycles/packet")
     for name, n in by_cat.most_common():
         out.append(f"  {name:34s} {n * per:7.1f} cycles/packet {100 * n / total:5.1f}%")
     out.append("  top symbols, cycles/packet:")

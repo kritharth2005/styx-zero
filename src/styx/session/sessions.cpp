@@ -307,8 +307,11 @@ SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 m
         pkt.wire_len = static_cast<u32>(header + plen + tag_size);
     }
     r.status = SendStatus::ok;
+    // WireGuard's keep_key_fresh (send.c): either side once the next
+    // counter is past REKEY_AFTER_MESSAGES, the initiator once the keypair
+    // is older than REKEY_AFTER_TIME. Both strict (decision 0031).
     r.rekey_wanted =
-        k->we_initiated && (age >= rekey_after_ns || first + n >= proto::rekey_after_messages);
+        first + n > proto::rekey_after_messages || (k->we_initiated && age > rekey_after_ns);
     return r;
 }
 
@@ -365,7 +368,8 @@ CommitResult SessionTable::commit(RxPacket const& packet, MonoTime now) noexcept
         k->recv_high = packet.counter + 1;
         r.endpoint_candidate = true;
     }
-    r.rekey_wanted = k->we_initiated && now - k->created >= receive_rekey_ns;
+    // WireGuard's keep_key_fresh (receive.c): strictly older (decision 0031).
+    r.rekey_wanted = k->we_initiated && now - k->created > receive_rekey_ns;
     // Step 11.
     if (packet.plaintext.empty()) {
         r.kind = CommitKind::keepalive;

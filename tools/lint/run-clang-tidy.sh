@@ -25,7 +25,10 @@ jobs=${JOBS:-$(nproc)}
 "$tidy" --version | head -2
 
 cd "$root"
-git ls-files -z --cached --others --exclude-standard -- '*.c' '*.cpp' ':!:third_party/' ':!:**/generated/**' |
+# tools/io-probe is a stand-alone kernel probe (decision 0038), built by
+# its own script inside a throwaway container, with no compile commands.
+git ls-files -z --cached --others --exclude-standard -- '*.c' '*.cpp' ':!:third_party/' ':!:**/generated/**' \
+    ':!:tools/io-probe/' |
     xargs -0 -r -n 1 -P "$jobs" "$tidy" -p "$build_dir" --quiet "$@"
 
 # Second pass (decision 0016): code behind STYX_NETNS_TEST_HOOKS is compiled

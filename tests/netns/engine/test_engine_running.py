@@ -25,6 +25,10 @@ TESTHOOKS = os.environ.get("STYX_ENGINE_TESTHOOKS", "")
 # §8.1: a failed start names its step. The I/O step (7) names its part:
 # tun, udp or steering; "control" is the control loop's own timer and epoll,
 # made just before the threads start.
+# Feature 4 §2: startup calls whose failure only turns an offload off.
+FALLBACK_CALLS = ("ioctl TUNSETOFFLOAD uso", "ioctl TUNSETOFFLOAD tso", "setsockopt UDP_SEGMENT",
+                  "setsockopt UDP_GRO")
+
 STEP = re.compile(r"^styx-engine: (signals|thread name|lock|config|allocate|tun|udp|steering|"
                   r"reconcile|control|threads|notify): ", re.M)
 
@@ -205,11 +209,18 @@ class EngineRunningTest(unittest.TestCase):
         # EIO; the first N that reaches READY is past the start path.
         self.assertTrue(TESTHOOKS, "STYX_ENGINE_TESTHOOKS is not set")
         failed = []
+        fell_back = []
         for n in range(1, 1000):
             p = self.start(TESTHOOKS, ("--test-fail-call", str(n)))
             if self.ready_or_exit(p):
                 rc, _ = self.stop(p)
-                self.assertEqual(rc, 0, f"call {n}: {p.stderr.read()}")
+                err = p.stderr.read()
+                self.assertEqual(rc, 0, f"call {n}: {err}")
+                # A failed offload probe still reaches READY: keep going.
+                m = re.search(rf"^styx-engine: fault: failing call {n} \((.*)\)$", err, re.M)
+                if m is not None and m.group(1) in FALLBACK_CALLS:
+                    fell_back.append(m.group(1))
+                    continue
                 break
             err = p.stderr.read()
             m = re.search(rf"^styx-engine: fault: failing call {n} \((.*)\)$", err, re.M)
@@ -225,6 +236,7 @@ class EngineRunningTest(unittest.TestCase):
         else:
             self.fail("the start path never reached READY")
         print(f"\n{len(failed)} startup calls failed in turn: {' '.join(sorted(set(failed)))}")
+        print(f"{len(fell_back)} offload probes failed and fell back: {' '.join(fell_back)}")
         # Every kind of startup call the engine makes was among them.
         for call in ("pthread_sigmask", "sigaction", "pthread_setname_np", "mkdir", "flock",
                      "open", "fstat", "signalfd", "mmap", "open /dev/net/tun", "ioctl TUNSETIFF",

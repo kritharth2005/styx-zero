@@ -99,7 +99,8 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     constexpr usize v4_hdr = layout::ipv4_header_size;
     constexpr usize v6_hdr = layout::ipv6_header_size;
     unsigned const version = size > 0 ? (in[0] >> 4U) : 0;
-    bool const v4 = version == 4 && size >= v4_hdr && be16(layout::ipv4_total_length) >= v4_hdr &&
+    bool const v4 = version == 4 && size >= v4_hdr && (in[0] & 0x0FU) >= 5 && // IHL (0042)
+                    be16(layout::ipv4_total_length) >= v4_hdr &&
                     be16(layout::ipv4_total_length) <= size;
     bool const v6 =
         version == 6 && size >= v6_hdr && v6_hdr + be16(layout::ipv6_payload_length) <= size;

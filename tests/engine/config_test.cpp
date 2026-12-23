@@ -6,6 +6,7 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/secret.hpp"
 #include "styx/crypto/x25519.hpp"
+#include "styx/lifecycle/automaton.hpp"
 
 #include <gtest/gtest.h>
 
@@ -116,7 +117,10 @@ TEST_F(InterimConfig, ParsesAFullConfig)
                              "Workers = 4\n"
                              "MaxPeers = 8\n"
                              "PoolLarge = 16\n"
-                             "PoolSmall = 512\n";
+                             "PoolSmall = 512\n"
+                             "Offload = off\n"
+                             "SocketRecvBuffer = 8M\n"
+                             "SocketSendBuffer = 512K\n";
     auto const r = parse_config(text);
     ASSERT_TRUE(r.has_value()) << r.error().line << ": " << r.error().message;
     auto const& c = *r;
@@ -150,6 +154,9 @@ TEST_F(InterimConfig, ParsesAFullConfig)
     EXPECT_EQ(c.max_peers, 8U);
     EXPECT_EQ(c.pool_large, 16U);
     EXPECT_EQ(c.pool_small, 512U);
+    EXPECT_FALSE(c.offload);
+    EXPECT_EQ(c.socket_recv_buffer, 8U << 20);
+    EXPECT_EQ(c.socket_send_buffer, 512U << 10);
 }
 
 TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
@@ -160,8 +167,11 @@ TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
     EXPECT_EQ(r->mtu, 1420U);
     EXPECT_EQ(r->workers, 1U);
     EXPECT_EQ(r->max_peers, 64U);
-    EXPECT_EQ(r->pool_large, 64U);
+    EXPECT_EQ(r->pool_large, 128U);
     EXPECT_EQ(r->pool_small, 1024U);
+    EXPECT_EQ(r->socket_recv_buffer, 4U << 20);
+    EXPECT_EQ(r->socket_send_buffer, 4U << 20);
+    EXPECT_TRUE(r->offload) << "Feature 4 A1: offloads on unless Offload = off";
     EXPECT_TRUE(r->peers.empty());
 }
 
@@ -186,6 +196,12 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
         {minimal() + "ListenPort = 2\n", 4, "ListenPort given twice"},
         {minimal() + "[Interface]\n", 4, "a second [Interface]"},
         {minimal() + "[Styx]\n[Styx]\n", 5, "a second [Styx]"},
+        {minimal() + "[Styx]\nOffload = on\n", 5, "Offload must be auto or off"},
+        {minimal() + "[Styx]\nOffload = off\nOffload = auto\n", 6, "Offload given twice"},
+        {minimal() + "[Styx]\nPoolLarge = 15\n", 5, "PoolLarge must be a number from 16"},
+        {minimal() + "[Styx]\nSocketRecvBuffer = 4G\n", 5, "SocketRecvBuffer must be"},
+        {minimal() + "[Styx]\nSocketSendBuffer = 1K\n", 5, "SocketSendBuffer must be"},
+        {minimal() + "[Styx]\nSocketRecvBuffer = 2048M\n", 5, "SocketRecvBuffer must be"},
         {minimal() + "[Styx\n", 4, "unterminated"},
         {minimal() + "just words\n", 4, "expected 'Key = value'"},
         {"[Interface]\nPrivateKey = " + priv1.substr(1) + "\nListenPort = 1\n", 2, "PrivateKey"},
@@ -227,6 +243,82 @@ TEST_F(InterimConfig, RejectsWithTheLineAndNeverTheValue)
         EXPECT_NE(e.message.find(c.says), std::string::npos) << c.text << "\n-> " << e.message;
         // No key or other value ever appears in an error.
         for (std::string const& secret : {priv1, pub2, pub3, priv1.substr(0, 20)}) {
+            EXPECT_EQ(e.message.find(secret), std::string::npos) << e.message;
+        }
+    }
+}
+
+// Feature 3 §10.1: [StyxPeer] sets a peer's mode, roaming and probe; a
+// peer without one keeps the defaults (on-demand, roaming on, 30 s).
+TEST_F(InterimConfig, StyxPeerSetsModeRoamAndProbe)
+{
+    std::string const text = minimal() + "[Peer]\nPublicKey = " + pub2 +
+                             "\n[Peer]\nPublicKey = " + pub3 + "\n[StyxPeer]\nPublicKey = " + pub3 +
+                             "\nMode = always-on\nRoam = off\nProbeAfter = 0\n"
+                             "[styxpeer] ; any case, as wg(8)\npublickey = " +
+                             pub2 + "\nmode = Disabled\n";
+    auto const r = parse_config(text);
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    ASSERT_EQ(r->peers.size(), 2U);
+    EXPECT_EQ(r->peers[0].intent, lifecycle::Intent::disabled);
+    EXPECT_TRUE(r->peers[0].roam);
+    EXPECT_EQ(r->peers[0].probe_after_s, 30);
+    EXPECT_EQ(r->peers[1].intent, lifecycle::Intent::always_on);
+    EXPECT_FALSE(r->peers[1].roam);
+    EXPECT_EQ(r->peers[1].probe_after_s, 0);
+
+    auto const plain = parse_config(minimal() + "[Peer]\nPublicKey = " + pub2 + "\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->peers[0].intent, lifecycle::Intent::on_demand);
+    EXPECT_TRUE(plain->peers[0].roam);
+    EXPECT_EQ(plain->peers[0].probe_after_s, 30);
+}
+
+// A [StyxPeer] may come before its [Peer]; the match is by key.
+TEST_F(InterimConfig, StyxPeerMayPrecedeItsPeer)
+{
+    auto const r =
+        parse_config(minimal() + "[StyxPeer]\nPublicKey = " + pub2 +
+                     "\nMode = on-demand\nProbeAfter = 45\n[Peer]\nPublicKey = " + pub2 + "\n");
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    EXPECT_EQ(r->peers[0].probe_after_s, 45);
+}
+
+// Unknown keys, a key with no [Peer], two sections for one peer and bad
+// values are errors (exit 2), named by line and never by value.
+TEST_F(InterimConfig, StyxPeerErrors)
+{
+    std::string const peer = "[Peer]\nPublicKey = " + pub2 + "\n";
+    std::string const sp = "[StyxPeer]\nPublicKey = " + pub2 + "\n";
+    struct Case {
+        Case(std::string t, u32 l, std::string_view s)
+            : text(std::move(t))
+            , line(l)
+            , says(s)
+        {
+        }
+        std::string text;
+        u32 line;
+        std::string_view says;
+    };
+    std::vector<Case> const cases = {
+        {minimal() + peer + sp + "Bogus = 1\n", 8, "unknown key in [StyxPeer]"},
+        {minimal() + peer + sp + "Mode = sometimes\n", 8,
+         "Mode must be on-demand, always-on or disabled"},
+        {minimal() + peer + sp + "Roam = maybe\n", 8, "Roam must be on or off"},
+        {minimal() + peer + sp + "ProbeAfter = 70000\n", 8, "ProbeAfter must be"},
+        {minimal() + peer + sp + "Mode = always-on\nMode = disabled\n", 9, "Mode given twice"},
+        {minimal() + peer + "[StyxPeer]\nMode = always-on\n", 6, "[StyxPeer] has no PublicKey"},
+        {minimal() + peer + "[StyxPeer]\nPublicKey = " + pub3 + "\n", 6,
+         "[StyxPeer] matches no [Peer]"},
+        {minimal() + peer + sp + sp, 8, "a second [StyxPeer] for one peer"},
+        {minimal() + peer + "[StyxPeer]\nPublicKey = x\n", 7, "PublicKey must be"},
+    };
+    for (auto const& c : cases) {
+        ConfigError const e = error_of(c.text);
+        EXPECT_EQ(e.line, c.line) << c.text << "\n-> " << e.message;
+        EXPECT_NE(e.message.find(c.says), std::string::npos) << c.text << "\n-> " << e.message;
+        for (std::string const& secret : {priv1, pub2, pub3}) {
             EXPECT_EQ(e.message.find(secret), std::string::npos) << e.message;
         }
     }
