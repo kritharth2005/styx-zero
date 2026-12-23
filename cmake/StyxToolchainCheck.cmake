@@ -1,4 +1,4 @@
-# Reject compilers older than CLAUDE.md allows (GCC 13+, Clang 19+) at
+# Reject compilers older than docs/ENGINEERING.md allows (GCC 13+, Clang 19+) at
 # configure time, instead of failing later inside a header. Clang 18
 # reports __cpp_concepts as 201907L, so libstdc++'s <expected> declares no
 # std::expected (decision 0011). Clang 17 also misreports

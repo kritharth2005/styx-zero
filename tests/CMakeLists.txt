@@ -191,7 +191,7 @@ target_compile_definitions(styx_engine_test PRIVATE STYX_SOURCE_DIR="${PROJECT_S
 # Feature 1 M1: the Python reference implementation's tests (including the
 # XChaCha draft vectors, K2) and a check that tests/vectors/ matches what
 # tools/refimpl/gen_vectors.py produces. Python 3 with the `cryptography`
-# package is required (CLAUDE.md, Dependencies); configure fails without it
+# package is required (docs/ENGINEERING.md, Dependencies); configure fails without it
 # rather than leaving the golden-vector gate untested.
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 execute_process(COMMAND ${Python3_EXECUTABLE} -c "import cryptography"

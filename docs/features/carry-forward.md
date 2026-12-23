@@ -1,6 +1,6 @@
 # Requirements carried forward to features not yet designed
 
-CLAUDE.md allows a document only for the current feature. Requirements
+The engineering rules (`docs/ENGINEERING.md`) allow a specification only for the current feature. Requirements
 decided now for a later feature go here instead, with the feature that
 must meet them and where they came from. Whoever writes that feature's
 document copies each item into its done-when (or spec) and then marks it

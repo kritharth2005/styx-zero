@@ -1,5 +1,5 @@
 # Feature 1, M0 gate: every preset on GCC and Clang at the minimum supported
-# versions (CLAUDE.md: GCC 13+, Clang 19+; decisions 0004, 0011), the 32-bit
+# versions (docs/ENGINEERING.md: GCC 13+, Clang 19+; decisions 0004, 0011), the 32-bit
 # integer-width build (feature 1, A3), the libFuzzer build, clang-tidy and
 # clang-format. Feature 2 M0 adds the release-audit job.
 # Tests needing root (label "netns", feature 1 M5) run in their own job.
@@ -107,7 +107,7 @@ jobs:
           CLANG_TIDY: clang-tidy-19
 
   release-audit:
-    # Feature 2 §10 (CF-1 to CF-3; CLAUDE.md invariant 11): the release
+    # Feature 2 §10 (CF-1 to CF-3; docs/ENGINEERING.md invariant 11): the release
     # styx-engine refuses --test-ephemeral without opening a socket or TUN
     # device, contains no test-hook names, and uses only the system random
     # source. Decision 0019.
@@ -211,7 +211,7 @@ jobs:
       # Every test's work directory, kept by run.sh under STYX_NETNS_LOGS, on
       # success too: flakes are investigated from their logs (decision
       # 0016), and passing runs record the runner's kernel and loss figures.
-      # The per-run key files are excluded: CLAUDE.md allows no keys in
+      # The per-run key files are excluded: docs/ENGINEERING.md allows no keys in
       # logs, even throwaway ones. run.sh makes the files world-readable,
       # because they are written as root.
       - name: Upload the netns logs

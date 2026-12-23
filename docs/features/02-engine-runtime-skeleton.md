@@ -1,7 +1,7 @@
 # Feature 2: Engine Runtime Skeleton
 
 **Status:** done, 2026-12-06. Built on branch `feature-02-runtime-skeleton` and merged into `main` locally; milestones M0 to M5 and M5b are recorded in `docs/decisions/` 0018 to 0029. Items left for later features are CF-4 to CF-6 in `docs/features/carry-forward.md`.
-**Read first:** `CLAUDE.md` at the repository root, then `docs/features/carry-forward.md` (items CF-1 to CF-3 are closed by this feature).
+**Read first:** [`docs/ENGINEERING.md`](../ENGINEERING.md), then `docs/features/carry-forward.md` (items CF-1 to CF-3 are closed by this feature).
 **Delivers:** the `styx-engine` program: its threads, the rings between them, the timer wheel, the packet buffer pool, receive steering, the crash-only startup sequence, liveness checking, a systemd unit, and a release audit that proves the release binary carries no test hooks. It runs real tunnels against stock WireGuard using three interim parts (a config file, plain I/O, WireGuard's own timer rules), each behind an interface a later feature replaces.
 **Does not deliver:** TUN or UDP offloads (Feature 4), the explicit peer lifecycle automaton and Styx's retry policy (Feature 3), the parallel crypto pipeline (Feature 5), path MTU (Feature 6), addresses, routes, firewall or DNS (Feature 7), persisted desired state (Feature 8), the control socket (Feature 9).
 

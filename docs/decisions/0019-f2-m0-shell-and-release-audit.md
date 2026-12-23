@@ -104,7 +104,7 @@ kills `TUNSETQUEUE`, one more than §10.1 lists.
 - **`READY=1` failure is fatal** (exit 1). If `$NOTIFY_SOCKET` is set
   but the datagram cannot be sent, systemd would wait for a readiness
   that never comes. Failing loudly beats a unit stuck in "activating"
-  (CLAUDE.md, reliability: never fail silently).
+  (docs/ENGINEERING.md, reliability: never fail silently).
 - **`SystemRandom` stays in `styx::session`.** §11 lists
   `src/styx/os/system_random`. CF-3 names `session::SystemRandom`, and
   feature 1's code and tests use it. Moving it is a refactor of feature 1

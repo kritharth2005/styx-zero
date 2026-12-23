@@ -1,4 +1,4 @@
-// Secret material (CLAUDE.md, Ownership; invariant 6).
+// Secret material (docs/ENGINEERING.md, Ownership; invariant 6).
 #include "styx/crypto/secret.hpp"
 
 #include "styx/core/types.hpp"

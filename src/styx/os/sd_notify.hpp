@@ -1,7 +1,7 @@
 #pragma once
 
 // systemd's notification protocol, written here instead of linking
-// libsystemd (feature 2 §8.3; CLAUDE.md, "Allowed for feature 2"). One
+// libsystemd (feature 2 §8.3; docs/ENGINEERING.md, "Allowed for feature 2"). One
 // datagram to the AF_UNIX socket named by $NOTIFY_SOCKET.
 
 #include "styx/os/error.hpp"

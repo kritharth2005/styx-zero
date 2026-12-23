@@ -33,7 +33,7 @@ is the same source compiled a second time:
   and takes the function's normal error path.
 - **No seam in the release binary.** Without the macro, `injected` is a
   constant `false`: the check costs nothing and `styx-engine` contains no
-  seam at all (CLAUDE.md invariant 11).
+  seam at all (docs/ENGINEERING.md invariant 11).
 - **The denylist.** It gains `fault_point`, `STYX_FAULT_POINTS`,
   `arm_faults`, `test-fail-call` and `test-wedge`, with matching entries in
   the fixture. The headers are named `inject.hpp`, so a debug build's

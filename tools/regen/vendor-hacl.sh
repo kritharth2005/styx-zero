@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Vendor HACL* generated C into src/styx/crypto/generated/hacl/.
 #
-# The only supported way to change that directory (CLAUDE.md, "Generated
+# The only supported way to change that directory (docs/ENGINEERING.md, "Generated
 # code"). Changing HACL_COMMIT must land together with a passing golden-vector
 # run (from M1 on) and an updated docs/decisions/0001-k4-hacl-packaging.md.
 #

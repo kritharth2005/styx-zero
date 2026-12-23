@@ -1,4 +1,4 @@
-// Tests for STYX_ASSERT (CLAUDE.md invariant 8): it must abort on failure in
+// Tests for STYX_ASSERT (docs/ENGINEERING.md invariant 8): it must abort on failure in
 // every build type, including Release where CMake defines NDEBUG.
 #include "assert_ndebug.hpp"
 #include "styx/core/assert.hpp"

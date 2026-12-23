@@ -7,7 +7,7 @@
 
 M2 generates the four message validators with EverParse's `3d` from
 `src/styx/proto/wire.3d`. EverParse is a generator only, not a runtime
-dependency (CLAUDE.md). Its output is checked in, and it is regenerated only
+dependency (docs/ENGINEERING.md). Its output is checked in, and it is regenerated only
 with scripts in `tools/regen/`. Regeneration must be reproducible, so the
 toolchain is pinned.
 

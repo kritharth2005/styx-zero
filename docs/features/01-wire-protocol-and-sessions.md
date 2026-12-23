@@ -1,7 +1,7 @@
 # Feature 1: Wire Protocol and Cryptographic Sessions
 
 **Status:** ready to implement.
-**Read first:** `../../CLAUDE.md` at the repository root.
+**Read first:** [`docs/ENGINEERING.md`](../ENGINEERING.md).
 **Delivers:** a C++ library, `styx_proto`, that builds and parses every message on the wire, runs the handshake, holds session keys, encrypts and decrypts data packets, and enforces replay protection. Plus the test tooling that proves it is correct.
 **Does not deliver:** the TUN device, the production UDP I/O, threads and scheduling, timers, routing, the kill switch, or the control socket. Those are later features. This library is called by them.
 

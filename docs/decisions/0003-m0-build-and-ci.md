@@ -43,7 +43,7 @@ a 32-bit build. These are the choices the document leaves open.
   from depending on running test binaries during the build.
 - **CI** (`.github/workflows/ci.yml`) pins the minimum compilers (GCC 13,
   Clang 18; decision 0004) on `ubuntu-24.04`, so the floor stated in
-  CLAUDE.md is what gets tested. `actions/checkout` is pinned by commit SHA. The tsan job
+  docs/ENGINEERING.md is what gets tested. `actions/checkout` is pinned by commit SHA. The tsan job
   lowers `vm.mmap_rnd_bits` to 28 because TSan's shadow layout fails with
   the runner kernel's default ASLR entropy.
 

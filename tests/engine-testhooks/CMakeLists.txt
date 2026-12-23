@@ -20,7 +20,7 @@ option(STYX_NETNS_TEST_HOOKS
 if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
     if(STYX_NETNS_TEST_HOOKS)
         message(FATAL_ERROR "STYX_NETNS_TEST_HOOKS builds styx-engine-testhooks; "
-            "it is not allowed in a ${CMAKE_BUILD_TYPE} build (CLAUDE.md invariant 11).")
+            "it is not allowed in a ${CMAKE_BUILD_TYPE} build (docs/ENGINEERING.md invariant 11).")
     endif()
     return()
 endif()

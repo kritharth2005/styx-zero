@@ -40,13 +40,13 @@ has a `len` parameter, and the first generation produced
 **Views read only after validation.** `styx/proto/messages.hpp` exposes
 `classify()` and one view per message type. `parse()` runs the generated
 validator. The accessors then read fixed offsets with explicit
-little-endian loads, never by casting a struct over the buffer (CLAUDE.md, Integers).
+little-endian loads, never by casting a struct over the buffer (docs/ENGINEERING.md, Integers).
 Only `parse()` can construct a view.
 
 **The error callback does nothing.** The generated wrappers call
 `WireEverParseError(type, field, reason)` with static strings on failure.
 Styx defines it as a no-op: a bad datagram is a normal drop and is not
-logged (CLAUDE.md), and nothing derived from packet contents may be logged.
+logged (docs/ENGINEERING.md), and nothing derived from packet contents may be logged.
 Counting drops belongs to feature 10.
 
 **Build.** The generated C (`Wire.c`, `WireWrapper.c`, `EverParse.h`,
