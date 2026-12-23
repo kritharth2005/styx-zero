@@ -96,6 +96,9 @@ if(HACL_CAN_COMPILE_VALE)
 endif()
 list(TRANSFORM _hacl_vec128_sources PREPEND "${_hacl_dir}/")
 list(TRANSFORM _hacl_vec256_sources PREPEND "${_hacl_dir}/")
+# Not generated: Styx's one-pass AEAD on HACL*'s AVX2 parts (decision 0047).
+# It includes a generated .c, so it builds here with the same flags.
+list(APPEND _hacl_vec256_sources "${PROJECT_SOURCE_DIR}/src/styx/crypto/detail/aead_avx2.c")
 list(TRANSFORM _hacl_sources PREPEND "${_hacl_dir}/")
 
 # Vector ISA flags go on these files only. Applying -mavx2 to the whole
@@ -129,6 +132,11 @@ target_include_directories(styx_hacl SYSTEM PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/karamel/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/karamel/krmllib/dist/minimal"
     "${CMAKE_CURRENT_BINARY_DIR}/config")
+
+# aead.cpp calls the one-pass AEAD only where it is built (decision 0047).
+if(HACL_CAN_COMPILE_VEC256)
+    target_compile_definitions(styx_hacl PUBLIC STYX_AEAD_AVX2=1)
+endif()
 
 if(NOT HACL_CAN_COMPILE_UINT128)
     target_compile_definitions(styx_hacl PUBLIC KRML_VERIFIED_UINT128)

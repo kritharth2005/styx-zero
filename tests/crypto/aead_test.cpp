@@ -4,12 +4,15 @@
 
 #include "styx/core/types.hpp"
 #include "styx/crypto/error.hpp"
+#include "styx/crypto/secret.hpp"
 
 #include "test_hex.hpp"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -107,6 +110,59 @@ TEST(AeadTest, FailedDecryptionLeavesTheBufferUnchanged)
         EXPECT_FALSE(aead_decrypt(key, 8, {}, data, tag).has_value()) << "wrong counter accepted";
         ASSERT_TRUE(aead_decrypt(key, 7, {}, data, tag).has_value());
         EXPECT_EQ(data, std::vector<u8>(len, 0x33));
+    }
+}
+
+// Decision 0047: the one-pass AEAD gives EverCrypt's output at every length
+// around its 448-byte first pass and the 512-byte chunks, with and
+// without AD, and rejects a flipped bit anywhere without writing.
+TEST(AeadTest, OnePassMatchesEverCryptAtEveryLength)
+{
+    if (!detail::aead_one_pass()) {
+        GTEST_SKIP() << "no AVX2: the one-pass AEAD is not used";
+    }
+    std::mt19937 rng(47); // NOLINT(cert-msc32-c,cert-msc51-cpp): fixed seed, reproducible
+    auto byte = [&rng] {
+        return static_cast<u8>(rng());
+    };
+    constexpr usize max_len = 1600;
+    for (usize len = 0; len <= max_len; ++len) {
+        std::array<u8, aead_key_size> kb{};
+        for (auto& b : kb) {
+            b = byte();
+        }
+        SecretKey32 const key{std::span<u8 const, aead_key_size>{kb}};
+        std::array<u8, aead_nonce_size> nonce{};
+        for (auto& b : nonce) {
+            b = byte();
+        }
+        std::vector<u8> ad(len % 3 == 0 ? 0 : (len % 37), 0);
+        for (auto& b : ad) {
+            b = byte();
+        }
+        std::vector<u8> plain(len);
+        for (auto& b : plain) {
+            b = byte();
+        }
+        auto a = plain;
+        auto b = plain;
+        std::array<u8, aead_tag_size> ta{};
+        std::array<u8, aead_tag_size> tb{};
+        detail::aead_encrypt_nonce(key, nonce, ad, a, ta);
+        detail::aead_encrypt_hacl(key, nonce, ad, b, tb);
+        ASSERT_EQ(a, b) << "len " << len;
+        ASSERT_EQ(ta, tb) << "len " << len;
+        if (len != 0) {
+            auto const at = static_cast<usize>(rng() % len);
+            a.at(at) ^= 0x80U;
+            auto const forged = a;
+            ASSERT_FALSE(detail::aead_decrypt_nonce(key, nonce, ad, a, ta).has_value());
+            ASSERT_EQ(a, forged) << "len " << len;
+            a.at(at) ^= 0x80U;
+        }
+        ASSERT_TRUE(detail::aead_decrypt_nonce(key, nonce, ad, a, ta).has_value());
+        ASSERT_EQ(a, plain) << "len " << len;
+        ASSERT_TRUE(detail::aead_decrypt_hacl(key, nonce, ad, b, tb).has_value());
     }
 }
 
