@@ -182,3 +182,27 @@ add_test(NAME NetnsEngine.w1.kernel.tcp-drops
 set_tests_properties(NetnsEngine.w1.kernel.tcp-drops PROPERTIES
     LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
     ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=1")
+
+# VM check bug 1 (0048): a responder with only a learned endpoint
+# rehandshakes once its data goes unanswered for 15 s.
+add_test(NAME NetnsEngine.w1.kernel.stale-learned
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh stale-learned kernel styx)
+set_tests_properties(NetnsEngine.w1.kernel.stale-learned PROPERTIES
+    LABELS netns TIMEOUT 120
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=1")
+
+# VM check bug 2 (0048): a 1280-byte underlay under a 1420 tunnel; GSO
+# messages over the path MTU go out as singles the kernel fragments.
+add_test(NAME NetnsEngine.w1.kernel.small-underlay
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh small-underlay kernel styx)
+set_tests_properties(NetnsEngine.w1.kernel.small-underlay PROPERTIES
+    LABELS netns TIMEOUT 120 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=1")
+
+# VM check bug 3 (0048): the TUN deleted under a running engine; the
+# workers stop reading it and the engine exits 1 for systemd.
+add_test(NAME NetnsEngine.w2.kernel.tun-deleted
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh tun-deleted kernel styx)
+set_tests_properties(NetnsEngine.w2.kernel.tun-deleted PROPERTIES
+    LABELS netns TIMEOUT 60
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")

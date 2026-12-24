@@ -39,6 +39,9 @@ struct WorkerSlot {
     }
 
     u32 id;
+    // errno of a failed TUN read, set once by the worker; control then
+    // stops the engine (decision 0048).
+    std::atomic<int> tun_lost{0};
     os::Fd udp; // member `id` of the reuseport group (§3.1); the handshake
                 // and control threads also send through it (sendto is
                 // safe from any thread)

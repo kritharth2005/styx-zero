@@ -70,6 +70,14 @@ inline constexpr usize under_load_depth = 512;
     return static_cast<i32>(a - b) > 0;
 }
 
+// Feature 3 §3.2: whether a data send at `now_tick` sets tx_first_since_rx
+// again. never_tick reads as after every tick, so "not after the last
+// receive" alone would never replace it (decision 0048).
+[[nodiscard]] inline bool restarts_tx_first(u32 tx_first, u32 last_rx, u32 now_tick) noexcept
+{
+    return !tick_after(tx_first, last_rx) || tick_after(tx_first, now_tick);
+}
+
 // --- rings between threads (§2) ------------------------------------------------
 
 // Worker -> handshake thread: one handshake message, copied (MPSC).
@@ -329,6 +337,7 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter tx_segments;          // segments those super-packets were split into
     Counter tx_gso_messages;      // UDP messages sent with UDP_SEGMENT
     Counter tx_gso_fallbacks;     // UDP_SEGMENT refused: GSO off on this socket (§2.2)
+    Counter tx_gso_mtu_splits;    // a GSO message over the path MTU, sent as singles (0048)
     Counter vnet_bad;             // a TUN read whose virtio-net header breaks §2.1
     Counter inner_bad;            // a super-packet whose inner headers do not validate
     Counter rx_gro_messages;      // UDP receives that carried more than one datagram

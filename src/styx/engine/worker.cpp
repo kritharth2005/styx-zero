@@ -15,6 +15,7 @@
 #include "styx/io/segmenter.hpp"
 #include "styx/lifecycle/automaton.hpp"
 #include "styx/os/epoll.hpp"
+#include "styx/os/error.hpp"
 #include "styx/os/thread.hpp"
 #include "styx/os/tun.hpp"
 #include "styx/os/udp.hpp"
@@ -317,7 +318,7 @@ public:
                 u32 const events = ev.at(i).events;
                 udp_in = udp_in || (tag == tag_udp && (events & EPOLLIN) != 0);
                 udp_out = udp_out || (tag == tag_udp && (events & EPOLLOUT) != 0);
-                tun_in = tun_in || tag == tag_tun;
+                tun_in = tun_in || (tag == tag_tun && !tun_lost_);
                 bell = bell || tag == tag_bell;
             }
             if (rt_.stopping.load(std::memory_order_acquire)) {
@@ -748,6 +749,9 @@ private:
             std::span<u8> const room = b->bytes.subspan(rt::headroom, max_mtu + 1);
             auto const len = os::read_packet(slot_.tun.get(), room);
             if (!len || *len == 0) {
+                if (!len) {
+                    lose_tun(len.error());
+                }
                 pool_.free(b->id);
                 more = false;
                 break;
@@ -911,8 +915,8 @@ private:
         if (act.last_data_tx.load(std::memory_order_relaxed) != tick) {
             // Feature 3 §3.2: the first data sent since the last receive.
             // Stored before tx_data, which publishes it (seq_cst in touch).
-            if (!tick_after(act.tx_first_since_rx.load(std::memory_order_relaxed),
-                            act.last_rx.load(std::memory_order_relaxed))) {
+            if (restarts_tx_first(act.tx_first_since_rx.load(std::memory_order_relaxed),
+                                  act.last_rx.load(std::memory_order_relaxed), tick)) {
                 act.tx_first_since_rx.store(tick, std::memory_order_relaxed);
             }
             touch(act, act.last_data_tx, tick, peer, lifecycle::wake_tx);
@@ -1038,8 +1042,13 @@ private:
             }
             auto const sent = os::send_batch(slot_.udp.get(), std::span(tx_msg_).first(tx_n_));
             usize done = 0;
-            if (!sent && tx_.at(0).gso != 0 &&
-                (sent.error().code == EIO || sent.error().code == EINVAL)) {
+            if (!sent && tx_.at(0).gso != 0 && sent.error().code == EMSGSIZE) {
+                // Segments over the path MTU (0048): singles, which the kernel fragments.
+                counters().tx_gso_mtu_splits.add();
+                send_split(tx_.at(0));
+                done = 1;
+            } else if (!sent && tx_.at(0).gso != 0 &&
+                       (sent.error().code == EIO || sent.error().code == EINVAL)) {
                 // Feature 4 §2.2: UDP_SEGMENT refused. GSO off for good; resend as singles.
                 gso_ = false;
                 counters().tx_gso_fallbacks.add();
@@ -1134,6 +1143,9 @@ private:
             }};
             auto const len = os::read_packetv(slot_.tun.get(), iov);
             if (!len || *len == 0) {
+                if (!len) {
+                    lose_tun(len.error());
+                }
                 pool_.free(b->id);
                 more = false;
                 break;
@@ -1392,6 +1404,20 @@ private:
         });
     }
 
+    // The TUN queue failed (the interface was deleted, say): stop reading
+    // it, whose error would wake epoll forever, and let control stop the
+    // engine (decision 0048).
+    void lose_tun(os::Error const& e) noexcept
+    {
+        if (tun_lost_) {
+            return;
+        }
+        tun_lost_ = true;
+        STYX_ASSERT(epoll_.remove(slot_.tun.get()).has_value());
+        slot_.tun_lost.store(e.code, std::memory_order_release);
+        rt_.control_bell->ring();
+    }
+
     bool event(WorkerEventKind kind, PeerId peer, u8 detail) noexcept
     {
         auto const r = slot_.events.try_push_notify(
@@ -1443,7 +1469,7 @@ private:
         }
         // TUN is not read while a send tail waits (§5.3) or while paused.
         u32 const tun_events = tun_paused_ || want_writable_ ? 0U : u32{EPOLLIN};
-        if (tun_events != tun_events_) {
+        if (tun_events != tun_events_ && !tun_lost_) {
             STYX_ASSERT(epoll_.modify(slot_.tun.get(), tun_events, tag_tun).has_value());
             tun_events_ = tun_events;
             slot_.heartbeat.tun_interest.store(tun_events, std::memory_order_relaxed);
@@ -1505,6 +1531,7 @@ private:
     // Feature 4.
     bool vnet_ = rt_.io.vnet_hdr;
     bool gso_ = rt_.io.udp_gso; // turned off for good on a refused UDP_SEGMENT
+    bool tun_lost_ = false;     // the TUN queue failed and left the epoll set (0048)
     bool gro_ = rt_.io.udp_gro;
     io::Coalescer coalescer_{io::CoalescerConfig{
         .udp = (rt_.io.tun_offloads & (os::tun_offload::uso4 | os::tun_offload::uso6)) ==
