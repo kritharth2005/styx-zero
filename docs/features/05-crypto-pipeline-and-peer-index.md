@@ -198,6 +198,8 @@ Each milestone ends with all presets building, all tests green and the local CI 
 
 **M1. Structures.** Deque, `InflightTable`, index table, allowed-IPs trie, §11.1, microbenchmarks (push, steal, retire). *Gate:* §11.1 green in every preset including the 32-bit build; GenMC runs clean.
 
+**M1b. Inner-packet restructure (owner decision 2026-12-25, after E3 / decision 0054).** E3 found about 80 send and 135 receive cycles in code this document did not touch. Build: segmenter header templates with incremental checksum updates; one inner parse per run of packets of the same flow instead of per packet; a coalescer that merges on that run; plus the two small fixes 0054 names (about 12 cycles). Behaviour stays byte-identical: the Feature 4 reference model and vectors, fuzz targets and the round-trip test must pass unchanged. Then re-run E3's measurement and set the CF-4 target from the result in a decision file for the owner. *Gate:* all presets green; vectors unchanged; new CF-4 numbers recorded.
+
 **M2. Receive pipeline.** Stages on receive, jobs, stealing, §5.3, §5.4, counters. Profile `commit()` for A3. *Gate:* receive tests in §11.2 green; §11.3 stall test passed (or per-peer rings in place); A3 measurement recorded.
 
 **M3. Send pipeline.** Stages on send, §5.2, merged `sendmmsg` in stage 3, §7. *Gate:* all of §11.2 green.
@@ -213,7 +215,7 @@ Each milestone ends with all presets building, all tests green and the local CI 
 | Item | Target |
 |---|---|
 | Single TCP flow, each direction, netns | ≥ 3 × Feature 2's M5 baseline, W per A4, cores stated |
-| CF-4, added cycles per packet over Feature 1's baseline (Feature 4 §15 accounting, now including handoff and retirement), bulk shape | ≤ 50 send, ≤ 50 receive; report both the veth shape (~21 datagrams per GRO receive) and the virtio shape (~2.5) |
+| CF-4, added cycles per packet over Feature 1's baseline (Feature 4 §15 accounting, now including handoff and retirement), bulk shape | set after M1b from its measurement (owner decision 2026-12-25; 50 was missed in E3); report both the veth shape (~21 datagrams per GRO receive) and the virtio shape (~2.5) |
 | Small-packet shape | within 100 send / 165 receive (decision 0046's regression limits) |
 | System calls per packet, bulk TCP | send ≤ 0.05 (Feature 4 measured 0.092), receive ≤ 0.1 |
 | CPU per byte at W = 1 | no worse than Feature 4 (the pipeline costs nothing when nothing is stolen) |
