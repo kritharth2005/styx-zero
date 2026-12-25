@@ -215,7 +215,7 @@ Each milestone ends with all presets building, all tests green and the local CI 
 | Item | Target |
 |---|---|
 | Single TCP flow, each direction, netns | ≥ 3 × Feature 2's M5 baseline, W per A4, cores stated |
-| CF-4, added cycles per packet over Feature 1's baseline (Feature 4 §15 accounting, now including handoff and retirement), bulk shape | set after M1b from its measurement (owner decision 2026-12-25; 50 was missed in E3); report both the veth shape (~21 datagrams per GRO receive) and the virtio shape (~2.5) |
+| CF-4, added cycles per packet over Feature 1's baseline (Feature 4 §15 accounting, now including handoff and retirement), bulk shape | at W = 1, receive ≤ 157 and send ≤ 86 (M1b plus 5%), plus the measured pipeline handoff, capped at 165 / 95 (owner decision 2026-12-25, decision 0057; 50 was missed in E3); report both the veth shape (~21 datagrams per GRO receive) and the virtio shape (~2.5) |
 | Small-packet shape | within 100 send / 165 receive (decision 0046's regression limits) |
 | System calls per packet, bulk TCP | send ≤ 0.05 (Feature 4 measured 0.092), receive ≤ 0.1 |
 | CPU per byte at W = 1 | no worse than Feature 4 (the pipeline costs nothing when nothing is stolen) |

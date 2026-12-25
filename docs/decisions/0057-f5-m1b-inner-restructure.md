@@ -1,8 +1,8 @@
 # 0057: Feature 5 M1b, the inner-packet restructure, and the CF-4 target
 
-**Status:** M1b code complete, 2026-12-25. The CF-4 target below is a
-**proposal for the owner** (spec §14 says "set after M1b from its
-measurement").
+**Status:** M1b code complete, 2026-12-25. **CF-4 target decided:** on
+2026-12-25 the owner chose option (a): receive at most 157 and send at most
+86, plus the measured handoff cost, capped at 165 / 95.
 
 ## What changed
 
@@ -70,7 +70,7 @@ per drain, merged `sendmmsg`, and run commit.
 The virtio shape (~2.5 datagrams per GRO receive) needs the VM lab and was
 not measured here. It is due in M5.
 
-## Proposed CF-4 target (for the owner)
+## CF-4 target (owner chose (a), 2026-12-25)
 
 §14 now counts handoff and retirement in CF-4, and M2 and M3 add them.
 
