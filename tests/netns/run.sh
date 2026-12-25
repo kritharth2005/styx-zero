@@ -1274,14 +1274,16 @@ m5_gro() {
     engine_stopped=1
 }
 
-# By hand (Feature 5 E1): engine to engine on styx-engine-testhooks with GRO
-# on, one TCP flow each way, STYX_CEILING_RUNS times. Both ends skip the
-# AEAD unless STYX_CEILING_NULL=0.
+# By hand (Feature 5 E1): engine to engine with GRO on, one TCP flow each
+# way, STYX_CEILING_RUNS times. Both ends run styx-engine-testhooks without
+# the AEAD unless STYX_CEILING_NULL=0, which runs STYX_NETNS_ENGINE as is.
 ceiling() {
     [[ -n $engine && $impl == engine ]] || fail "ceiling runs engine to engine"
-    engine=${STYX_NETNS_TESTHOOKS:?}
     local hook=() opt=() i
-    if [[ ${STYX_CEILING_NULL:-1} == 1 ]]; then hook=(--test-null-aead) opt=(--extra --test-null-aead); fi
+    if [[ ${STYX_CEILING_NULL:-1} == 1 ]]; then
+        engine=${STYX_NETNS_TESTHOOKS:?}
+        hook=(--test-null-aead) opt=(--extra --test-null-aead)
+    fi
     inA ethtool -K "$vA" gro on >/dev/null
     inB ethtool -K "$vB" gro on >/dev/null
     start_engine_b "${hook[@]}"
