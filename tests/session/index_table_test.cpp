@@ -9,8 +9,11 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
+#include <map>
 #include <optional>
+#include <random>
 #include <set>
 #include <thread>
 #include <vector>
@@ -200,6 +203,120 @@ TEST(IndexTableTest, ConcurrentReadersSeeConsistentEntries)
     r1.join();
     r2.join();
     EXPECT_EQ(bad.load(), 0U);
+}
+
+// Feature 5 §11.1: random allocate, bind, release and lookups against a
+// reference map, with the engine's owner filter.
+TEST(IndexTableTest, RandomOperationsMatchAReferenceMap)
+{
+    SystemRandom rng;
+    std::mt19937 pick(41); // NOLINT(cert-msc32-c,cert-msc51-cpp): fixed seed, reproducible
+    constexpr usize max_live = 256;
+    IndexTable t(max_live, rng);
+    std::map<u32, IndexTable::Entry> ref;
+    std::vector<u32> live;
+    // The filter keeps a quarter of the slots, so a quarter of max_live keeps those a quarter full.
+    constexpr usize filtered_live = max_live / 4;
+    auto const owner_is_1 = [](void const*, u32 index) noexcept {
+        return (index & 0xFFU) % 4 == 1;
+    };
+    for (int op = 0; op < 50'000; ++op) {
+        u32 const r = static_cast<u32>(pick() % 10);
+        if (r < 4 && live.size() < filtered_live) {
+            u32 const idx =
+                must(t.allocate(IndexTable::Filter{.accepts = owner_is_1, .ctx = nullptr}));
+            ASSERT_EQ((idx & 0xFFU) % 4, 1U);
+            ASSERT_FALSE(ref.contains(idx));
+            ref[idx] = {};
+            live.push_back(idx);
+        } else if (r < 7 && !live.empty()) {
+            u32 const idx = live[pick() % live.size()];
+            u32 const v = static_cast<u32>(pick() & IndexTable::value_mask);
+            if (pick() % 2 == 0) {
+                t.bind_handshake(idx, PeerId{v});
+                ref[idx] = {.kind = Kind::handshake, .value = v};
+            } else {
+                t.bind_keypair(idx, v);
+                ref[idx] = {.kind = Kind::keypair, .value = v};
+            }
+        } else if (!live.empty()) {
+            usize const i = pick() % live.size();
+            t.release(live[i]);
+            ref.erase(live[i]);
+            live[i] = live.back();
+            live.pop_back();
+        }
+        u32 const probe = pick() % 2 == 0 && !live.empty() ? live[pick() % live.size()]
+                                                           : static_cast<u32>(pick());
+        auto const got = t.find(probe);
+        auto const it = ref.find(probe);
+        auto const want = it == ref.end() ? IndexTable::Entry{} : it->second;
+        ASSERT_EQ(got.kind, want.kind) << "op " << op;
+        ASSERT_EQ(got.value, want.kind == Kind::none ? 0U : want.value) << "op " << op;
+        ASSERT_EQ(t.live(), live.size());
+    }
+}
+
+// Several writers allocate, bind and release at once (as the handshake and
+// control threads and an owner's promotion do) while readers look up: a
+// reader sees nothing or the exact value bound to that index (TSan).
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+TEST(IndexTableTest, ConcurrentWritersAndReaders)
+{
+    SystemRandom rng;
+    IndexTable t(512, rng);
+    constexpr int writers = 3;
+    std::atomic<bool> stop{false};
+    std::atomic<u64> bad{0};
+    std::array<std::atomic<u32>, writers> recent{};
+    auto value_of = [](u32 idx) {
+        return (idx * 2654435761U) & IndexTable::value_mask;
+    };
+    std::vector<std::thread> ts;
+    ts.reserve(2);
+    for (int r = 0; r < 2; ++r) {
+        ts.emplace_back([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                for (auto const& slot : recent) {
+                    u32 const idx = slot.load(std::memory_order_relaxed);
+                    auto const e = t.find(idx);
+                    if (e.kind != Kind::none && e.value != value_of(idx)) {
+                        bad.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+        });
+    }
+    std::vector<std::thread> ws;
+    ws.reserve(writers);
+    for (int w = 0; w < writers; ++w) {
+        ws.emplace_back([&, w] {
+            std::vector<u32> mine;
+            for (int i = 0; i < 20'000; ++i) {
+                if (mine.size() < 100) {
+                    u32 const idx = must(t.allocate());
+                    t.bind_keypair(idx, value_of(idx));
+                    recent.at(static_cast<usize>(w)).store(idx, std::memory_order_relaxed);
+                    mine.push_back(idx);
+                } else {
+                    t.release(mine.front());
+                    mine.erase(mine.begin());
+                }
+            }
+            for (u32 const idx : mine) {
+                t.release(idx);
+            }
+        });
+    }
+    for (auto& w : ws) {
+        w.join();
+    }
+    stop.store(true);
+    for (auto& r : ts) {
+        r.join();
+    }
+    EXPECT_EQ(bad.load(), 0U);
+    EXPECT_EQ(t.live(), 0U);
 }
 
 } // namespace

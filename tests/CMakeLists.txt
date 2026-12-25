@@ -50,6 +50,7 @@ styx_add_test_executable(styx_session_test
     session/memlock_test.cpp
     session/pipeline_test.cpp
     session/install_gate_test.cpp
+    session/prefix_trie_test.cpp
     session/rate_limiter_test.cpp
     session/reconnect_test.cpp
     session/replay_test.cpp
@@ -180,11 +181,13 @@ target_include_directories(styx_io_test SYSTEM PRIVATE
 styx_add_test_executable(styx_engine_test
     engine/args_test.cpp
     engine/config_test.cpp
+    engine/inflight_table_test.cpp
     engine/lifecycle_driver_test.cpp
     engine/liveness_test.cpp
     engine/shared_test.cpp
     engine/systemd_unit_test.cpp
-    engine/wake_test.cpp)
+    engine/wake_test.cpp
+    engine/ws_deque_test.cpp)
 target_link_libraries(styx_engine_test PRIVATE styx::engine styx::testing)
 target_compile_definitions(styx_engine_test PRIVATE STYX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 

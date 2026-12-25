@@ -30,6 +30,8 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/aead.hpp"
 #include "styx/crypto/secret.hpp"
+#include "styx/engine/inflight_table.hpp"
+#include "styx/engine/ws_deque.hpp"
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
@@ -937,6 +939,61 @@ void bench_handshake(Cycles const& cyc)
 // --- feature 2 runtime primitives (§14) -------------------------------------
 
 // A HandshakeJob-sized element (§2: 256 bytes), for the MPSC cases.
+// Feature 5 M1: the pipeline structures on one thread, all lines in L1: the
+// floor under a hand-off. Contended numbers come with the pipeline (M2).
+void bench_engine_pipeline(Cycles const& cyc)
+{
+    constexpr usize ops = 4096;
+    auto dq = must(engine::WsDeque<u32>::create(64));
+    g_rows.push_back(measure(
+        "engine/deque-push-take", ops, 0,
+        [&] {
+            u32 v = 0;
+            for (usize i = 0; i < ops; ++i) {
+                (void)dq.push(static_cast<u32>(i));
+                v += dq.take().value_or(0);
+            }
+            asm volatile("" : : "r"(v) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "owner push + take (seq_cst store)";
+    g_rows.push_back(measure(
+        "engine/deque-push-steal", ops, 0,
+        [&] {
+            u32 v = 0;
+            for (usize i = 0; i < ops; ++i) {
+                u32 out = 0;
+                (void)dq.push(static_cast<u32>(i));
+                (void)dq.steal(out);
+                v += out;
+            }
+            asm volatile("" : : "r"(v) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "push + uncontended steal (CAS)";
+    // 16 jobs over 4 peers: open, complete, retire; per job.
+    engine::InflightTable<u64> table;
+    constexpr usize slots = engine::InflightTable<u64>::capacity;
+    std::array<engine::InflightTable<u64>::SlotId, slots> ids{};
+    g_rows.push_back(measure(
+        "engine/inflight-open-retire", ops, 0,
+        [&] {
+            u64 sum = 0;
+            for (usize r = 0; r < ops / slots; ++r) {
+                for (usize i = 0; i < slots; ++i) {
+                    ids.at(i) = must(table.open(static_cast<u32>(i % 4), u64{i}));
+                }
+                for (usize i = slots; i > 0; --i) {
+                    table.complete(ids.at(i - 1));
+                }
+                (void)table.retire([&](auto, u64 job) { sum += job; });
+            }
+            asm volatile("" : : "r"(sum) : "memory");
+        },
+        cyc));
+    g_rows.back().note = std::format("open + complete + retire, {} slots, 4 peers", slots);
+}
+
 struct alignas(64) Job256 {
     std::array<u8, 256> bytes;
 };
@@ -1623,6 +1680,7 @@ int run(std::span<char* const> args)
     bench_rt_seqlock(cyc);
     bench_rt_clock(cyc);
     bench_rt_timer(cyc);
+    bench_engine_pipeline(cyc);
     bench_lifecycle_step(cyc);
     bench_tx_mt(); // from here on: cases that start other threads
     bench_rt_spsc_mt();

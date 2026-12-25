@@ -7,6 +7,7 @@ add_library(styx_session STATIC
     index_table.cpp
     memlock.cpp
     noise.cpp
+    prefix_trie.cpp
     random.cpp
     rate_limiter.cpp
     sessions.cpp
