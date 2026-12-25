@@ -55,6 +55,10 @@ SplitArgs split_args(std::span<char* const> argv)
             out.hooks.wedge_after_ms = number("milliseconds");
             continue;
         }
+        if (a == "--test-null-aead") {
+            out.hooks.null_aead = true;
+            continue;
+        }
         if (a == "--test-wedge-for-ms") {
             out.hooks.wedge_for_ms = number("milliseconds");
             continue;

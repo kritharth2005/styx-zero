@@ -35,6 +35,9 @@ struct HookOptions {
     std::optional<u32> wedge_worker;
     u64 wedge_after_ms = 0;
     u64 wedge_for_ms = 0; // 0: for good
+    // --test-null-aead: data packets skip the AEAD (Feature 5 E1); both
+    // ends of the tunnel need it.
+    bool null_aead = false;
 };
 
 struct SplitArgs {

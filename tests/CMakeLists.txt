@@ -251,6 +251,9 @@ add_subdirectory(release)
 if(TARGET styx_engine_faults)
     styx_add_test_executable(styx_engine_faults_test engine/epoch_cancel_test.cpp)
     target_link_libraries(styx_engine_faults_test PRIVATE styx_engine_faults)
+    # Feature 5 E1: the null AEAD exists only in the fault-point copy of styx::session.
+    styx_add_test_executable(styx_session_faults_test session/null_aead_test.cpp)
+    target_link_libraries(styx_session_faults_test PRIVATE styx_session_faults styx::urcu_memb)
 endif()
 
 # Feature 1 M5: netns interop tools; the tests themselves only with

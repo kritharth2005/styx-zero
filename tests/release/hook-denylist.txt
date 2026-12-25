@@ -25,3 +25,6 @@ STYX_FAULT_POINTS
 arm_faults
 test-fail-call
 test-wedge
+# Feature 5 E1: the testhooks null AEAD (its variable and option)
+null_aead
+test-null-aead

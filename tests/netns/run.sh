@@ -9,7 +9,7 @@
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops;
 #             by hand only:
-#             baseline, m5-gro (IMPL engine)
+#             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
 #   ROLE      styx (Styx initiates) | stock (the stock peer initiates);
 #             ignored by simultaneous
@@ -977,7 +977,7 @@ start_engine_b() {
     chmod 600 "$work/engineB.conf"
     ip netns exec "$nsB" env RUNTIME_DIRECTORY="$work/runB" \
         STYX_ALLOC_GUARD_OUT="$work/allocB.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
-        "$engine" --config "$work/engineB.conf" >"$work/styxB.log" 2>&1 &
+        "$engine" --config "$work/engineB.conf" "$@" >"$work/styxB.log" 2>&1 &
     styxb_pid=$!
     pids+=("$styxb_pid")
 }
@@ -1274,6 +1274,27 @@ m5_gro() {
     engine_stopped=1
 }
 
+# By hand (Feature 5 E1): engine to engine on styx-engine-testhooks with GRO
+# on, one TCP flow each way, STYX_CEILING_RUNS times. Both ends skip the
+# AEAD unless STYX_CEILING_NULL=0.
+ceiling() {
+    [[ -n $engine && $impl == engine ]] || fail "ceiling runs engine to engine"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    local hook=() opt=() i
+    if [[ ${STYX_CEILING_NULL:-1} == 1 ]]; then hook=(--test-null-aead) opt=(--extra --test-null-aead); fi
+    inA ethtool -K "$vA" gro on >/dev/null
+    inB ethtool -K "$vB" gro on >/dev/null
+    start_engine_b "${hook[@]}"
+    start_styx --endpoint 192.0.2.2:51820 --initiate "${opt[@]}"
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    log "ceiling W=$workers null_aead=${STYX_CEILING_NULL:-1}"
+    for ((i = 1; i <= ${STYX_CEILING_RUNS:-3}; i++)); do
+        cpu_flow "ceiling tcp A->B run $i" "$styx_pid"
+        cpu_flow "ceiling tcp B->A run $i" "$styx_pid" -R
+    done
+}
+
 baseline() {
     [[ -n $engine ]] || fail "baseline runs in engine mode"
     command -v iperf3 >/dev/null || fail "baseline needs iperf3"
@@ -1372,6 +1393,7 @@ gro) gro ;;
 tcp-drops) tcp_drops ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
+ceiling) ceiling ;;
 *) fail "unknown scenario $scenario" ;;
 esac
 kill -TERM "$styx_pid" 2>/dev/null || true

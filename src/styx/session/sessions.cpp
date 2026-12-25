@@ -16,6 +16,10 @@
 #include "styx/session/peer_id.hpp"
 #include "styx/session/rcu.hpp"
 
+#if STYX_FAULT_POINTS
+#include "styx/session/inject.hpp"
+#endif
+
 #include <urcu/urcu-memb.h>
 
 #include <algorithm>
@@ -28,6 +32,11 @@
 #include <vector>
 
 namespace styx::session {
+
+#if STYX_FAULT_POINTS
+bool null_aead = false; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): test switch
+#endif
+
 namespace {
 
 constexpr i64 reject_after_ns = proto::reject_after_time_s * ns_per_s;
@@ -302,8 +311,15 @@ SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 m
         store_le(buf, 0, static_cast<u8>(proto::MessageType::data), 4);
         store_le(buf, 4, k->remote_index, 4);
         store_le(buf, 8, counter, 8);
-        crypto::aead_encrypt(k->send_key, counter, {}, buf.subspan(header, plen),
-                             buf.subspan(header + plen).first<tag_size>());
+#if STYX_FAULT_POINTS
+        if (null_aead) {
+            std::ranges::fill(buf.subspan(header + plen).first<tag_size>(), u8{0});
+        } else
+#endif
+        {
+            crypto::aead_encrypt(k->send_key, counter, {}, buf.subspan(header, plen),
+                                 buf.subspan(header + plen).first<tag_size>());
+        }
         pkt.wire_len = static_cast<u32>(header + plen + tag_size);
     }
     r.status = SendStatus::ok;
@@ -344,6 +360,14 @@ std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, Mo
     }
     // Step 6: in place; a failure leaves the buffer unchanged (decision 0010).
     auto const body = datagram.subspan(header, datagram.size() - header - tag_size);
+#if STYX_FAULT_POINTS
+    if (null_aead) {
+        if (!std::ranges::all_of(datagram.last<tag_size>(), [](u8 b) { return b == 0; })) {
+            return std::unexpected(RxDrop::auth_failed);
+        }
+        return RxPacket{.keypair = k, .counter = counter, .plaintext = body};
+    }
+#endif
     if (!crypto::aead_decrypt(k->recv_key, counter, {}, body, datagram.last<tag_size>())) {
         return std::unexpected(RxDrop::auth_failed);
     }
