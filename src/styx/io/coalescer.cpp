@@ -353,6 +353,9 @@ void Coalescer::write_entry(Entry& e, CoalescerSink& sink) noexcept
 
 void Coalescer::flush(CoalescerSink& sink) noexcept
 {
+    if (used_ == 0) {
+        return; // no entry since the last flush: a helper's wakeups flush often (0059)
+    }
     std::array<Entry*, table_size> order{};
     usize n = 0;
     for (Entry& e : table_) {

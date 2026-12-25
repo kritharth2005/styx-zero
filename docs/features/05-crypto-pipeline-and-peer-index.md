@@ -18,7 +18,7 @@ Confirmed by the owner on 2026-12-25 unless marked otherwise. Keep each one loca
 - **A3. Run commit (§6.4) is built only if the M2 profile shows `commit()` above about 15 cycles per packet.** *Unconfirmed by the owner*: profile first; do not build it without a measurement and a decision file.
 - **A4. The 3× target is measured with W = min(5, physical cores)**, and the report states the cores used.
 - **A5. Not in this feature:** multi-buffer ChaCha20-Poly1305 for small packets, and hashing inner flows into the outer source port.
-- **A6. Thresholds** from the 2026-12-25 virtio measurement (2 vCPUs, one flow): GRO gave 2.3 to 2.6 datagrams per receive (about 21 on veth); TUN super-packets carried 46 segments. Hence J_min = 16, T = 1, 16 slots, PoolLarge 256 (§3, §8). M2 confirms them with counters.
+- **A6. Thresholds** from the 2026-12-25 virtio measurement (2 vCPUs, one flow): GRO gave 2.3 to 2.6 datagrams per receive (about 21 on veth); TUN super-packets carried 46 segments. Hence J_min = 16, T = 1, 16 slots, PoolLarge 256 (§3, §8). M2 confirms them with counters. Decision 0059 (provisional) changed them to J_min = 32, T = 2 and 32 slots; where §3 and §5.1 say 16, 1 and 16, read those.
 
 **Checks** (M0, before code depends on them). Record each in `docs/decisions/` from the next free number.
 

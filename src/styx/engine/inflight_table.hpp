@@ -102,16 +102,28 @@ public:
 
     // --- owner thread only -----------------------------------------------------
 
-    // Some open slot is done (it may still wait behind its peer's earlier ones).
+    // Some done slot that retire() would take now: none of its peer's earlier
+    // slots is open. A done slot behind one waits for that one's ring (0059).
     // Seq_cst, after the owner announces it sleeps (§4).
-    [[nodiscard]] bool any_done() const noexcept
+    [[nodiscard]] bool any_retirable() const noexcept
     {
-        bool done = false;
+        std::array<u32, N> seen{};
+        usize ns = 0;
         for (usize i = 0; i < n_; ++i) {
-            done = done ||
-                   at(slots_, at(order_, i)).state.load(std::memory_order_seq_cst) == done_state;
+            Slot const& slot = at(slots_, at(order_, i));
+            bool first = true;
+            for (usize k = 0; k < ns; ++k) {
+                first = first && at(seen, k) != slot.peer;
+            }
+            if (!first) {
+                continue;
+            }
+            if (slot.state.load(std::memory_order_seq_cst) == done_state) {
+                return true;
+            }
+            at(seen, ns++) = slot.peer;
         }
-        return done;
+        return false;
     }
 
 private:

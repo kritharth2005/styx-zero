@@ -70,6 +70,7 @@ constexpr u32 no_peer = ~u32{0};
 constexpr u32 none = ~u32{0}; // end of a staged list
 constexpr u32 no_slot = ~u32{0};
 constexpr i64 peer_wait_ns = 50'000; // a peer at its slot share waits this long (0058)
+constexpr usize steal_burst_max = 8; // jobs a helper takes before serving its own sources
 
 // Feature 5 §3, §4: J_min and T, or StealAlways's 1 and 0 (testhooks).
 [[nodiscard]] usize job_min() noexcept
@@ -349,7 +350,7 @@ public:
             // Feature 5 §4: announce the sleep, then look for jobs helpers
             // finished; a helper that finishes later sees the flag and rings.
             rxp_.sleeping.store(true, std::memory_order_seq_cst);
-            bool const busy = stole_ || rxp_.table.any_done();
+            bool const busy = stole_ || rxp_.table.any_retirable();
             auto const n = epoll_.wait(ev, busy ? 0 : wait_timeout_ms());
             rxp_.sleeping.store(false, std::memory_order_relaxed);
             STYX_ASSERT(n.has_value());
@@ -389,7 +390,7 @@ public:
                     retry_staged();
                     flush_sends();
                 }
-                stole_ = offload_ && steal_one();
+                stole_ = offload_ && steal_burst();
                 hold_for_open_jobs();
             }
             update_interest();
@@ -739,6 +740,7 @@ private:
         STYX_ASSERT(s.has_value());
         rx_open_ = *s;
         rx_open_peer_ = peer;
+        prefetch_items(rxp_.items.at(*s), true);
         last_from_ = nullptr;
         src_n_ = 0;
         return true;
@@ -772,6 +774,9 @@ private:
 
     void take_own() noexcept
     {
+        if (rx_queued_ == 0) {
+            return; // only this worker pushes: nothing since the last take
+        }
         while (auto const s = rxp_.jobs().take()) {
             run_rx_job(rxp_, *s, false);
         }
@@ -825,6 +830,17 @@ private:
         return false;
     }
 
+    // Several jobs per wakeup when a backlog waits (0059). The cap bounds
+    // the wait of this worker's own sources.
+    [[nodiscard]] bool steal_burst() noexcept
+    {
+        usize k = 0;
+        while (k < steal_burst_max && steal_one()) {
+            ++k;
+        }
+        return k > 0;
+    }
+
     // Stage 3: done slots in per-peer order, each packet committed in order.
     void retire_rx() noexcept
     {
@@ -837,7 +853,7 @@ private:
         for (u32 i = 0; i < j.count; ++i) {
             RxItem const& it = rxp_.items.at(s).at(i);
             BufId const b = item_buf_.at(s).at(i);
-            if (!it.ok) {
+            if ((j.failed >> i & 1U) != 0) {
                 counters().rx_drop.at(static_cast<usize>(session::RxDrop::auth_failed)).add();
                 release(b);
             } else if (!commit_one(b, it.rx, slot_src_.at(s).at(item_src_.at(s).at(i)))) {
@@ -1772,8 +1788,8 @@ private:
     // Feature 5 receive pipeline (§2 to §5).
     RxPipe& rxp_ = slot_.rx;
     bool offload_ = rt_.workers > 1 || forced_pipeline(); // else every job runs inline
-    // Slots one peer may hold while helpers have its jobs (0058).
-    usize peer_cap_ = rt_.workers > 1 ? rx_slots / 2 : rx_slots;
+    // Slots one peer may hold while helpers have its jobs (0058, 0059).
+    usize peer_cap_ = rt_.workers > 1 ? rx_slots / 4 : rx_slots;
     u32 stalled_peer_ = no_peer; // timed out at its share; drops without waiting
     u32 rx_open_ = no_slot;      // the job stage 1 is filling
     u32 rx_open_peer_ = no_peer;

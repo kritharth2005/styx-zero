@@ -63,6 +63,27 @@ TEST(InflightTableTest, RetiresInOrderPerPeerAndSkipsBlockedPeersOnly)
     EXPECT_EQ(t.open_count(), 0U);
 }
 
+// The owner sleeps only when nothing could retire: a done slot behind its
+// peer's open one does not count (decision 0059).
+TEST(InflightTableTest, AnyRetirableSkipsDoneSlotsBehindOpenOnes)
+{
+    Table t;
+    auto const a0 = must(t.open(1, Job{.peer = 1, .seq = 0}));
+    auto const a1 = must(t.open(1, Job{.peer = 1, .seq = 1}));
+    auto const b0 = must(t.open(2, Job{.peer = 2, .seq = 0}));
+    EXPECT_FALSE(t.any_retirable());
+    t.complete(a1);
+    EXPECT_FALSE(t.any_retirable()); // a1 waits behind a0
+    t.complete(b0);
+    EXPECT_TRUE(t.any_retirable());
+    EXPECT_EQ(t.retire([](Table::SlotId, Job const&) {}), 1U);
+    EXPECT_FALSE(t.any_retirable());
+    t.complete(a0);
+    EXPECT_TRUE(t.any_retirable());
+    EXPECT_EQ(t.retire([](Table::SlotId, Job const&) {}), 2U);
+    EXPECT_FALSE(t.any_retirable());
+}
+
 TEST(InflightTableTest, FullTableRefusesThenReusesRetiredSlots)
 {
     Table t;

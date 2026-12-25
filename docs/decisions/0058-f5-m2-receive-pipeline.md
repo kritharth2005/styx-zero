@@ -1,6 +1,8 @@
 # 0058: Feature 5 M2, the receive pipeline, the stall test and A3
 
-**Status:** M2 code complete, 2026-12-25. **Two items for the owner:**
+**Status:** M2 code complete, 2026-12-25. Both items below have provisional
+picks, and the W = 2 cost and the drop limits are tuned, in 0059. **Two items
+for the owner:**
 - the stall test (§11.3) failed as specified, and I replaced the trial with a
   per-peer share that drops the stalled peer's packets (A1, below);
 - `commit()` costs 22 to 24 cycles a packet, above A3's bar of 15, so run
