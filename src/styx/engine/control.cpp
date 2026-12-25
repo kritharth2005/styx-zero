@@ -685,6 +685,8 @@ void log_summary(Runtime const& rt) noexcept
                                        Num(c.inflight_full.get()),
                                        " inflight_peer_full=",
                                        Num(c.inflight_peer_full.get()),
+                                       " tx_inflight_peer_full=",
+                                       Num(c.tx_inflight_peer_full.get()),
                                        " doorbells_rung=",
                                        Num(c.doorbells_rung.get()),
                                        " tx_jobs_inline=",

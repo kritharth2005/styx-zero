@@ -1511,9 +1511,10 @@ rekey_load() {
     fi
 }
 
-# No added reordering: bulk TCP each way at W = 1, then at STYX_ENGINE_WORKERS,
-# each byte-for-byte intact; the receivers' TCPOFOQueue counts may not rise
-# above the W = 1 run's by more than STYX_OFO_SLACK (default 0).
+# No added reordering (decision 0060): bulk TCP each way at W = 1, then at
+# STYX_ENGINE_WORKERS, with the testhooks engine checking each inner TCP
+# flow's order at its TUN writes. No segment may go backwards there. The
+# receivers' TCPOFOQueue counts are logged, not judged.
 ofo_phase() { # LABEL WORKERS: one engine run; sets ofo_result to "A-receives B-receives" OFO deltas
     local label=$1 w=$2
     inB wg set "$wgif" peer "$styx_pub" remove
@@ -1521,7 +1522,7 @@ ofo_phase() { # LABEL WORKERS: one engine run; sets ofo_result to "A-receives B-
         endpoint 192.0.2.1:51820
     workers=$w
     : >"$work/styx.log"
-    start_styx --endpoint 192.0.2.2:51820 --initiate
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-flow-order
     wait_for ' established'
     ping_ok "$nsA" 10.77.0.2
     local a0 b0
@@ -1532,20 +1533,22 @@ ofo_phase() { # LABEL WORKERS: one engine run; sets ofo_result to "A-receives B-
     wait "$styx_pid" 2>/dev/null || true
     cp "$work/styx.log" "$work/styx-$label.log"
     ofo_result="$(($(ofo_queue "$nsA") - a0)) $(($(ofo_queue "$nsB") - b0))"
+    local order
+    order=$(grep -o 'flow-order .*' "$work/styx.log" || true)
+    log "ofo: W=$w $order; TCPOFOQueue (A receives, B receives) [$ofo_result]"
+    [[ $order =~ segments=([0-9]+)\ backwards=([0-9]+)\ refills=[0-9]+\ resends=[0-9]+\ untracked=([0-9]+) ]] ||
+        fail "no flow-order line from the engine at W=$w"
+    ((BASH_REMATCH[1] > 0)) || fail "the flow-order check saw no TCP segments at W=$w"
+    ((BASH_REMATCH[3] == 0)) || fail "the flow-order check lost track of flows at W=$w"
+    ((BASH_REMATCH[2] == 0)) || fail "an inner TCP segment went backwards at the TUN at W=$w"
 }
 
 ofo() {
     [[ -n $engine && $impl != engine ]] || fail "ofo runs in engine mode against a stock peer"
-    local w=$workers one many
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    local w=$workers
     ofo_phase w1 1
-    one=$ofo_result
     ofo_phase "w$w" "$w"
-    many=$ofo_result
-    log "ofo: TCPOFOQueue (A receives, B receives): W=1 [$one], W=$w [$many]"
-    local slack=${STYX_OFO_SLACK:-0} a1 b1 an bn
-    read -r a1 b1 <<<"$one"
-    read -r an bn <<<"$many"
-    ((an <= a1 + slack && bn <= b1 + slack)) || fail "more inner reordering at W=$w than at W=1"
 }
 
 # --- main -----------------------------------------------------------------

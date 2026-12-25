@@ -39,6 +39,18 @@ public:
         return k;
     }
 
+    // Packets in `peer`'s open slots, the one still filling included (0060).
+    [[nodiscard]] usize open_packets_for(u32 peer) const noexcept
+        requires requires(Job const& j) { j.count; }
+    {
+        usize k = 0;
+        for (usize i = 0; i < n_; ++i) {
+            Slot const& slot = at(slots_, at(order_, i));
+            k += slot.peer == peer ? slot.job.count : 0;
+        }
+        return k;
+    }
+
     // A slot for `peer`'s next job, or empty when all N are busy (backpressure).
     [[nodiscard]] std::optional<SlotId> open(u32 peer, Job const& job) noexcept
     {

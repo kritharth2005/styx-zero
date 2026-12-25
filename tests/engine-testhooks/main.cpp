@@ -39,6 +39,7 @@ int main(int argc, char** argv)
         if (!styx::testhooks::arm_faults(split.hooks)) {
             throw std::runtime_error("no memory for the nonce log");
         }
+        styx::testhooks::arm_flow_order(split.hooks);
         styx::session::null_aead = split.hooks.null_aead;
         styx::engine::steal_always = split.hooks.steal_always;
         styx::testhooks::EphemeralRandom rng;
@@ -46,6 +47,7 @@ int main(int argc, char** argv)
             rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));
         }
         int const rc = styx::engine::run(split.engine_argv, rng);
+        styx::testhooks::report_flow_order();
         if (!styx::testhooks::write_nonce_log(split.hooks)) {
             return rc == 0 ? 1 : rc;
         }

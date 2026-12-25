@@ -189,8 +189,8 @@ endforeach()
 
 # Feature 5 §11.2 (M3), the send pipeline at W = 4: nonce uniqueness over 60 s
 # (testhooks log); against both stock peers, a rekey while TCP saturates both
-# ways with StealAlways (label slow: over 2 minutes), and no more inner
-# reordering than at W = 1.
+# ways with StealAlways (label slow: over 2 minutes), and no inner TCP segment
+# going backwards at the TUN at W = 1 or 4 (testhooks check, decision 0060).
 add_test(NAME NetnsPipeline.w4.kernel.nonce COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh nonce kernel styx)
 set_tests_properties(NetnsPipeline.w4.kernel.nonce PROPERTIES
     LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
@@ -204,7 +204,7 @@ foreach(impl kernel wggo)
     add_test(NAME NetnsPipeline.w4.${impl}.ofo COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ofo ${impl} styx)
     set_tests_properties(NetnsPipeline.w4.${impl}.ofo PROPERTIES
         LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
-        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4")
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endforeach()
 
 # Feature 3 §11.3 (M2): lost handshake at rekey. The rekey matrix's stream

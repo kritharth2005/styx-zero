@@ -64,7 +64,7 @@ if(NOT STYX_NETNS_TEST_HOOKS)
     return()
 endif()
 
-add_library(styx_test_hooks STATIC hooks.cpp faults.cpp)
+add_library(styx_test_hooks STATIC hooks.cpp faults.cpp flow_order.cpp)
 styx_target_defaults(styx_test_hooks)
 target_link_libraries(styx_test_hooks PUBLIC styx_session_faults styx::crypto styx_engine_faults)
 

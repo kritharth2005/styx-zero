@@ -84,6 +84,28 @@ TEST(InflightTableTest, AnyRetirableSkipsDoneSlotsBehindOpenOnes)
     EXPECT_FALSE(t.any_retirable());
 }
 
+struct CountedJob {
+    u32 count = 0;
+};
+
+// 0060: the per-peer share counts packets, the filling job's included.
+TEST(InflightTableTest, OpenPacketsForSumsOnlyThatPeersOpenJobs)
+{
+    InflightTable<CountedJob> t;
+    auto const a = must(t.open(1, CountedJob{.count = 5}));
+    auto const b = must(t.open(2, CountedJob{.count = 7}));
+    auto const c = must(t.open(1, CountedJob{.count = 1}));
+    EXPECT_EQ(t.open_packets_for(1), 6U);
+    EXPECT_EQ(t.open_packets_for(2), 7U);
+    t.job(c).count = 4; // still filling
+    EXPECT_EQ(t.open_packets_for(1), 9U);
+    t.complete(a);
+    t.complete(b);
+    EXPECT_EQ(t.retire([](u32, CountedJob const&) {}), 2U);
+    EXPECT_EQ(t.open_packets_for(1), 4U);
+    EXPECT_EQ(t.open_packets_for(2), 0U);
+}
+
 TEST(InflightTableTest, FullTableRefusesThenReusesRetiredSlots)
 {
     Table t;

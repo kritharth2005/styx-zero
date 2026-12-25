@@ -128,6 +128,7 @@ constexpr u32 no_dest = ~u32{0};
 constexpr usize gso_max_bytes = 65507;
 constexpr usize gso_max_segments = 64;
 static_assert(gso_max_segments <= tx_job_max && batch <= tx_job_max, "a send job holds either");
+static_assert(tx_slots == rx_slots, "one per-peer slot share for both tables (0060)");
 // Where a TUN read with the virtio-net header starts in a Large buffer: the
 // inner packet then sits at the headroom, like a Small buffer's.
 constexpr usize vnet_read_at = rt::headroom - io::vnet::size;
@@ -165,6 +166,9 @@ public:
             return;
         }
         c_.tun_writes.add();
+#if STYX_FAULT_POINTS
+        tun_fault_point(pieces);
+#endif
         if (pieces.size() > 1) {
             c_.tun_coalesced.add();
         }
@@ -714,17 +718,21 @@ private:
     // its helpers, then loses the packets, so a stalled helper delays only its
     // own peer (0058). drain(take): run own queued jobs if `take`, then retire.
     template <typename Table, typename Drain>
-    [[nodiscard]] bool make_room(Table const& table, u32 peer, u32& stalled,
-                                 Drain const& drain) noexcept
+    [[nodiscard]] bool make_room(Table const& table, u32 peer, u32& stalled, usize packets,
+                                 Counter& dropped, Drain const& drain) noexcept
     {
-        if (table.open_for(peer) >= peer_cap_) {
+        // 0060: a share in packets, and at most 3/4 of the slots, so others keep some.
+        auto const at_share = [&] {
+            return table.open_packets_for(peer) >= packets || table.open_for(peer) >= peer_slots_;
+        };
+        if (at_share()) {
             drain(true);
             // Waited once already: drop until its helper catches up.
             i64 const until = peer == stalled ? 0 : rt::clock_now().ns + peer_wait_ns;
-            while (table.open_for(peer) >= peer_cap_) {
+            while (at_share()) {
                 if (rt::clock_now().ns > until) {
                     stalled = peer;
-                    counters().inflight_peer_full.add();
+                    dropped.add();
                     return false;
                 }
                 drain(false);
@@ -752,7 +760,8 @@ private:
             }
             retire_rx();
         };
-        if (!make_room(rxp_.table, peer, stalled_peer_, drain)) {
+        if (!make_room(rxp_.table, peer, stalled_peer_, rx_peer_packets_,
+                       counters().inflight_peer_full, drain)) {
             return false;
         }
         auto const s = rxp_.table.open(peer, RxJob{});
@@ -896,7 +905,8 @@ private:
             }
             retire_tx();
         };
-        if (!make_room(txp_.table, p, tx_stalled_peer_, drain)) {
+        if (!make_room(txp_.table, p, tx_stalled_peer_, tx_peer_packets_,
+                       counters().tx_inflight_peer_full, drain)) {
             for (usize k = 0; k < bufs; ++k) {
                 pool_.free(buf_of(k));
             }
@@ -1149,6 +1159,10 @@ private:
             auto const w = os::write_packet(slot_.tun.get(), d.packet);
             if (!w || !*w) {
                 counters().tun_write_drop.add();
+#if STYX_FAULT_POINTS
+            } else {
+                tun_fault_point(std::array{std::span<u8 const>(d.packet)});
+#endif
             }
             release(d.buf);
         }
@@ -1938,7 +1952,10 @@ private:
     RxPipe& rxp_ = slot_.rx;
     bool offload_ = rt_.workers > 1 || forced_pipeline(); // else every job runs inline
     // Slots one peer may hold while helpers have its jobs (0058, 0059).
-    usize peer_cap_ = rt_.workers > 1 ? rx_slots / 4 : rx_slots;
+    // 0060 (provisional): 0059's share of 8 full jobs per table, counted in packets.
+    usize rx_peer_packets_ = rt_.workers > 1 ? rx_slots / 4 * rx_job_min : ~usize{0};
+    usize tx_peer_packets_ = rt_.workers > 1 ? tx_slots / 4 * tx_job_max : ~usize{0};
+    usize peer_slots_ = rt_.workers > 1 ? rx_slots / 4 * 3 : rx_slots;
     u32 stalled_peer_ = no_peer; // timed out at its share; drops without waiting
     u32 rx_open_ = no_slot;      // the job stage 1 is filling
     u32 rx_open_peer_ = no_peer;

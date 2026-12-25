@@ -57,6 +57,10 @@ bool apply_hook(std::string_view a, Value const& value, Number const& number, Ho
         h.nonce_log = std::string(value("a file"));
         return true;
     }
+    if (a == "--test-flow-order") {
+        h.flow_order = true;
+        return true;
+    }
     if (a == "--test-wedge-for-ms") {
         h.wedge_for_ms = number("milliseconds");
         return true;

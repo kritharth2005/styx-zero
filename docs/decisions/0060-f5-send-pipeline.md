@@ -1,11 +1,11 @@
 # 0060: Feature 5 M3, the send pipeline
 
-**Status:** built, 2026-12-26. Two gate items are open, both the owner's
-call, so the tests are unchanged:
-1. The reordering test (§11.2) fails its strict rule now and then, on
-   noise that the pre-pipeline engine shows too. A rule is proposed below.
-2. Two StealAlways rekey runs lost packets to the per-peer share drop
-   (0058, 0059). The M2 build loses them too.
+**Status:** built, 2026-12-26. Two follow-ups are recorded at the end:
+1. **Reordering test (owner, 2026-12-25 21:06Z):** "Direct check at the
+   tunnel". Built.
+2. **Per-peer share in packets:** chosen by the coordinator while the owner
+   was away. It refines the provisional A1 drop rule (0058, 0059), so it is
+   **provisional, not yet confirmed by the owner**. Built.
 
 ## What was built
 
@@ -53,8 +53,8 @@ through the deque, so the helper path is tested.
 
 | Item | Test | Result |
 |---|---|---|
-| Every netns test, also with StealAlways | `ctest -L netns`, 112 tests | 110 pass; 2 StealAlways rekey runs fail, see below |
-| Bulk TCP both ways, no added reordering | `NetnsPipeline.w4.{kernel,wggo}.ofo` | wireguard-go: 0 and 0. Kernel: passed in the suite run, fails the strict rule in some runs, see below |
+| Every netns test, also with StealAlways | `ctest -L netns`, 112 tests | 110 pass; the 2 StealAlways rekey failures are fixed by follow-up 2 |
+| Bulk TCP both ways, no added reordering | `NetnsPipeline.w4.{kernel,wggo}.ofo` | pass with the direct check (follow-up 1) |
 | Rekey under saturating TCP, StealAlways | `NetnsPipeline.w4.{kernel,wggo}.rekey-load` | pass, zero keypair drops |
 | Nonce uniqueness, 60 s at W = 4 | `NetnsPipeline.w4.kernel.nonce` | pass: 173,935 blocks, 3,356,083 packets, no overlap |
 | 0048's three tests with StealAlways | `NetnsSteal.w{1,2}.kernel.*` | pass |
@@ -69,7 +69,7 @@ through the deque, so the helper path is tested.
 - clang-tidy (with fault points and without) and clang-format are clean on
   the changed files.
 
-## Reordering: the strict rule fails on noise
+## Reordering: the first rule failed on noise
 
 The test counts `TcpExtTCPOFOQueue` on each receiver during bulk TCP both
 ways, at W = 1 and then at W = 4. It fails if W = 4 reads more than W = 1.
@@ -100,7 +100,7 @@ same spread. So the count comes from the kernel and veth path, not from the
 engine. Over all 9 runs of today's engine the median difference is +3.
 That is inside the F4 spread of −7 to +5.
 
-**Proposed rule (owner's call):** 5 paired runs (W = 1, then W = N). Fail
+**Proposed rule (not chosen):** 5 paired runs (W = 1, then W = N). Fail
 if the median of the paired differences exceeds 10, which is about 6% of
 the ~170 floor and above the largest F4 difference of 7. A one-sided sign
 test alone would not do: 5 of 5 positive has p = 0.03, and today's first 5
@@ -146,3 +146,72 @@ Options for the owner:
 
 I recommend 1: it keeps the drop rule as built and fixes the mismatch
 between StealAlways and the slot share.
+
+## Follow-up 1: the direct reordering check (owner's choice)
+
+The testhooks engine checks the order of each inner TCP flow where the
+engine writes it to the TUN (`--test-flow-order`, `flow_order.cpp`). The
+fault point `tun_fault_point` sits after each successful TUN write. It
+exists only in the fault-point build (invariant 11).
+
+- The check tracks each flow's highest written sequence number and the
+  gaps below it.
+- A segment that fills a gap **went backwards** if its IPv4 ID is older
+  than the newest ID the flow has had. A newer ID means the sender resent
+  it after a loss (a **refill**). Linux gives every TCP segment, resends
+  included, the next ID of its socket.
+- A coalesced write of k segments carries IDs id to id + k − 1.
+- IPv6 has no ID, so an IPv6 segment counts as untracked, which fails the
+  test. The netns tests are IPv4 inside.
+
+`ofo` now passes when, at W = 1 and at W = 4, `backwards` is 0, `untracked`
+is 0 and at least one segment was seen. TCPOFOQueue is still logged.
+
+| Run | backwards | refills | TCPOFOQueue at A |
+|---|---|---|---|
+| kernel, W = 1 (4 runs) | 0 | 8 to 11 | 164 to 172 |
+| kernel, W = 4 (4 runs) | 0 | 7 to 8 | 164 to 168 |
+| wireguard-go, W = 1 and 4 | 0 | 0 | 0 |
+| kernel, W = 1, netem `reorder 90% 50%` on B's veth | **538** (fails, as it should) | 0 | 1,357 |
+
+So the ~170 TCPOFOQueue against the kernel comes from losses and the
+resends after them, not from reordering. The first version, without the ID
+rule, counted 3 such refills as backwards at W = 1.
+
+The check sees the receive side only. Send-side order shows in B's
+TCPOFOQueue, which was 0 in every run. A send-order check (counters leave
+each keypair in increasing order at stage 3) would be the exact form, if
+the owner wants it.
+
+## Follow-up 2: the per-peer share in packets (provisional)
+
+0059's share was 8 slots per peer. StealAlways makes every job one packet,
+so 8 slots held 8 packets, and the StealAlways rekey runs dropped packets
+at 10,000 to 20,000 pps (see above). Test builds must run the release
+logic, so a StealAlways-only rule was ruled out. Built instead, in every
+build:
+
+- A peer at W > 1 may open a job while its open jobs hold fewer than
+  **256 packets on receive** (8 × J_min) or **512 on send** (8 × 64, a
+  GSO message per job): 0059's capacity of 8 full jobs, counted in packets
+  (`InflightTable::open_packets_for`).
+- The receive figure was the coordinator's choice. I chose the send
+  figure: 256 on send, about 5 GSO jobs, dropped 272 packets in one of 12
+  W = 4 flows.
+- A peer also may not hold more than 24 of the 32 slots. With one-packet
+  jobs, a peer with a stalled helper could otherwise fill the table, and
+  the done slots behind its stalled one would hold the other peers up
+  (§11.3).
+- W = 1 has no share, as before.
+- New counter `tx_inflight_peer_full` separates send drops from receive
+  drops (`inflight_peer_full`).
+
+| Check | Result |
+|---|---|
+| New unit test `InflightTableTest.OpenPacketsForSumsOnlyThatPeersOpenJobs` | pass |
+| StealAlways rekey, W = 2 wireguard-go and W = 4 kernel, forced to 20,000 pps, 2 rounds | 0 lost in all 4 (stream and window) |
+| W = 4 normal load, release, 24 flows of 10 s | 0 drops on either side |
+| Stall test, plain and SCHED_IDLE, 4 rounds plus 1 | plain 4 of 5 (one failure, the known flake of 0059), idle 5 of 5 |
+
+The forced rate came from a scratch copy of `run.sh` with
+`STYX_REKEY_RATE`. The test itself is unchanged and still calibrates.

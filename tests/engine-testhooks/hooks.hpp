@@ -47,6 +47,9 @@ struct HookOptions {
     // --test-nonce-log FILE: every sealed counter block (keypair index, first
     // counter, count), written to FILE when the engine stops (Feature 5 §11.2).
     std::optional<std::string> nonce_log;
+    // --test-flow-order: check each inner TCP flow's order at the TUN write and
+    // log a flow-order summary line when the engine stops (decision 0060).
+    bool flow_order = false;
 };
 
 struct SplitArgs {
@@ -64,6 +67,10 @@ bool arm_faults(HookOptions const& hooks) noexcept;
 // After engine::run returns: the nonce log to its file, and one summary line.
 // False if it could not be written or did not hold every block.
 bool write_nonce_log(HookOptions const& hooks) noexcept;
+
+// The flow-order check (flow_order.cpp): arm before engine::run; report after.
+void arm_flow_order(HookOptions const& hooks) noexcept;
+void report_flow_order() noexcept;
 
 // The system's randomness, except that the first 32-byte draw (the first
 // initiation's ephemeral) can be fixed.

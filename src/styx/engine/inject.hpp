@@ -13,6 +13,8 @@
 
 #include "styx/core/types.hpp"
 
+#include <span>
+
 namespace styx::engine {
 
 // The handshake thread's steps, in the order one handshake meets them.
@@ -42,6 +44,8 @@ extern bool steal_always; // NOLINT(*-avoid-non-const-global-variables): test sw
 void steal_fault_point(u32 owner, u32 peer) noexcept;
 // Feature 5 §11.2: `count` packets sealed under keypair `index` from counter `first`.
 void nonce_fault_point(u32 index, u64 first, u32 count) noexcept;
+// Feature 5 §11.2 (0060): one packet written to the TUN, in pieces (one GSO write).
+void tun_fault_point(std::span<std::span<u8 const> const> pieces) noexcept;
 #endif
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
