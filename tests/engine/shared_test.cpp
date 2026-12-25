@@ -123,5 +123,19 @@ TEST(TickTest, TicksCompareAcrossWrap)
     EXPECT_EQ(time_of_tick(now, 1000).ns, now.ns);
 }
 
+// Decision 0048 (VM check bug 1): the first send after a receive replaces
+// the never_tick start value, so the stale rule can see it.
+TEST(TickTest, FirstSendAfterReceiveReplacesNever)
+{
+    MonoTime const start{i64{1000} << rt::timer_tick_shift};
+    u32 const never = never_tick(start);
+    u32 const t = tick_of(start);
+    EXPECT_TRUE(restarts_tx_first(never, never, t + 1));  // nothing received yet
+    EXPECT_TRUE(restarts_tx_first(never, t + 5, t + 6));  // received, then sent
+    EXPECT_FALSE(restarts_tx_first(t + 6, t + 5, t + 7)); // still the first since rx
+    EXPECT_TRUE(restarts_tx_first(t + 6, t + 8, t + 9));  // a receive since
+    EXPECT_TRUE(restarts_tx_first(t + 5, t + 5, t + 6));  // same tick as the receive
+}
+
 } // namespace
 } // namespace styx::engine

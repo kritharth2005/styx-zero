@@ -26,8 +26,8 @@ and later features are not built ahead of the current one.
 |---|---|---|
 | 1 | Wire protocol and cryptographic sessions | done ([spec](features/01-wire-protocol-and-sessions.md)) |
 | 2 | Engine runtime skeleton: threads, timer wheel, buffer pool, receive steering, crash-only startup, release audit | done ([spec](features/02-engine-runtime-skeleton.md)) |
-| 3 | Peer lifecycle and timers: connect, rekey, retry, keepalive, dead-peer detection, cancellation, roaming | in progress |
-| 4 | Data-plane I/O: TUN offloads, UDP GSO/GRO, segmenter and coalescer, socket buffers, drop accounting | designed |
+| 3 | Peer lifecycle and timers: connect, rekey, retry, keepalive, dead-peer detection, cancellation, roaming | done ([spec](features/03-peer-lifecycle-and-timers.md)) |
+| 4 | Data-plane I/O: TUN offloads, UDP GSO/GRO, segmenter and coalescer, socket buffers, drop accounting | done ([spec](features/04-data-plane-io.md)) |
 | 5 | Parallel crypto pipeline and peer index | not designed yet |
 | 6 | MTU and path MTU discovery | not designed yet |
 | 7 | Kill switch, routing and DNS | not designed yet |

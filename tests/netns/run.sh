@@ -695,6 +695,64 @@ roam() {
         fail "the owner worker $owner received no data"
 }
 
+# VM check bug 1: a responder that only learned its peer's endpoint. The
+# peer forgets the session; the engine's unanswered data must rehandshake
+# to the learned endpoint after about 15 s (Feature 3 stale rule).
+stale_learned() {
+    [[ -n $engine && $impl == kernel ]] || fail "stale-learned runs in engine mode against kernel WireGuard"
+    start_styx
+    inB ping -q -n -c 1 -W 5 10.77.0.1 >/dev/null || fail "first ping from the stock initiator"
+    wait_for ' promoted'
+    # The stock side forgets the session and has no endpoint to initiate to.
+    inB ip link del "$wgif"
+    inB ip link add "$wgif" type wireguard
+    inB wg set "$wgif" private-key "$work/stock.key" listen-port 51820 \
+        peer "$styx_pub" preshared-key "$work/psk" allowed-ips 10.77.0.1/32
+    inB ip addr add 10.77.0.2/24 dev "$wgif"
+    inB ip link set "$wgif" mtu "$mtu" up
+    local t0=$SECONDS i
+    for ((i = 0; i < 40; i++)); do
+        inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 && break
+    done
+    ((i < 40)) || fail "the engine never rehandshook to its learned endpoint in 40 s"
+    log "engine got through again after $((SECONDS - t0)) s"
+}
+
+# VM check bug 2: an underlay MTU below the outer packet size. GSO sends
+# must fall back to datagrams the kernel can fragment.
+small_underlay() {
+    [[ -n $engine ]] || fail "small-underlay runs in engine mode"
+    inA ip link set "$vA" mtu 1280
+    inB ip link set "$vB" mtu 1280
+    start_styx --endpoint 192.0.2.2:51820
+    ping_ok "$nsA" 10.77.0.2 $((mtu - 28))
+    ping_ok "$nsB" 10.77.0.1 $((mtu - 28))
+    bulk_tcp "$nsB" 10.77.0.2 7105 3 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 7106 3 # B sends
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $?"
+    log "small-underlay: tx_gso_mtu_splits=$(sum_field "$work/styx.log" tx_gso_mtu_splits) bytes: $(cut -d' ' -f1 "$work"/bulk-710[56].out | tr '\n' ' ')"
+    if grep -E ' drop what=udp_send_error' "$work/styx.log" >&2; then fail "sends failed under a 1280-byte underlay"; fi
+}
+
+# VM check bug 3: the TUN interface deleted under a running engine. The
+# workers must not spin; the engine stops with a failure for systemd.
+tun_deleted() {
+    [[ -n $engine ]] || fail "tun-deleted runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820
+    ping_ok "$nsA" 10.77.0.2
+    inA ip link del "$tun"
+    local i rc=0
+    for ((i = 0; i < 50; i++)); do
+        [[ -d /proc/$styx_pid ]] || break
+        sleep 0.1
+    done
+    [[ ! -d /proc/$styx_pid ]] || fail "the engine still runs 5 s after its TUN was deleted"
+    wait "$styx_pid" || rc=$?
+    ((rc == 1)) || fail "the engine exited $rc after losing its TUN, not 1"
+    grep -E 'stopping: styx-w[0-9]+ lost its TUN queue' "$work/styx.log" >&2 || fail "no log line for the lost TUN"
+}
+
 # Background pings both ways, 50 per second each, for the M4 scenarios'
 # "during traffic"; replies are not checked.
 background_pings() {
@@ -1302,6 +1360,9 @@ lost-handshake)
     ;;
 transcript) transcript ;;
 roam) roam ;;
+stale-learned) stale_learned ;;
+small-underlay) small_underlay ;;
+tun-deleted) tun_deleted ;;
 crashloop) crashloop ;;
 sigterm) sigterm ;;
 wedge) wedge ;;

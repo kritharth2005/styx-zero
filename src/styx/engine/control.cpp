@@ -13,6 +13,7 @@
 #include "styx/lifecycle/constants.hpp"
 #include "styx/lifecycle/events.hpp"
 #include "styx/os/epoll.hpp"
+#include "styx/os/error.hpp"
 #include "styx/os/poll.hpp"
 #include "styx/os/rtnl.hpp"
 #include "styx/os/sd_notify.hpp"
@@ -202,6 +203,9 @@ public:
             }
             MonoTime const now = rt::clock_now();
             drain_rings(now);
+            if (auto const code = tun_lost()) {
+                return *code;
+            }
             wheel_.advance(now);
             // Sleep only if every ring is still empty after announcing it.
             bool idle = rt_.handshake_results->empty_before_sleep();
@@ -278,6 +282,22 @@ private:
         }
         log({*signo == SIGTERM ? "stopping on SIGTERM" : "stopping on SIGINT"});
         return exit_ok;
+    }
+
+    // Decision 0048: a worker's TUN queue failed, so packets can no longer
+    // flow; stop with a failure for systemd to restart the engine.
+    std::optional<int> tun_lost() noexcept
+    {
+        for (auto const& w : rt_.worker_slots) {
+            int const code = w->tun_lost.load(std::memory_order_acquire);
+            if (code != 0) {
+                os::Error const e{.call = "read tun", .code = code};
+                log({"stopping: styx-w", Num(w->id),
+                     " lost its TUN queue (read tun: ", os::describe(e), ")"});
+                return exit_failure;
+            }
+        }
+        return std::nullopt;
     }
 
     void drain_rings(MonoTime now) noexcept
@@ -631,6 +651,8 @@ void log_summary(Runtime const& rt) noexcept
                                      Num(c.tx_gso_messages.get()),
                                      " tx_gso_fallbacks=",
                                      Num(c.tx_gso_fallbacks.get()),
+                                     " tx_gso_mtu_splits=",
+                                     Num(c.tx_gso_mtu_splits.get()),
                                      " vnet_bad=",
                                      Num(c.vnet_bad.get()),
                                      " inner_bad=",
