@@ -7,8 +7,10 @@
 #include "styx/engine/config.hpp"
 #include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/runtime.hpp"
+#include "styx/engine/rx_pipeline.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/engine/wake.hpp"
+#include "styx/engine/ws_deque.hpp"
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
@@ -47,6 +49,11 @@
 #include <vector>
 
 namespace styx::engine {
+
+#if STYX_FAULT_POINTS
+bool steal_always = false; // NOLINT(*-avoid-non-const-global-variables): test switch
+#endif
+
 namespace {
 
 using rt::BufId;
@@ -61,6 +68,36 @@ constexpr u64 tag_tun = 1;
 constexpr u64 tag_bell = 2;
 constexpr u32 no_peer = ~u32{0};
 constexpr u32 none = ~u32{0}; // end of a staged list
+constexpr u32 no_slot = ~u32{0};
+constexpr i64 peer_wait_ns = 50'000; // a peer at its slot share waits this long (0058)
+
+// Feature 5 §3, §4: J_min and T, or StealAlways's 1 and 0 (testhooks).
+[[nodiscard]] usize job_min() noexcept
+{
+#if STYX_FAULT_POINTS
+    if (steal_always) {
+        return 1;
+    }
+#endif
+    return rx_job_min;
+}
+[[nodiscard]] usize waiting_max() noexcept
+{
+#if STYX_FAULT_POINTS
+    if (steal_always) {
+        return 0;
+    }
+#endif
+    return rx_waiting_max;
+}
+[[nodiscard]] bool forced_pipeline() noexcept
+{
+#if STYX_FAULT_POINTS
+    return steal_always;
+#else
+    return false;
+#endif
+}
 
 // One datagram waiting in the send batch: 12 bytes, written once per
 // packet. Every datagram starts at tx_offset in its buffer, and its
@@ -246,6 +283,7 @@ private:
     u32 free_ = none;
 };
 
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): one per worker; grouped by use
 class Worker {
 public:
     ~Worker() = default;
@@ -260,6 +298,7 @@ public:
         , pool_(std::move(pool))
         , epoll_(std::move(epoll))
         , staging_(r.peers->size(), std::max<usize>(1, r.pool_small / 4))
+        , refs_(static_cast<usize>(r.pool_small) + r.pool_large, 0)
     {
         // The batch headers' fixed fields, set once (decision 0027): per
         // packet only the buffer address, and on receive the name length
@@ -307,7 +346,12 @@ public:
     {
         std::array<epoll_event, 4> ev{};
         while (!rt_.stopping.load(std::memory_order_acquire)) {
-            auto const n = epoll_.wait(ev, wait_timeout_ms());
+            // Feature 5 §4: announce the sleep, then look for jobs helpers
+            // finished; a helper that finishes later sees the flag and rings.
+            rxp_.sleeping.store(true, std::memory_order_seq_cst);
+            bool const busy = stole_ || rxp_.table.any_done();
+            auto const n = epoll_.wait(ev, busy ? 0 : wait_timeout_ms());
+            rxp_.sleeping.store(false, std::memory_order_relaxed);
             STYX_ASSERT(n.has_value());
             bool udp_in = false;
             bool udp_out = false;
@@ -332,10 +376,12 @@ public:
                 session::RcuReadLock const lock;
                 endpoint_cache_peer_ = no_peer;
                 rx_peer_ = no_peer;
+                in_peer_ = no_peer;
                 if (udp_out) {
                     flush_sends();
                 }
                 serve(udp_in && !udp_paused_, tun_in && !tun_paused_ && tx_n_ == 0);
+                retire_rx();
                 flush_tun();
                 flush_sends();
                 if (bell) {
@@ -343,10 +389,13 @@ public:
                     retry_staged();
                     flush_sends();
                 }
+                stole_ = offload_ && steal_one();
+                hold_for_open_jobs();
             }
             update_interest();
             slot_.heartbeat.beats.add();
         }
+        stop_rx();
     }
 
 private:
@@ -414,6 +463,7 @@ private:
         for (usize i = 0; i < got; ++i) {
             on_datagram(i);
         }
+        end_drain();
         for (usize i = got; i < k; ++i) {
             pool_.free(rx_buf_.at(i));
         }
@@ -432,7 +482,7 @@ private:
             pool_.free(b);
             return;
         }
-        on_single(b, std::span<u8>(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len),
+        on_buffer(b, std::span<u8>(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len), m.msg_len,
                   rx_addr_.at(i));
     }
 
@@ -479,6 +529,7 @@ private:
         for (usize i = 0; i < got; ++i) {
             taken += on_gro_message(i);
         }
+        end_drain();
         for (usize i = got; i < k; ++i) {
             pool_.free(rx_buf_.at(i));
             pool_.free(gro_large_.at(i));
@@ -507,14 +558,12 @@ private:
         if (g == 0 || g >= len) {
             g = len;
         }
-        BufId const b = small;
         auto* at = static_cast<u8*>(gro_iov_.at(i).at(0).iov_base);
         if (len <= rx_room) {
             pool_.free(large);
             if (g == len) {
                 // The common case without GRO merging: as before.
-                std::span<u8> const d(at, len);
-                on_single(b, d, rx_addr_.at(i));
+                on_buffer(small, std::span<u8>(at, len), len, rx_addr_.at(i));
                 return 1;
             }
         }
@@ -524,9 +573,7 @@ private:
             counters().rx_gro_segments.add(segs);
         }
         if (len <= rx_room) {
-            if (!on_gro_datagrams(b, std::span<u8>(at, len), g, rx_addr_.at(i))) {
-                pool_.free(b);
-            }
+            on_buffer(small, std::span<u8>(at, len), g, rx_addr_.at(i));
             return segs;
         }
         // Datagrams wholly in the Small part are served there; only the one that
@@ -535,71 +582,51 @@ private:
         usize const in_small = rx_room / g * g;
         std::ranges::copy(std::span<u8 const>(at, rx_room).subspan(in_small),
                           std::span<u8>(whole, rx_room).subspan(in_small).begin());
-        bool const kept_small =
-            in_small != 0 &&
-            on_gro_datagrams(small, std::span<u8>(at, in_small), g, rx_addr_.at(i));
-        bool const kept_large =
-            on_gro_datagrams(large, std::span<u8>(whole, len).subspan(in_small), g, rx_addr_.at(i));
-        if (!kept_small) {
+        if (in_small != 0) {
+            on_buffer(small, std::span<u8>(at, in_small), g, rx_addr_.at(i));
+        } else {
             pool_.free(small);
         }
-        if (!kept_large) {
-            pool_.free(large);
-        }
+        on_buffer(large, std::span<u8>(whole, len).subspan(in_small), g, rx_addr_.at(i));
         return segs;
     }
 
-    // The `g`-byte datagrams of `all`, in buffer `b`; holds `b` and returns true
-    // if a packet in it waits for the TUN flush.
-    bool on_gro_datagrams(BufId b, std::span<u8> all, usize g, sockaddr_in6 const& from) noexcept
+    // The `g`-byte datagrams of `all`, in buffer `b`. Jobs and the TUN flush
+    // take references to `b`; it is freed when the last one goes.
+    void on_buffer(BufId b, std::span<u8> all, usize g, sockaddr_in6 const& from) noexcept
     {
-        bool kept = false;
+        ref(b) = 1;
+        if (all.empty()) {
+            counters().malformed.add();
+        }
         for (usize off = 0; off < all.size(); off += g) {
             std::span<u8> const d = all.subspan(off, std::min(g, all.size() - off));
             auto const type = proto::classify(d);
             if (!type) {
                 counters().malformed.add();
-                continue;
-            }
-            if (*type != proto::MessageType::data) {
+            } else if (*type != proto::MessageType::data) {
                 to_handshake(d, from);
-                continue;
+            } else {
+                on_data(b, d, from);
             }
-            kept = on_data(b, d, from) || kept;
         }
-        if (kept) {
-            hold(b);
-        }
-        return kept;
+        release(b);
     }
 
-    // One datagram alone in buffer `b`.
-    void on_single(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
+    [[nodiscard]] u16& ref(BufId b) noexcept
     {
-        auto const type = proto::classify(d);
-        if (!type) {
-            counters().malformed.add();
-            pool_.free(b);
-            return;
-        }
-        if (*type != proto::MessageType::data) {
-            to_handshake(d, from);
-            pool_.free(b);
-            return;
-        }
-        if (!on_data(b, d, from)) {
-            pool_.free(b);
-        } else if (vnet_) {
-            hold(b); // without vnet_ the buffer went to deliver_
-        }
+        usize const i = b.size_class() == SizeClass::small ? b.slot() : rt_.pool_small + b.slot();
+        STYX_ASSERT(i < refs_.size());
+        return refs_[i]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): checked
     }
 
-    // A buffer holding packets offered to the coalescer, freed after the
-    // TUN flush.
-    void hold(BufId b) noexcept
+    void release(BufId b) noexcept
     {
-        STYX_ASSERT(held_n_ < held_.size()); // at most two per receive, receives <= batch
-        held_.at(held_n_++) = b;
+        u16& r = ref(b);
+        STYX_ASSERT(r > 0);
+        if (--r == 0) {
+            pool_.free(b);
+        }
     }
 
     void to_handshake(std::span<u8 const> d, sockaddr_in6 const& from) noexcept
@@ -625,29 +652,236 @@ private:
         }
     }
 
-    // One data message in buffer `b`. True if a packet waits for the TUN
-    // flush (deliver_ or the caller then keeps `b`); false: free `b`.
-    [[nodiscard]] bool on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
+    // --- the receive pipeline (Feature 5 §2 to §5) -------------------------
+
+    // Stage 1 for one data message in buffer `b`: steps 2 to 5, then into its
+    // peer's open job. A known replay or a forged index costs no AEAD.
+    void on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
     {
-        auto const rx = sessions().decrypt(d, now_);
+        auto const rx = sessions().prepare(d, now_);
         if (!rx) {
             counters().rx_drop.at(static_cast<usize>(rx.error())).add();
-            return false;
+            return;
         }
-        PeerId const peer = rx->keypair->peer;
-        // A GRO batch is nearly always one peer: look it up once (0046).
-        if (rx_peer_ != static_cast<u32>(peer)) {
-            rx_peer_ = static_cast<u32>(peer);
-            rx_owned_ = peers().immutable(peer).owner == slot_.id;
-            rx_act_ = &peers().activity(peer);
+        auto const peer = static_cast<u32>(rx->keypair->peer);
+        if (in_peer_ != peer) {
+            in_peer_ = peer;
+            in_owned_ = peers().immutable(rx->keypair->peer).owner == slot_.id;
         }
         // §3: commit() runs only on the peer's owner. Steering makes this
         // hold; a packet that arrives elsewhere is dropped, never committed.
-        if (!rx_owned_) {
+        if (!in_owned_) {
             counters().misrouted.add();
-            return false;
+            return;
         }
-        auto const c = sessions().commit(*rx, now_);
+        // No helper to hand work to: open and commit now, as Feature 4 did (§1 rule 3).
+        if (!offload_) {
+            if (!session::SessionTable::open(*rx)) {
+                counters().rx_drop.at(static_cast<usize>(session::RxDrop::auth_failed)).add();
+            } else if (commit_one(b, *rx, from)) {
+                ++ref(b);
+            }
+            return;
+        }
+        if (rx_open_ != no_slot && rx_open_peer_ != peer) {
+            close_job();
+        }
+        if (rx_open_ == no_slot && !open_job(peer)) {
+            return;
+        }
+        RxJob& j = rxp_.table.job(rx_open_);
+        u32 const i = j.count++;
+        rxp_.items.at(rx_open_).at(i) = RxItem{.rx = *rx};
+        item_buf_.at(rx_open_).at(i) = b;
+        // A GRO batch's datagrams share one source: store it once per job.
+        if (&from != last_from_) {
+            last_from_ = &from;
+            slot_src_.at(rx_open_).at(src_n_++) = from;
+        }
+        item_src_.at(rx_open_).at(i) = static_cast<u8>(src_n_ - 1);
+        ++ref(b);
+        if (j.count == job_min()) {
+            close_job();
+        }
+    }
+
+    // §5.1: a slot for `peer`'s next job; when all are busy, stage 1 waits.
+    // A peer at its share waits briefly for its helpers, then loses the packet,
+    // so a stalled helper delays only its own peer (0058).
+    [[nodiscard]] bool open_job(u32 peer) noexcept
+    {
+        if (rxp_.table.open_for(peer) >= peer_cap_) {
+            take_own();
+            retire_rx();
+            // Waited once already: drop until its helper catches up.
+            i64 const until = peer == stalled_peer_ ? 0 : rt::clock_now().ns + peer_wait_ns;
+            while (rxp_.table.open_for(peer) >= peer_cap_) {
+                if (rt::clock_now().ns > until) {
+                    stalled_peer_ = peer;
+                    counters().inflight_peer_full.add();
+                    return false;
+                }
+                retire_rx();
+            }
+        }
+        if (peer == stalled_peer_) {
+            stalled_peer_ = no_peer;
+        }
+        if (rxp_.table.full()) {
+            counters().inflight_full.add();
+            take_own();
+            retire_rx();
+            while (rxp_.table.full()) {
+                retire_rx(); // a helper holds the rest; it never blocks (§4)
+            }
+        }
+        auto const s = rxp_.table.open(peer, RxJob{});
+        STYX_ASSERT(s.has_value());
+        rx_open_ = *s;
+        rx_open_peer_ = peer;
+        last_from_ = nullptr;
+        src_n_ = 0;
+        return true;
+    }
+
+    // §3: small jobs, and every job when no helper exists, run inline now;
+    // others wait on this worker's deque, and a backlog rings one helper.
+    void close_job() noexcept
+    {
+        u32 const s = std::exchange(rx_open_, no_slot);
+        if (!offload_ || rxp_.table.job(s).count < job_min() || !rxp_.jobs().push(s)) {
+            run_rx_job(rxp_, s, false);
+            retire_rx();
+            return;
+        }
+        if (++rx_queued_ > waiting_max() && !backlog_) {
+            backlog_ = true;
+            wake_helper();
+        }
+    }
+
+    // The drain ended: close the open job, then run what no helper took.
+    void end_drain() noexcept
+    {
+        if (rx_open_ != no_slot) {
+            close_job();
+        }
+        take_own();
+        retire_rx();
+    }
+
+    void take_own() noexcept
+    {
+        while (auto const s = rxp_.jobs().take()) {
+            run_rx_job(rxp_, *s, false);
+        }
+        rx_queued_ = 0;
+        backlog_ = false;
+    }
+
+    // One sleeping worker's doorbell, the nearest after this one.
+    void wake_helper() noexcept
+    {
+        u32 const n = rt_.workers;
+        for (u32 k = 1; k < n; ++k) {
+            WorkerSlot const& w = rt_.worker((slot_.id + k) % n);
+            if (w.rx.sleeping.load(std::memory_order_relaxed)) {
+                w.doorbell.ring();
+                counters().doorbells_rung.add();
+                return;
+            }
+        }
+    }
+
+    // §4: one job from another worker's deque, starting at a rotating victim.
+    [[nodiscard]] bool steal_one() noexcept
+    {
+        u32 const n = rt_.workers;
+        for (u32 k = 0; k < n; ++k) {
+            u32 const v = (victim_ + k) % n;
+            if (v == slot_.id) {
+                continue;
+            }
+            WorkerSlot& w = rt_.worker(v);
+            u32 s = 0;
+            if (w.rx.jobs().steal(s) != WsDeque<u32>::Steal::taken) {
+                continue;
+            }
+#if STYX_FAULT_POINTS
+            steal_fault_point(v, static_cast<u32>(w.rx.items.at(s).at(0).rx.keypair->peer));
+#endif
+            run_rx_job(w.rx, s, true);
+            // One ring per backlog, not per job: the last job taken wakes the owner (0058).
+            if (w.rx.jobs().empty_seq_cst() && w.rx.sleeping.load(std::memory_order_seq_cst)) {
+                w.doorbell.ring();
+            }
+            counters().jobs_stolen.add();
+            slot_.heartbeat.beats.add();
+            victim_ = v;
+            return true;
+        }
+        victim_ = (victim_ + 1) % n;
+        counters().steal_attempts_empty.add();
+        return false;
+    }
+
+    // Stage 3: done slots in per-peer order, each packet committed in order.
+    void retire_rx() noexcept
+    {
+        rxp_.table.retire([this](u32 s, RxJob const& j) { retire_job(s, j); });
+    }
+
+    void retire_job(u32 s, RxJob const& j) noexcept
+    {
+        (j.stolen ? counters().jobs_offloaded : counters().jobs_inline).add();
+        for (u32 i = 0; i < j.count; ++i) {
+            RxItem const& it = rxp_.items.at(s).at(i);
+            BufId const b = item_buf_.at(s).at(i);
+            if (!it.ok) {
+                counters().rx_drop.at(static_cast<usize>(session::RxDrop::auth_failed)).add();
+                release(b);
+            } else if (!commit_one(b, it.rx, slot_src_.at(s).at(item_src_.at(s).at(i)))) {
+                release(b);
+            }
+        }
+    }
+
+    // §7 (orderly stop): no more input or stealing; finish this worker's jobs.
+    void stop_rx() noexcept
+    {
+        {
+            session::RcuReadLock const lock;
+            end_drain();
+            while (rxp_.table.open_count() > 0) {
+                retire_rx();
+            }
+            write_tun();
+        }
+        rx_hold_.reset();
+    }
+
+    // Open slots' keypairs must outlive this wakeup's read section (invariant 6).
+    void hold_for_open_jobs() noexcept
+    {
+        if (rxp_.table.open_count() == 0) {
+            rx_hold_.reset();
+        } else if (!rx_hold_) {
+            rx_hold_.emplace();
+        }
+    }
+
+    // §6.1 steps 7 to 13 for one opened packet. True if it waits for the TUN
+    // flush, holding its reference to `b`.
+    [[nodiscard]] bool commit_one(BufId b, session::RxPacket const& rx,
+                                  sockaddr_in6 const& from) noexcept
+    {
+        PeerId const peer = rx.keypair->peer;
+        // A GRO batch is nearly always one peer: look it up once (0046).
+        if (rx_peer_ != static_cast<u32>(peer)) {
+            rx_peer_ = static_cast<u32>(peer);
+            rx_act_ = &peers().activity(peer);
+        }
+        auto const c = sessions().commit(rx, now_);
         PeerActivity& act = *rx_act_;
         u32 const tick = tick_of(now_);
         if (c.authenticated) {
@@ -666,11 +900,14 @@ private:
         case CommitKind::deliver: {
             touch(act, act.last_data_rx, tick, peer, lifecycle::wake_rx);
             counters().rx_data.add();
+            if (release_n_ == release_.size() || deliver_n_ == deliver_.size()) {
+                write_tun();
+            }
             if (vnet_) {
                 // Feature 4 §4.2 and §6: to the coalescer, which writes it
                 // merged or alone, in order within its flow.
-                auto const at = static_cast<usize>(c.packet.data() - d.data());
-                std::span<u8> const p = d.subspan(at, c.packet.size());
+                auto const at = static_cast<usize>(c.packet.data() - rx.plaintext.data());
+                std::span<u8> const p = rx.plaintext.subspan(at, c.packet.size());
                 // One full parse per run of same-shaped packets (decision 0057).
                 auto h = io::parse_in_run(p, rx_run_);
                 if (!h) {
@@ -684,6 +921,7 @@ private:
                 } else {
                     tun_sink_.write(io::VnetHdr{}, std::array{std::span<u8 const>(p)});
                 }
+                release_.at(release_n_++) = b;
                 return true;
             }
             deliver_.at(deliver_n_++) = Delivery{.buf = b, .packet = c.packet};
@@ -737,12 +975,22 @@ private:
 
     void flush_tun() noexcept
     {
+        write_tun();
+        if (promoted_pending_) {
+            promoted_pending_ = false;
+            retry_staged();
+        }
+    }
+
+    // The packets committed so far, to the TUN; then their buffers' references go.
+    void write_tun() noexcept
+    {
         if (vnet_) {
             coalescer_.flush(tun_sink_);
-            for (usize i = 0; i < held_n_; ++i) {
-                pool_.free(held_.at(i));
+            for (usize i = 0; i < release_n_; ++i) {
+                release(release_.at(i));
             }
-            held_n_ = 0;
+            release_n_ = 0;
         }
         for (usize i = 0; i < deliver_n_; ++i) {
             Delivery const& d = deliver_.at(i);
@@ -750,13 +998,9 @@ private:
             if (!w || !*w) {
                 counters().tun_write_drop.add();
             }
-            pool_.free(d.buf);
+            release(d.buf);
         }
         deliver_n_ = 0;
-        if (promoted_pending_) {
-            promoted_pending_ = false;
-            retry_staged();
-        }
     }
 
     // --- send (§6 TUN) ---------------------------------------------------
@@ -1522,14 +1766,36 @@ private:
     rt::BufferPool pool_;
     os::Epoll epoll_;
     Staging staging_;
+    std::vector<u16> refs_; // per buffer: its receive, its packets in jobs or waiting for the TUN
     MonoTime now_{};
+
+    // Feature 5 receive pipeline (§2 to §5).
+    RxPipe& rxp_ = slot_.rx;
+    bool offload_ = rt_.workers > 1 || forced_pipeline(); // else every job runs inline
+    // Slots one peer may hold while helpers have its jobs (0058).
+    usize peer_cap_ = rt_.workers > 1 ? rx_slots / 2 : rx_slots;
+    u32 stalled_peer_ = no_peer; // timed out at its share; drops without waiting
+    u32 rx_open_ = no_slot;      // the job stage 1 is filling
+    u32 rx_open_peer_ = no_peer;
+    usize rx_queued_ = 0;   // jobs pushed since the deque was last emptied
+    bool backlog_ = false;  // a helper was rung for this backlog
+    u32 in_peer_ = no_peer; // stage 1's last peer, this wakeup
+    bool in_owned_ = false;
+    u32 victim_ = 0;
+    bool stole_ = false; // ran another worker's job: look for more before sleeping
+    std::array<std::array<BufId, rx_job_min>, rx_slots> item_buf_{};
+    std::array<std::array<sockaddr_in6, rx_job_min>, rx_slots> slot_src_{}; // a job's sources
+    std::array<std::array<u8, rx_job_min>, rx_slots> item_src_{};           // each packet's
+    sockaddr_in6 const* last_from_ = nullptr; // the open job's last source, this drain
+    usize src_n_ = 0;
+    std::optional<session::RcuReadLock> rx_hold_; // keeps open slots' keypairs across epoll_wait
 
     // Receive scratch.
     std::array<mmsghdr, batch> rx_msg_{};
     std::array<iovec, batch> rx_iov_{}; // NOLINT(misc-include-cleaner): see the include
     std::array<sockaddr_in6, batch> rx_addr_{};
     std::array<BufId, batch> rx_buf_{};
-    std::array<Delivery, batch> deliver_{};
+    std::array<Delivery, rx_slots * rx_job_min> deliver_{};
     usize deliver_n_ = 0;
     bool promoted_pending_ = false;
 
@@ -1551,8 +1817,7 @@ private:
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
     io::InnerRun rx_run_{}; // the last inner run seen; any value is safe (0057)
-    u32 rx_peer_ = no_peer; // on_data's last peer, this wakeup
-    bool rx_owned_ = false;
+    u32 rx_peer_ = no_peer; // commit_one's last peer, this wakeup
     PeerActivity* rx_act_ = nullptr;
 
     bool udp_paused_ = false;
@@ -1568,8 +1833,8 @@ private:
                (os::tun_offload::uso4 | os::tun_offload::uso6),
         .single_flags = 0}};
     TunSink tun_sink_{slot_.tun.get(), slot_.counters};
-    std::array<BufId, 2 * batch> held_{}; // buffers the coalescer's packets are in (0057)
-    usize held_n_ = 0;
+    std::array<BufId, rx_slots * rx_job_min> release_{}; // references the coalescer's packets hold
+    usize release_n_ = 0;
     std::array<mmsghdr, gro_batch> gro_msg_{};
     std::array<std::array<iovec, 2>, gro_batch> gro_iov_{}; // NOLINT(misc-include-cleaner)
     std::array<BufId, gro_batch> gro_large_{};

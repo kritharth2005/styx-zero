@@ -59,6 +59,18 @@ SplitArgs split_args(std::span<char* const> argv)
             out.hooks.null_aead = true;
             continue;
         }
+        if (a == "--test-steal-always") {
+            out.hooks.steal_always = true;
+            continue;
+        }
+        if (a == "--test-stall-peer") {
+            out.hooks.stall_peer = static_cast<u32>(number("a peer number"));
+            continue;
+        }
+        if (a == "--test-stall-ms") {
+            out.hooks.stall_ms = number("milliseconds");
+            continue;
+        }
         if (a == "--test-wedge-for-ms") {
             out.hooks.wedge_for_ms = number("milliseconds");
             continue;

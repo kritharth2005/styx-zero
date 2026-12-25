@@ -129,6 +129,64 @@ foreach(workers 1 2 4)
     endforeach()
 endforeach()
 
+# Feature 5 §11.2 (M2): the engine scenarios again with StealAlways (J_min = 1,
+# T = 0), so every receive job goes through the deque and helpers can take
+# it. Needs styx-engine-testhooks. W = 1 exercises the deque without helpers.
+set(_steal_env ${_env}
+    STYX_NETNS_ENGINE=$<TARGET_FILE:styx-engine-testhooks>
+    STYX_ALLOC_GUARD=$<TARGET_FILE:styx_alloc_guard>
+    STYX_ENGINE_STEAL_ALWAYS=1)
+foreach(workers 1 2 4)
+    foreach(impl kernel wggo)
+        foreach(case "basic styx" "basic stock" "cookie stock" "roam stock" "rekey styx")
+            separate_arguments(args UNIX_COMMAND "${case}")
+            list(GET args 0 scenario)
+            list(GET args 1 role)
+            set(name NetnsSteal.w${workers}.${impl}.${scenario}.${role}_initiates)
+            add_test(NAME ${name}
+                COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ${scenario} ${impl} ${role})
+            set_tests_properties(${name} PROPERTIES
+                LABELS netns TIMEOUT 120
+                ENVIRONMENT "${_steal_env};STYX_ENGINE_WORKERS=${workers}")
+            if(scenario STREQUAL "rekey")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "netns;slow" TIMEOUT 300 RESOURCE_LOCK styx_netns_stream)
+            elseif(scenario STREQUAL "roam")
+                set_tests_properties(${name} PROPERTIES RESOURCE_LOCK styx_netns_stream)
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
+# 0048's three tests and the GRO run with StealAlways (§7).
+foreach(case "w1 stale-learned kernel" "w1 small-underlay kernel" "w2 tun-deleted kernel"
+        "w2 gro engine")
+    separate_arguments(args UNIX_COMMAND "${case}")
+    list(GET args 0 w)
+    list(GET args 1 scenario)
+    list(GET args 2 impl)
+    string(SUBSTRING ${w} 1 -1 workers)
+    set(name NetnsSteal.${w}.${impl}.${scenario})
+    add_test(NAME ${name}
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ${scenario} ${impl} styx)
+    set_tests_properties(${name} PROPERTIES
+        LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+        ENVIRONMENT "${_steal_env};STYX_ENGINE_WORKERS=${workers}")
+endforeach()
+
+# Feature 5 §11.3 (M2), the stall test that decides A1: a helper holding peer
+# A's job for 10 ms must not delay peers B and C on the same owner; again with
+# the helper at SCHED_IDLE beside a CPU hog.
+foreach(variant "stall 0" "stall-idle 1")
+    separate_arguments(args UNIX_COMMAND "${variant}")
+    list(GET args 0 label)
+    list(GET args 1 idle)
+    set(name NetnsSteal.w2.kernel.${label})
+    add_test(NAME ${name} COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh stall kernel styx)
+    set_tests_properties(${name} PROPERTIES
+        LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_STALL_IDLE=${idle};STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+endforeach()
+
 # Feature 3 §11.3 (M2): lost handshake at rekey. The rekey matrix's stream
 # with the first k = 1, 3 and 11 rekey initiations dropped by an nftables
 # rule, at W = 1 and 4, against both stock implementations, both roles: 24

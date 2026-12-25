@@ -167,7 +167,7 @@ TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
     EXPECT_EQ(r->mtu, 1420U);
     EXPECT_EQ(r->workers, 1U);
     EXPECT_EQ(r->max_peers, 64U);
-    EXPECT_EQ(r->pool_large, 128U);
+    EXPECT_EQ(r->pool_large, 256U);
     EXPECT_EQ(r->pool_small, 1024U);
     EXPECT_EQ(r->socket_recv_buffer, 4U << 20);
     EXPECT_EQ(r->socket_send_buffer, 4U << 20);

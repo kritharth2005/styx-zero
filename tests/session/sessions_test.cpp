@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string_view>
@@ -74,8 +75,7 @@ struct Side {
     std::unique_ptr<SessionTable> table;
 };
 
-struct Link {
-    RcuThread rcu; // this test thread reads and retires
+struct Pair {
     Side a;
     Side b;
     u8 next_key = 1;
@@ -119,6 +119,11 @@ struct Link {
         return r;
     }
 };
+
+struct RcuHolder {
+    RcuThread rcu; // this test thread reads and retires
+};
+struct Link : RcuHolder, Pair {};
 
 // A buffer for one outgoing packet with the headroom and tailroom of §5.
 struct Tx {
@@ -437,6 +442,128 @@ TEST(SessionsTest, ForgedPacketLeavesWindowAndBufferUnchanged)
     ASSERT_TRUE(rx.has_value());
     EXPECT_EQ(l.b.table->commit(*rx, t0).kind, CommitKind::deliver);
     EXPECT_EQ(send_one(*l.a.table, *l.b.table, ipv4_packet(60), t0).kind, CommitKind::deliver);
+}
+
+// Feature 5 §2, §5.3: prepare on one thread, open on helper threads, commit in
+// order on the first.
+struct StagedResult {
+    CommitKind kind = CommitKind::drop;
+    RxDrop reason = RxDrop::malformed;
+    std::vector<u8> packet;
+};
+
+// Arrival order for `wires`: swaps, duplicates, and a forged copy of wire 5.
+std::vector<std::vector<u8>> arrivals_of(std::vector<std::vector<u8>> const& wires)
+{
+    std::vector<std::vector<u8>> out;
+    for (usize i = 0; i < wires.size(); ++i) {
+        usize j = i;
+        if (i % 7 == 3 && i + 1 < wires.size()) {
+            j = i + 1;
+        } else if (i % 7 == 4) {
+            j = i - 1;
+        }
+        out.push_back(wires[j]);
+        if (i % 11 == 0) {
+            out.push_back(wires[i]);
+        }
+    }
+    out.push_back(wires[5]);
+    out.back()[30] ^= 1U;
+    return out;
+}
+
+// Opens the prepared packets of `rx` on four threads; ok[i] says which authenticated.
+std::vector<u8> open_on_helpers(std::vector<std::optional<RxPacket>> const& rx)
+{
+    std::vector<u8> ok(rx.size(), 0);
+    std::vector<std::thread> helpers;
+    constexpr usize threads = 4;
+    helpers.reserve(threads);
+    for (usize h = 0; h < threads; ++h) {
+        helpers.emplace_back([&, h] {
+            RcuThread const rcu;
+            RcuReadLock const lock;
+            for (usize i = h; i < rx.size(); i += threads) {
+                ok[i] = rx[i] && SessionTable::open(*rx[i]) ? 1 : 0;
+            }
+        });
+    }
+    for (auto& t : helpers) {
+        t.join();
+    }
+    return ok;
+}
+
+std::vector<StagedResult> staged_receive(SessionTable& table, std::vector<std::vector<u8>>& in)
+{
+    RcuReadLock const lock;
+    std::vector<StagedResult> out(in.size());
+    std::vector<std::optional<RxPacket>> rx(in.size());
+    for (usize i = 0; i < in.size(); ++i) {
+        auto const p = table.prepare(in[i], t0);
+        if (p) {
+            rx[i] = *p;
+        } else {
+            out[i].reason = p.error();
+        }
+    }
+    auto const ok = open_on_helpers(rx);
+    for (usize i = 0; i < in.size(); ++i) {
+        auto const& p = rx[i];
+        if (!p.has_value()) {
+            continue;
+        }
+        if (ok[i] == 0) {
+            out[i].reason = RxDrop::auth_failed;
+            continue;
+        }
+        auto const c = table.commit(*p, t0);
+        out[i] = {.kind = c.kind, .reason = c.reason, .packet = {c.packet.begin(), c.packet.end()}};
+    }
+    return out;
+}
+
+// The same results as decrypt and commit, packet by packet.
+TEST(SessionsTest, StagedReceiveMatchesDecryptAndCommit)
+{
+    // Two links with the same indices and keys: one staged, one the reference.
+    Link l;
+    Pair m;
+    for (Pair* k : {static_cast<Pair*>(&l), &m}) {
+        k->a.idx.push(0x01020304);
+        k->b.idx.push(0x0A0B0C0D);
+        (void)k->handshake(t0);
+    }
+    std::vector<std::vector<u8>> wires;
+    {
+        RcuReadLock const lock;
+        for (usize i = 0; i < 96; ++i) {
+            Tx tx(ipv4_packet(40 + (i * 13 % 1300)));
+            ASSERT_EQ(l.a.table->encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t0).status,
+                      SendStatus::ok);
+            wires.emplace_back(tx.wire().begin(), tx.wire().end());
+        }
+    }
+    auto arrivals = arrivals_of(wires);
+    auto copies = arrivals;
+    auto const staged = staged_receive(*l.b.table, arrivals);
+    RcuReadLock const lock;
+    for (usize i = 0; i < copies.size(); ++i) {
+        auto const d = m.b.table->decrypt(copies[i], t0);
+        // Accept and reject match (§5.3). A packet refused here as a known
+        // replay was prepared before its twin's commit when staged, so it is
+        // refused later, as a replay or, if forged, as a tag failure.
+        if (!d) {
+            EXPECT_EQ(staged[i].kind, CommitKind::drop) << i;
+            EXPECT_TRUE(d.error() == RxDrop::replay || staged[i].reason == d.error()) << i;
+            continue;
+        }
+        auto const c = m.b.table->commit(*d, t0);
+        EXPECT_EQ(staged[i].kind, c.kind) << i;
+        EXPECT_EQ(staged[i].reason, c.reason) << i;
+        EXPECT_TRUE(std::ranges::equal(staged[i].packet, c.packet)) << i;
+    }
 }
 
 TEST(SessionsTest, UnknownReceiverIndexIsDropped)

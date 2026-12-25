@@ -38,6 +38,12 @@ struct HookOptions {
     // --test-null-aead: data packets skip the AEAD (Feature 5 E1); both
     // ends of the tunnel need it.
     bool null_aead = false;
+    // --test-steal-always: Feature 5 §4's StealAlways (J_min = 1, T = 0).
+    bool steal_always = false;
+    // --test-stall-peer P --test-stall-ms N: a helper that steals peer P's job
+    // sleeps N ms first, at most once per 100 ms (Feature 5 §11.3).
+    std::optional<u32> stall_peer;
+    u64 stall_ms = 10;
 };
 
 struct SplitArgs {

@@ -667,6 +667,14 @@ void log_summary(Runtime const& rt) noexcept
                                      Num(c.tun_coalesced.get()),
                                      " pool_large_exhausted=",
                                      Num(c.pool_large_exhausted.get())});
+        // Feature 5 §9, on its own line: the line above is at the log's length limit.
+        log_event("pipeline-summary",
+                  {"worker=", Num(w->id), " jobs_inline=", Num(c.jobs_inline.get()),
+                   " jobs_offloaded=", Num(c.jobs_offloaded.get()),
+                   " jobs_stolen=", Num(c.jobs_stolen.get()), " steal_attempts_empty=",
+                   Num(c.steal_attempts_empty.get()), " inflight_full=", Num(c.inflight_full.get()),
+                   " inflight_peer_full=", Num(c.inflight_peer_full.get()),
+                   " doorbells_rung=", Num(c.doorbells_rung.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

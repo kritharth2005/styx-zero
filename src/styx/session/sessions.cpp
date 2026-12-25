@@ -331,7 +331,7 @@ SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 m
     return r;
 }
 
-std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, MonoTime now) noexcept
+std::expected<RxPacket, RxDrop> SessionTable::prepare(std::span<u8> datagram, MonoTime now) noexcept
 {
     STYX_ASSERT(in_rcu_read_section());
     // Step 2: a type-4 message of at least 32 bytes (the generated validator).
@@ -358,20 +358,33 @@ std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, Mo
     if (!k->replay.may_accept(counter)) {
         return std::unexpected(RxDrop::replay);
     }
+    return RxPacket{.keypair = k,
+                    .counter = counter,
+                    .plaintext = datagram.subspan(header, datagram.size() - header - tag_size)};
+}
+
+bool SessionTable::open(RxPacket const& packet) noexcept
+{
+    STYX_ASSERT(in_rcu_read_section());
     // Step 6: in place; a failure leaves the buffer unchanged (decision 0010).
-    auto const body = datagram.subspan(header, datagram.size() - header - tag_size);
+    auto const body = packet.plaintext;
+    auto const tag = std::span<u8>(body.data(), body.size() + tag_size).last<tag_size>();
 #if STYX_FAULT_POINTS
     if (null_aead) {
-        if (!std::ranges::all_of(datagram.last<tag_size>(), [](u8 b) { return b == 0; })) {
-            return std::unexpected(RxDrop::auth_failed);
-        }
-        return RxPacket{.keypair = k, .counter = counter, .plaintext = body};
+        return std::ranges::all_of(tag, [](u8 b) { return b == 0; });
     }
 #endif
-    if (!crypto::aead_decrypt(k->recv_key, counter, {}, body, datagram.last<tag_size>())) {
+    return crypto::aead_decrypt(packet.keypair->recv_key, packet.counter, {}, body, tag)
+        .has_value();
+}
+
+std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, MonoTime now) noexcept
+{
+    auto rx = prepare(datagram, now);
+    if (rx && !open(*rx)) {
         return std::unexpected(RxDrop::auth_failed);
     }
-    return RxPacket{.keypair = k, .counter = counter, .plaintext = body};
+    return rx;
 }
 
 CommitResult SessionTable::commit(RxPacket const& packet, MonoTime now) noexcept

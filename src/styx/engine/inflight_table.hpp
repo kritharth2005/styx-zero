@@ -28,6 +28,17 @@ public:
     [[nodiscard]] bool full() const noexcept { return free_ == 0; }
     [[nodiscard]] usize open_count() const noexcept { return n_; }
 
+    // Open slots of `peer`. The owner caps it so a stalled helper's peer
+    // cannot fill the table and stall the others (§11.3, decision 0058).
+    [[nodiscard]] usize open_for(u32 peer) const noexcept
+    {
+        usize k = 0;
+        for (usize i = 0; i < n_; ++i) {
+            k += at(slots_, at(order_, i)).peer == peer ? 1 : 0;
+        }
+        return k;
+    }
+
     // A slot for `peer`'s next job, or empty when all N are busy (backpressure).
     [[nodiscard]] std::optional<SlotId> open(u32 peer, Job const& job) noexcept
     {
@@ -80,12 +91,27 @@ public:
 
     [[nodiscard]] Job& job(SlotId s) noexcept { return at(slots_, checked(s)).job; }
 
-    // The job ran: its bytes are written. Release, so the owner sees them.
+    // The job ran: its bytes are written. Seq_cst: it releases them to the
+    // owner, and orders before the caller's check of whether the owner sleeps.
     void complete(SlotId s) noexcept
     {
         Slot& slot = at(slots_, checked(s));
         STYX_ASSERT(slot.state.load(std::memory_order_relaxed) == open_state);
-        slot.state.store(done_state, std::memory_order_release);
+        slot.state.store(done_state, std::memory_order_seq_cst);
+    }
+
+    // --- owner thread only -----------------------------------------------------
+
+    // Some open slot is done (it may still wait behind its peer's earlier ones).
+    // Seq_cst, after the owner announces it sleeps (§4).
+    [[nodiscard]] bool any_done() const noexcept
+    {
+        bool done = false;
+        for (usize i = 0; i < n_; ++i) {
+            done = done ||
+                   at(slots_, at(order_, i)).state.load(std::memory_order_seq_cst) == done_state;
+        }
+        return done;
     }
 
 private:

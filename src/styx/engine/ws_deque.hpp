@@ -26,7 +26,8 @@ public:
     // allocation fails.
     [[nodiscard]] static std::optional<WsDeque> create(usize min_capacity) noexcept
     {
-        if (min_capacity == 0 || min_capacity > (usize{1} << 30U)) {
+        constexpr usize max_capacity = usize{1} << 30U;
+        if (min_capacity == 0 || min_capacity > max_capacity) {
             return std::nullopt;
         }
         usize const cap = std::bit_ceil(min_capacity);
@@ -98,6 +99,14 @@ public:
         }
         out = v;
         return Steal::taken;
+    }
+
+    // Empty, in the seq_cst order with the owner's take() (a helper deciding
+    // whether its job was the last one, before it checks whether the owner sleeps).
+    [[nodiscard]] bool empty_seq_cst() const noexcept
+    {
+        return shared_->top.load(std::memory_order_seq_cst) >=
+               shared_->bottom.load(std::memory_order_seq_cst);
     }
 
     // A snapshot for observers; orders nothing.

@@ -7,7 +7,8 @@
 # Usage: run.sh SCENARIO IMPL ROLE
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
-#             backpressure | socket-drops | lost-handshake | gro | tcp-drops;
+#             backpressure | socket-drops | lost-handshake | gro | tcp-drops |
+#             stall;
 #             by hand only:
 #             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
@@ -21,7 +22,9 @@
 #   0 judges loss only around the rekey against the stream's background, for
 #   shared CI runners. Decision 0017), STYX_LOST_K (lost-handshake only: the
 #   number of rekey initiations to drop), STYX_ENGINE_OFFLOAD (engine mode:
-#   auto or off, written as [Styx] Offload; unset leaves the default, auto).
+#   auto or off, written as [Styx] Offload; unset leaves the default, auto),
+#   STYX_ENGINE_STEAL_ALWAYS (engine mode: 1 passes --test-steal-always, so
+#   STYX_NETNS_ENGINE must be styx-engine-testhooks; Feature 5 §4).
 #
 # Engine mode (feature 2 M3; decision 0024): with STYX_NETNS_ENGINE set to
 # a styx-engine binary, Styx is the engine instead of the test peer, run
@@ -42,6 +45,8 @@ set -euo pipefail
 scenario=${1:?scenario} impl=${2:?impl} role=${3:-styx}
 engine=${STYX_NETNS_ENGINE:-}
 workers=${STYX_ENGINE_WORKERS:-1}
+steal_args=()
+if [[ ${STYX_ENGINE_STEAL_ALWAYS:-0} == 1 ]]; then steal_args=(--test-steal-always); fi
 strict=${STYX_REKEY_STRICT:-1}
 case $strict in 0 | 1) ;; *) echo "STYX_REKEY_STRICT must be 0 or 1, not '$strict'" >&2; exit 2 ;; esac
 : "${STYX_NETNS_PEER:?}" "${STYX_NETNS_STREAM:?}" "${STYX_NETNS_FLOOD:?}"
@@ -223,7 +228,7 @@ start_engine() {
 launch_engine() {
     ip netns exec "$nsA" env RUNTIME_DIRECTORY="$work/run" \
         STYX_ALLOC_GUARD_OUT="$work/alloc.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
-        "$engine" --config "$work/engine.conf" "$@" >>"$work/styx.log" 2>&1 &
+        "$engine" --config "$work/engine.conf" "${steal_args[@]}" "$@" >>"$work/styx.log" 2>&1 &
     styx_pid=$!
     pids+=("$styx_pid")
 }
@@ -977,7 +982,7 @@ start_engine_b() {
     chmod 600 "$work/engineB.conf"
     ip netns exec "$nsB" env RUNTIME_DIRECTORY="$work/runB" \
         STYX_ALLOC_GUARD_OUT="$work/allocB.txt" ${STYX_ALLOC_GUARD:+LD_PRELOAD="$STYX_ALLOC_GUARD"} \
-        "$engine" --config "$work/engineB.conf" "$@" >"$work/styxB.log" 2>&1 &
+        "$engine" --config "$work/engineB.conf" "${steal_args[@]}" "$@" >"$work/styxB.log" 2>&1 &
     styxb_pid=$!
     pids+=("$styxb_pid")
 }
@@ -1078,6 +1083,91 @@ tcp_drops() {
 # STYX_BASELINE_M5=1 adds Feature 4's §15 items (needs WIREGUARD_GO).
 
 report() { python3 "$(dirname "$0")/baseline_report.py" "$@"; }
+
+# Feature 5 §11.3, the stall test (decides A1). Three kernel peers A, B and C
+# on one owner (worker 1 of 2). A sends TCP to the engine at 300 Mbit/s, under
+# saturation so queues stay short; B and C ping through it. StealAlways makes
+# every job stealable; a helper that steals A's job sleeps 10 ms (at most
+# every 100 ms). With STYX_STALL_IDLE=1 the helper (worker 0) also runs at
+# SCHED_IDLE beside a CPU hog. B's and C's p99 RTT may grow by under 100 us.
+stall_phase() { # LABEL [ENGINE-ARGS...]: one engine run, A's flow, B's and C's pings
+    local label=$1 k
+    shift
+    for k in 1 2 3; do
+        inB wg set "wg$k$id" peer "$styx_pub" remove
+        inB wg set "wg$k$id" peer "$styx_pub" allowed-ips "10.78.$k.1/32" endpoint 192.0.2.1:51820
+    done
+    : >"$work/styx.log"
+    steal_args=(--test-steal-always)
+    launch_engine "$@"
+    wait_for ' ready$' 10
+    for k in 1 2 3; do ping_ok "$nsB" "10.78.$k.1"; done
+    if [[ ${STYX_STALL_IDLE:-0} == 1 ]]; then
+        local tid
+        tid=$(ps -L -o tid=,comm= -p "$styx_pid" | awk '$2 == "styx-w0" {print $1}')
+        [[ -n $tid ]] || fail "no styx-w0 thread"
+        taskset -p -c 2 "$tid" >/dev/null
+        chrt -i -p 0 "$tid"
+        taskset -c 2 sh -c 'while :; do :; done' &
+        pids+=($!)
+        local hog=$!
+    fi
+    inA iperf3 -s -1 -p 5301 -B 10.78.1.1 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inB iperf3 -c 10.78.1.1 -p 5301 -t 12 -b 300M -J >"$work/stall-$label-iperf.json" 2>&1 &
+    local ip=$!
+    sleep 2
+    inB ping -n -c 3000 -i 0.002 -W 1 10.78.2.1 >"$work/stall-$label-b.txt" 2>&1 &
+    local pb=$!
+    inB ping -n -c 3000 -i 0.002 -W 1 10.78.3.1 >"$work/stall-$label-c.txt" 2>&1 || true
+    wait "$pb" || true
+    wait "$ip" || true
+    if [[ -n ${hog:-} ]]; then kill "$hog" 2>/dev/null || true; fi
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    log "stall $label: A $(report iperf "$work/stall-$label-iperf.json")"
+    log "stall $label: B $(report rtt "$work/stall-$label-b.txt"); C $(report rtt "$work/stall-$label-c.txt")"
+    log "stall $label: $(grep -c 'fault: stalling' "$work/styx.log" || true) stalls; $(grep -o ' pipeline-summary .*' "$work/styx.log" | tr '\n' ' ')"
+    cp "$work/styx.log" "$work/styx-$label.log"
+}
+
+p99_of() { report rtt "$1" | sed -n 's/.*p99_us \([0-9]*\).*/\1/p'; }
+
+stall() {
+    [[ -n $engine && $impl == kernel && $workers == 2 ]] || fail "stall runs in engine mode, kernel, W=2"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    local k dummy
+    {
+        printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n' "$styx_key"
+        for k in 1 2 3; do
+            dummy=$(wg genkey | wg pubkey)
+            printf '[Peer]\nPublicKey = %s\nAllowedIPs = 10.99.0.%s/32\n\n' "$dummy" "$k"
+            wg genkey >"$work/wg$k.key"
+            printf '[Peer]\nPublicKey = %s\nAllowedIPs = 10.78.%s.2/32\n\n' "$(wg pubkey <"$work/wg$k.key")" "$k"
+        done
+        printf '[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = 2\nMaxPeers = 8\n' "$tun" "$mtu"
+    } >"$work/engine.conf"
+    chmod 600 "$work/engine.conf"
+    for k in 1 2 3; do
+        inA ip addr add "10.78.$k.1/24" dev "$tun"
+        inB ip link add "wg$k$id" type wireguard
+        inB wg set "wg$k$id" private-key "$work/wg$k.key" listen-port $((51820 + k))
+        inB ip addr add "10.78.$k.2/24" dev "wg$k$id"
+        inB ip link set "wg$k$id" mtu "$mtu" up
+    done
+    inA ethtool -K "$vA" gro on >/dev/null
+    # Peers 1, 3 and 5 (A, B, C) all belong to worker 1.
+    stall_phase base
+    stall_phase stall --test-stall-peer 1 --test-stall-ms 10
+    local b0 c0 b1 c1
+    b0=$(p99_of "$work/stall-base-b.txt"); c0=$(p99_of "$work/stall-base-c.txt")
+    b1=$(p99_of "$work/stall-stall-b.txt"); c1=$(p99_of "$work/stall-stall-c.txt")
+    [[ -n $b0 && -n $c0 && -n $b1 && -n $c1 ]] || fail "missing ping results"
+    (($(grep -c 'fault: stalling' "$work/styx-stall.log" || true) > 0)) || fail "no helper ever stalled on A's job"
+    log "stall: B p99 +$((b1 - b0)) us, C p99 +$((c1 - c0)) us (limit 100)"
+    ((b1 - b0 < 100 && c1 - c0 < 100)) || fail "peers B and C waited behind A's stalled job"
+}
 
 rtt() { # NAME NS DST: 2000 pings 2 ms apart; p50 and p99 in microseconds
     local name=$1 ns=$2 dst=$3
@@ -1393,6 +1483,7 @@ backpressure) backpressure ;;
 socket-drops) socket_drops ;;
 gro) gro ;;
 tcp-drops) tcp_drops ;;
+stall) stall ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
 ceiling) ceiling ;;

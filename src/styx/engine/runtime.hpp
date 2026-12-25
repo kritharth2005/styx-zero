@@ -6,6 +6,7 @@
 
 #include "styx/core/types.hpp"
 #include "styx/engine/config.hpp"
+#include "styx/engine/rx_pipeline.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/os/fd.hpp"
 #include "styx/os/udp.hpp"
@@ -51,6 +52,7 @@ struct WorkerSlot {
     WorkerCounters counters;          // written by the worker
     Heartbeat heartbeat;              // written by the worker
     SocketDrops socket_drops;         // written by control (decision 0028)
+    RxPipe rx;                        // Feature 5: the owner's receive jobs, shared with helpers
 };
 
 // Feature 4 §2.3: what the kernel accepted at startup. Set before the
@@ -69,7 +71,7 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     u32 workers = 1;
     u32 mtu = default_mtu;
     u32 pool_small = 1024;
-    u32 pool_large = 128;
+    u32 pool_large = 256;
     IoCapabilities io;
 
     // Feature 1's state. sessions and handshake refer to indices and rng.

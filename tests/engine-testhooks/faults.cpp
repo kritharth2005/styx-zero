@@ -27,6 +27,8 @@ struct Armed {
     std::optional<u32> wedge_worker;
     i64 wedge_after_ns = 0;
     i64 wedge_for_ns = 0; // 0: for good
+    std::optional<u32> stall_peer;
+    i64 stall_ns = 0;
 };
 Armed armed; // NOLINT(*-avoid-non-const-global-variables): set before the engine's threads start
 
@@ -34,6 +36,7 @@ Armed armed; // NOLINT(*-avoid-non-const-global-variables): set before the engin
 std::atomic<u64> calls{0};           // fault points reached
 std::atomic<i64> first_wakeup_ns{0}; // the wedged worker's first wakeup
 std::atomic<bool> stalled{false};    // a bounded wedge has run
+std::atomic<i64> last_stall_ns{0};   // the last stolen-job stall
 // NOLINTEND(*-avoid-non-const-global-variables)
 
 void say(char const* text, u64 a, char const* b) noexcept
@@ -57,6 +60,8 @@ void arm_faults(HookOptions const& hooks) noexcept
     armed.wedge_worker = hooks.wedge_worker;
     armed.wedge_after_ns = static_cast<i64>(hooks.wedge_after_ms) * 1'000'000;
     armed.wedge_for_ns = static_cast<i64>(hooks.wedge_for_ms) * 1'000'000;
+    armed.stall_peer = hooks.stall_peer;
+    armed.stall_ns = static_cast<i64>(hooks.stall_ms) * 1'000'000;
 }
 
 } // namespace styx::testhooks
@@ -111,6 +116,29 @@ void worker_fault_point(u32 worker) noexcept
     for (;;) { // never returns: the heartbeat stops, work piles up
         constexpr timespec second{.tv_sec = 1, .tv_nsec = 0};
         (void)::nanosleep(&second, nullptr);
+    }
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): declared in inject.hpp
+void steal_fault_point(u32 owner, u32 peer) noexcept
+{
+    using styx::testhooks::armed;
+    if (!armed.stall_peer || *armed.stall_peer != peer) {
+        return;
+    }
+    constexpr i64 every_ns = 100'000'000;
+    i64 const now = os::boottime_now().ns;
+    i64 last = styx::testhooks::last_stall_ns.load(std::memory_order_relaxed);
+    if (now - last < every_ns ||
+        !styx::testhooks::last_stall_ns.compare_exchange_strong(last, now)) {
+        return;
+    }
+    styx::testhooks::say("styx-engine: fault: stalling a job of owner %llu%s\n", owner, "");
+    timespec want{.tv_sec = armed.stall_ns / 1'000'000'000,
+                  .tv_nsec = armed.stall_ns % 1'000'000'000};
+    timespec left{};
+    while (::nanosleep(&want, &left) != 0) {
+        want = left;
     }
 }
 

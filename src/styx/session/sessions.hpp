@@ -179,6 +179,12 @@ public:
     // §6.1 steps 2 to 6, any thread. In an RcuReadLock.
     [[nodiscard]] std::expected<RxPacket, RxDrop> decrypt(std::span<u8> datagram,
                                                           MonoTime now) noexcept;
+    // decrypt() in two parts (Feature 5 §2): steps 2 to 5, then step 6. prepare's
+    // plaintext is still ciphertext; open() decrypts it in place, from any thread
+    // in an RcuReadLock that the keypair outlives. False: auth failed, unchanged.
+    [[nodiscard]] std::expected<RxPacket, RxDrop> prepare(std::span<u8> datagram,
+                                                          MonoTime now) noexcept;
+    [[nodiscard]] static bool open(RxPacket const& packet) noexcept;
 
     // §6.1 steps 7 to 13, the peer's ordered receive stage. In the same
     // RcuReadLock as the decrypt() that produced `packet`.

@@ -123,6 +123,7 @@ Faults* g_faults = nullptr; // NOLINT(*-avoid-non-const-global-variables): the f
 
 // The fault-point build's hooks. Only the handshake steps do anything here.
 void worker_fault_point(u32 /*worker*/) noexcept {}
+void steal_fault_point(u32 /*owner*/, u32 /*peer*/) noexcept {}
 void handshake_fault_point(HandshakeStep step, u32 /*peer*/, u32 epoch) noexcept
 {
     if (g_faults != nullptr) {

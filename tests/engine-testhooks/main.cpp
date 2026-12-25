@@ -4,6 +4,7 @@
 #include "hooks.hpp"
 
 #include "styx/engine/engine.hpp"
+#include "styx/engine/inject.hpp"
 #include "styx/session/inject.hpp"
 
 #include "../netns/netns_util.hpp"
@@ -37,6 +38,7 @@ int main(int argc, char** argv)
         auto split = styx::testhooks::split_args(std::span(argv, static_cast<std::size_t>(argc)));
         styx::testhooks::arm_faults(split.hooks);
         styx::session::null_aead = split.hooks.null_aead;
+        styx::engine::steal_always = split.hooks.steal_always;
         styx::testhooks::EphemeralRandom rng;
         if (split.hooks.ephemeral_file) {
             rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));

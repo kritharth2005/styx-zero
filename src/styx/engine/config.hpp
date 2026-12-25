@@ -53,7 +53,7 @@ struct EngineConfig {
     u32 mtu = default_mtu;
     u32 workers = 1;      // A3: 1 to 64
     u32 max_peers = 64;   // peer arrays are sized from it (§7)
-    u32 pool_large = 128; // Feature 4 A5
+    u32 pool_large = 256; // Feature 5 §8 (was 128, Feature 4 A5)
     u32 pool_small = 1024;
     u32 socket_recv_buffer = default_socket_buffer;
     u32 socket_send_buffer = default_socket_buffer;

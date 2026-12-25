@@ -8,8 +8,10 @@
 #include "styx/engine/log.hpp"
 #include "styx/engine/reconcile.hpp"
 #include "styx/engine/runtime.hpp"
+#include "styx/engine/rx_pipeline.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/engine/worker.hpp"
+#include "styx/engine/ws_deque.hpp"
 #include "styx/os/clock.hpp"
 #include "styx/os/epoll.hpp"
 #include "styx/os/error.hpp"
@@ -159,8 +161,14 @@ bool open_io(Runtime& rt, EngineConfig const& cfg) noexcept
             fail("allocate", "worker doorbell or event ring");
             return false;
         }
+        auto deque = WsDeque<u32>::create(rx_slots);
+        if (!deque) {
+            fail("allocate", "worker job deque");
+            return false;
+        }
         rt.worker_slots.push_back(std::make_unique<WorkerSlot>(
             i, std::move(*udp), std::move(tun[i]), std::move(*bell), std::move(*events)));
+        rt.worker_slots.back()->rx.deque = std::move(deque);
     }
     settle_udp_gro(rt, cfg);
     // §2.3: one line with what the kernel accepted (the same for every

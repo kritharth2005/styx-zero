@@ -35,6 +35,11 @@ void worker_fault_point(u32 worker) noexcept;
 // `epoch` is the one the step acts under (the request's, the initiation's,
 // the result's), or 0 where there is none.
 void handshake_fault_point(HandshakeStep step, u32 peer, u32 epoch) noexcept;
+// Feature 5 §4: StealAlways (J_min = 1, T = 0). Set before the workers start.
+extern bool steal_always; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 5 §11.3: a helper is about to run `peer`'s job, stolen from `owner`. May sleep.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): an owner and a peer
+void steal_fault_point(u32 owner, u32 peer) noexcept;
 #endif
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
