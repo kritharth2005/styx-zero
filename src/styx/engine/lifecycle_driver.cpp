@@ -176,14 +176,23 @@ void LifecycleDriver::start(usize count, MonoTime now) noexcept
     STYX_ASSERT(count <= peers_.size());
     configured_ = count;
     for (usize i = 0; i < count; ++i) {
-        PeerId const id{static_cast<u32>(i)};
-        PeerTable::Immutable const& im = peers_.immutable(id);
-        Peer& p = peer_(id);
-        p.s.config = lc::Config{.persistent_keepalive_s = im.persistent_keepalive_s,
-                                .probe_after_s = im.probe_after_s};
         // §8.3; spreading the first initiations (§8.2) is M3's.
-        (void)set_intent(id, im.intent, now);
+        configure(PeerId{static_cast<u32>(i)}, now);
     }
+}
+
+void LifecycleDriver::configure(PeerId peer, MonoTime now) noexcept
+{
+    configured_ = std::max(configured_, static_cast<usize>(peer) + 1);
+    PeerTable::Immutable const& im = peers_.immutable(peer);
+    Peer& p = peer_(peer);
+    // A re-used slot starts fresh: no backoff or timers from its last peer (§6.3).
+    wheel_.cancel(p.timer);
+    p.s = lc::State{};
+    p.armed = lc::never;
+    p.s.config = lc::Config{.persistent_keepalive_s = im.persistent_keepalive_s,
+                            .probe_after_s = im.probe_after_s};
+    (void)set_intent(peer, im.intent, now);
 }
 
 lc::Observed LifecycleDriver::observe(PeerId peer, MonoTime now, WakeSeen& seen) noexcept
@@ -229,8 +238,9 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
         // §4.1, in builds with assertions on: a keyed phase has a usable
         // key. (The converse can lag: a keypair installed or promoted by
         // another thread is seen here before its result arrives.)
-        STYX_ASSERT(!(p.s.phase == lc::Phase::established || p.s.phase == lc::Phase::rekeying) ||
-                    o.key.usable);
+        if (p.s.phase == lc::Phase::established || p.s.phase == lc::Phase::rekeying) {
+            STYX_ASSERT(o.key.usable);
+        }
 #endif
         if (passed == 0) {
             return;
@@ -393,6 +403,7 @@ void LifecycleDriver::on_handshake_result(HandshakeResult const& r, MonoTime now
     case HandshakeEvent::cookie_reply_sent:
     case HandshakeEvent::cookie_stored:
     case HandshakeEvent::dropped:
+    case HandshakeEvent::peer_added:
         return; // not lifecycle inputs (an initiation counts when requested)
     }
     if (r.peer >= configured_) {

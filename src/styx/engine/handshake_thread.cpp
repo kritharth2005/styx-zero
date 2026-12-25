@@ -125,9 +125,28 @@ bool HandshakeServer::serve_requests() noexcept
             (void)rt_.handshake->cancel_pending(peer);
             rt_.sessions->retire_all(peer);
             break;
+        case RequestKind::add_peer:
+            add_peer(peer);
+            break;
+        case RequestKind::remove_peer:
+            rt_.handshake->remove_peer(peer);
+            rt_.sessions->retire_all(peer);
+            break;
         }
     }
     return any;
+}
+
+// Feature 5 §6.3: the peer control staged at this slot; control hears either way.
+void HandshakeServer::add_peer(PeerId peer) noexcept
+{
+    bool const ok = rt_.handshake->add_staged(peer).has_value();
+    report(HandshakeResult{.kind = HandshakeEvent::peer_added,
+                           .needs_confirmation = false,
+                           .detail = static_cast<u8>(ok ? 0 : 1),
+                           .peer = static_cast<u32>(peer),
+                           .epoch = 0,
+                           .source = {}});
 }
 
 // The latest initiation control wants is for initiate_epoch: queued
@@ -142,8 +161,8 @@ void HandshakeServer::initiate(PeerId peer, PeerControl const& c) noexcept
                         .peer = static_cast<u32>(peer),
                         .epoch = epoch};
     if (epoch != c.epoch.load(std::memory_order_acquire) ||
-        c.enabled.load(std::memory_order_acquire) == 0) {
-        return; // cancelled before it was sent: nothing to report
+        c.enabled.load(std::memory_order_acquire) == 0 || !rt_.handshake->present(peer)) {
+        return; // cancelled before it was sent, or removed (§6.3): nothing to report
     }
     sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
     if (to.sin6_family == 0) {

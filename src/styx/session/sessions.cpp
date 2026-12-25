@@ -141,8 +141,14 @@ bool SessionTable::set_allowed_ips(PeerId peer, std::span<IpPrefix const> prefix
     if (i >= peers_.size()) {
         return false;
     }
-    peers_[i].allowed.assign(prefixes);
-    return true;
+    allowed_.remove_peer(peer);
+    return std::ranges::all_of(
+        prefixes, [&](IpPrefix const& prefix) { return allowed_.insert(prefix, peer); });
+}
+
+void SessionTable::remove_allowed_ips(PeerId peer)
+{
+    allowed_.remove_peer(peer);
 }
 
 namespace {
@@ -436,8 +442,8 @@ CommitResult SessionTable::commit(RxPacket const& packet, MonoTime now) noexcept
         r.reason = RxDrop::bad_inner_packet;
         return r;
     }
-    // Step 12: cryptokey routing checks the inner *source*.
-    if (!peers_[static_cast<usize>(k->peer)].allowed.contains(inner->family(), inner->source())) {
+    // Step 12: cryptokey routing checks the inner *source* (§6.2: its best match is this peer).
+    if (allowed_.lookup(inner->family(), inner->source()) != k->peer) {
         r.reason = RxDrop::not_allowed;
         return r;
     }

@@ -3,10 +3,13 @@
 #include "styx/core/assert.hpp"
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
+#include "styx/engine/config.hpp"
 #include "styx/engine/exit_code.hpp"
+#include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/lifecycle_driver.hpp"
 #include "styx/engine/liveness.hpp"
 #include "styx/engine/log.hpp"
+#include "styx/engine/peers.hpp"
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
 #include "styx/engine/tx_pipeline.hpp"
@@ -34,7 +37,9 @@
 #include <netinet/in.h>
 #include <signal.h> // NOLINT(modernize-deprecated-headers): SIGHUP is POSIX
 #include <sys/epoll.h>
+#include <urcu/urcu-memb.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <csignal>
@@ -44,10 +49,17 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace styx::engine {
+
+#if STYX_FAULT_POINTS
+u32 churn_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 churn_count = 0;   // NOLINT(*-avoid-non-const-global-variables): 0: no end
+#endif
+
 namespace {
 
 constexpr u64 tag_signal = 0;
@@ -99,12 +111,13 @@ struct DropCounter {
     std::string_view name;
     Counter WorkerCounters::* field;
 };
-constexpr std::array<DropCounter, 11> drop_counters = {{
+constexpr std::array<DropCounter, 12> drop_counters = {{
     {.name = "misrouted", .field = &WorkerCounters::misrouted},
     {.name = "malformed", .field = &WorkerCounters::malformed},
     {.name = "no_route", .field = &WorkerCounters::no_route},
     {.name = "no_endpoint", .field = &WorkerCounters::no_endpoint},
     {.name = "queue_full_drop", .field = &WorkerCounters::staged_dropped},
+    {.name = "staged_dropped_removed", .field = &WorkerCounters::staged_dropped_removed},
     {.name = "udp_send_error", .field = &WorkerCounters::udp_send_error},
     {.name = "tun_write_drop", .field = &WorkerCounters::tun_write_drop},
     {.name = "handshake_ring_full", .field = &WorkerCounters::handshake_ring_full},
@@ -155,9 +168,20 @@ public:
         , liveness_(1 + r.workers)
         , samples_(1 + r.workers)
         , notify_socket_(os::notify_socket_from_env())
+        , slots_(r.peers->size(), SlotState::free)
+        , reclaim_(std::make_unique<Reclaim[]>(r.peers->size())) // NOLINT(*-avoid-c-arrays)
+        , traffic_(r.workers)
+        , traffic_seen_(r.workers)
     {
+        std::fill_n(slots_.begin(), r.configured_peers, SlotState::present);
     }
-    ~Control() override { wheel_.cancel(stats_); }
+    ~Control() override
+    {
+        wheel_.cancel(stats_);
+        if (draining_ > 0) {
+            urcu_memb_barrier(); // the grace callbacks write reclaim_
+        }
+    }
     Control(Control const&) = delete;
     Control& operator=(Control const&) = delete;
     Control(Control&&) = delete;
@@ -215,6 +239,56 @@ public:
             }
             timeout = idle ? -1 : 0;
         }
+    }
+
+    // --- run-time peers (Feature 5 §6.3, A2) ---------------------------------
+
+    // Adds `pc` in a free slot owned by the worker with the least traffic over
+    // the last second (ties: lowest id). Empty if its key is in use or no slot
+    // is free; a low-order key is refused later, by the handshake thread.
+    // Until a control socket exists (A2), only the testhooks churn calls it.
+    [[maybe_unused]] std::optional<PeerId> add_peer(PeerConfig const& pc, MonoTime now) noexcept
+    {
+        PeerTable const& peers = *rt_.peers;
+        for (usize i = 0; i < slots_.size(); ++i) {
+            if (slots_[i] == SlotState::present &&
+                peers.immutable(PeerId{static_cast<u32>(i)}).public_key == pc.public_key) {
+                return std::nullopt;
+            }
+        }
+        auto const slot = free_slot();
+        if (!slot) {
+            return std::nullopt;
+        }
+        slots_.at(static_cast<usize>(*slot)) = SlotState::present;
+        if (!configure_slot(rt_, *slot, pc, now)) {
+            remove_peer(*slot, now);
+            return std::nullopt;
+        }
+        queue_request(*slot, RequestKind::add_peer);
+        lifecycle_.configure(*slot, now);
+        log_event("peer-added", {"peer=", Num(static_cast<u32>(*slot))});
+        return slot;
+    }
+
+    // Unpublishes the peer (disabled, prefixes and handshake gone, keypairs
+    // retired to call_rcu); its slot is free again after a grace period.
+    bool remove_peer(PeerId peer, MonoTime now) noexcept
+    {
+        auto const i = static_cast<usize>(peer);
+        if (i >= slots_.size() || slots_[i] != SlotState::present) {
+            return false;
+        }
+        rt_.peers->control(peer).removed.store(1, std::memory_order_relaxed);
+        (void)lifecycle_.set_intent(peer, lifecycle::Intent::disabled, now);
+        rt_.sessions->remove_allowed_ips(peer);
+        queue_request(peer, RequestKind::remove_peer);
+        slots_[i] = SlotState::draining;
+        reclaim_[i].done.store(false, std::memory_order_relaxed);
+        ++draining_;
+        urcu_memb_call_rcu(&reclaim_[i].head, &Control::on_grace);
+        log_event("peer-removed", {"peer=", Num(static_cast<u32>(peer))});
+        return true;
     }
 
     // --- DriverIo (feature 3 §6) ---------------------------------------------
@@ -343,6 +417,12 @@ private:
         case HandshakeEvent::cookie_stored:
             log_event("cookie-stored", {"peer=", peer});
             break;
+        case HandshakeEvent::peer_added:
+            if (r.detail != 0) {
+                log_event("peer-refused", {"peer=", peer, " reason=low-order or duplicate key"});
+                (void)remove_peer(PeerId{r.peer}, now);
+            }
+            break;
         case HandshakeEvent::dropped:
             if (++handshake_drops_ <= logged_per_kind) {
                 log_event("handshake-drop",
@@ -385,6 +465,11 @@ private:
     static void on_stats(void* ctx, MonoTime now) noexcept
     {
         auto& self = *static_cast<Control*>(ctx);
+        self.sample_traffic();
+        self.reclaim_slots();
+#if STYX_FAULT_POINTS
+        self.churn(now);
+#endif
         self.poll_counters();
         self.poll_socket_drops();
         self.poll_tun_drops();
@@ -537,6 +622,86 @@ private:
         return l;
     }
 
+    // §6.3: each worker's data packets in the last second, for owner choice.
+    void sample_traffic() noexcept
+    {
+        for (u32 w = 0; w < rt_.workers; ++w) {
+            WorkerCounters const& c = rt_.worker(w).counters;
+            u64 const total = c.rx_data.get() + c.tx_data.get();
+            traffic_.at(w) = total - traffic_seen_.at(w);
+            traffic_seen_.at(w) = total;
+        }
+    }
+
+    void reclaim_slots() noexcept
+    {
+        for (usize i = 0; i < slots_.size() && draining_ > 0; ++i) {
+            if (slots_[i] == SlotState::draining &&
+                reclaim_[i].done.load(std::memory_order_acquire)) {
+                slots_[i] = SlotState::free;
+                --draining_;
+            }
+        }
+    }
+
+    // A free slot of the least busy worker, trying busier ones if it has none.
+    [[nodiscard]] std::optional<PeerId> free_slot() const noexcept
+    {
+        std::vector<bool> tried(rt_.workers, false); // control thread: allocation allowed
+        for (u32 n = 0; n < rt_.workers; ++n) {
+            u32 best = rt_.workers;
+            for (u32 w = 0; w < rt_.workers; ++w) {
+                if (!tried.at(w) && (best == rt_.workers || traffic_.at(w) < traffic_.at(best))) {
+                    best = w;
+                }
+            }
+            tried.at(best) = true;
+            for (usize i = best; i < slots_.size(); i += rt_.workers) {
+                if (slots_[i] == SlotState::free) {
+                    return PeerId{static_cast<u32>(i)};
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    void queue_request(PeerId peer, RequestKind kind) noexcept
+    {
+        rt_.peers->control(peer).queued.fetch_or(request_bit(kind), std::memory_order_acq_rel);
+        request(HandshakeRequest{.kind = kind, .peer = static_cast<u32>(peer), .epoch = 0});
+    }
+
+    static void on_grace(rcu_head* h) noexcept
+    {
+        // NOLINTNEXTLINE(*-reinterpret-cast): the head is the first member (standard layout)
+        reinterpret_cast<Reclaim*>(h)->done.store(true, std::memory_order_release);
+    }
+
+#if STYX_FAULT_POINTS
+    // Testhooks (--test-churn-every S): every S seconds, the last configured
+    // peer is removed, or added back from its saved configuration.
+    void churn(MonoTime now) noexcept
+    {
+        if (churn_every_s == 0 || !rt_.churn_peer || ++churn_ticks_ % churn_every_s != 0 ||
+            (churn_count != 0 && churn_done_ >= churn_count)) {
+            return;
+        }
+        ++churn_done_;
+        PeerConfig const& pc = *rt_.churn_peer;
+        for (usize i = 0; i < slots_.size(); ++i) {
+            PeerId const p{static_cast<u32>(i)};
+            if (slots_[i] == SlotState::present &&
+                rt_.peers->immutable(p).public_key == pc.public_key) {
+                (void)remove_peer(p, now);
+                return;
+            }
+        }
+        if (!add_peer(pc, now)) {
+            log_event("peer-add-failed", {"reason=no free slot"});
+        }
+    }
+#endif
+
     static void report_drop(std::string_view name, u64 now_total, u64& seen, u64& logged) noexcept
     {
         if (now_total > seen && logged < logged_per_kind) {
@@ -579,6 +744,23 @@ private:
     std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
     std::string_view notify_socket_;    // $NOTIFY_SOCKET; empty without systemd
     bool watchdog_failed_ = false;
+
+    // §6.3: per slot, control's view; a removed slot drains for a grace period.
+    enum class SlotState : u8 { free, present, draining };
+    struct Reclaim {
+        rcu_head head{}; // first: on_grace recovers the Reclaim from it
+        std::atomic<bool> done{false};
+    };
+    static_assert(std::is_standard_layout_v<Reclaim>);
+    std::vector<SlotState> slots_;
+    std::unique_ptr<Reclaim[]> reclaim_; // NOLINT(*-avoid-c-arrays): one per slot, never moved
+    usize draining_ = 0;
+    std::vector<u64> traffic_;      // per worker, data packets in the last second
+    std::vector<u64> traffic_seen_; // per worker, the totals at the last sample
+#if STYX_FAULT_POINTS
+    u64 churn_ticks_ = 0;
+    u32 churn_done_ = 0;
+#endif
 };
 
 void ControlDeleter::operator()(Control* c) const noexcept

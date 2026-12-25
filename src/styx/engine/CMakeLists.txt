@@ -10,6 +10,7 @@ add_library(styx_engine STATIC
     interim_config.cpp
     liveness.cpp
     log.cpp
+    peers.cpp
     shared.cpp
     startup.cpp
     worker.cpp)

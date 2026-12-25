@@ -129,7 +129,10 @@ Expect oracle(std::span<u8 const> p)
         return {};
     }
     unsigned const version = p[0] >> 4U;
-    if (version == version_v4 && p.size() >= ipv4_header_size) {
+    // IHL at least 5 since 0057 (Wire.3d InnerIpv4).
+    constexpr unsigned min_ihl = 5;
+    constexpr unsigned ihl_mask = 0x0F;
+    if (version == version_v4 && p.size() >= ipv4_header_size && (p[0] & ihl_mask) >= min_ihl) {
         usize const total = be16(p, ipv4_total_length);
         if (total >= ipv4_header_size && total <= p.size() && p[ipv4_source] == allowed_v4_first) {
             return {.deliver = true, .length = total};

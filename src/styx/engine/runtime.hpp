@@ -85,7 +85,9 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
 
     std::unique_ptr<PeerTable> peers;
     usize configured_peers = 0; // the first configured_peers of `peers`
-    RouteTable routes;
+#if STYX_FAULT_POINTS
+    std::optional<PeerConfig> churn_peer; // the last peer's config, for churn_every_s
+#endif
     // Feature 3 §6.4: the handshake engine's install gate. Its
     // initiated_epoch array is the handshake thread's.
     InstallGateState gate;

@@ -57,6 +57,14 @@ bool apply_hook(std::string_view a, Value const& value, Number const& number, Ho
         h.nonce_log = std::string(value("a file"));
         return true;
     }
+    if (a == "--test-churn-every") {
+        h.churn_every_s = static_cast<u32>(number("seconds"));
+        return true;
+    }
+    if (a == "--test-churn-count") {
+        h.churn_count = static_cast<u32>(number("a count"));
+        return true;
+    }
     if (a == "--test-flow-order") {
         h.flow_order = true;
         return true;

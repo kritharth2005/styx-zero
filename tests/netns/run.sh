@@ -8,7 +8,7 @@
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops |
-#             stall | nonce | rekey-load | ofo;
+#             stall | nonce | rekey-load | ofo | churn;
 #             by hand only:
 #             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
@@ -1511,6 +1511,51 @@ rekey_load() {
     fi
 }
 
+# Run-time peers under traffic (Feature 5 §6.3, §11.2): the testhooks engine
+# removes the stock peer every 2 s and adds it back (into the least busy
+# owner's free slot), 7 times each, while pings run both ways. The engine must
+# keep running, stop traffic at each removal, handshake again after each add,
+# and exit 0.
+churn() {
+    [[ -n $engine ]] || fail "churn runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-churn-every --extra 2 \
+        --extra --test-churn-count --extra 14
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    local secs=${STYX_CHURN_SECONDS:-30}
+    inA ping -q -n -i 0.01 -w "$secs" 10.77.0.2 >"$work/churn-a.out" 2>&1 &
+    local pa=$!
+    inB ping -q -n -i 0.01 -w "$secs" 10.77.0.1 >"$work/churn-b.out" 2>&1 &
+    local pb=$!
+    wait "$pa" "$pb" || true
+    kill -0 "$styx_pid" 2>/dev/null || fail "the engine died during the churn"
+    local removed added
+    removed=$(count_of ' peer-removed ') added=$(count_of ' peer-added ')
+    log "churn: removed $removed, added $added; A: $(tail -2 "$work/churn-a.out" | head -1); B: $(tail -2 "$work/churn-b.out" | head -1)"
+    ((removed == 7 && added == 7)) || fail "expected 7 removals and 7 additions"
+    # The live peer is gone for 14 of the 30 s: each re-add needs a new
+    # handshake, and the removals must really stop traffic.
+    local hs sent got
+    hs=$(count_of ' established')
+    ((hs >= 8)) || fail "only $hs handshakes; each re-added peer needs its own"
+    read -r sent got < <(sed -n 's/^\([0-9]*\) packets transmitted, \([0-9]*\) received.*/\1 \2/p' "$work/churn-a.out")
+    ((got * 4 >= sent)) || fail "A received $got of $sent pings: traffic did not come back"
+    ((got * 10 <= sent * 9)) || fail "A received $got of $sent pings: a removal did not stop traffic"
+    if grep -E ' peer-(refused|add-failed) ' "$work/styx.log" >&2; then
+        fail "a re-add was refused"
+    fi
+    local i
+    for ((i = 0; i < 50; i++)); do
+        inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 && break
+    done
+    ping_ok "$nsA" 10.77.0.2
+    ping_ok "$nsB" 10.77.0.1
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $? after the churn"
+    log "churn: $(grep -o 'what=staged_dropped_removed n=[0-9]*' "$work/styx.log" | tail -1)"
+}
+
 # No added reordering (decision 0060): bulk TCP each way at W = 1, then at
 # STYX_ENGINE_WORKERS, with the testhooks engine checking each inner TCP
 # flow's order at its TUN writes. No segment may go backwards there. The
@@ -1581,6 +1626,7 @@ stall) stall ;;
 nonce) nonce ;;
 rekey-load) rekey_load ;;
 ofo) ofo ;;
+churn) churn ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
 ceiling) ceiling ;;

@@ -50,6 +50,10 @@ struct HookOptions {
     // --test-flow-order: check each inner TCP flow's order at the TUN write and
     // log a flow-order summary line when the engine stops (decision 0060).
     bool flow_order = false;
+    // --test-churn-every S: every S seconds control removes the last
+    // configured peer, or adds it back (Feature 5 §6.3).
+    u32 churn_every_s = 0;
+    u32 churn_count = 0; // --test-churn-count N: stop after N (0: never)
 };
 
 struct SplitArgs {

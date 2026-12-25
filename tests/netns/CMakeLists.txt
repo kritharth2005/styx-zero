@@ -207,6 +207,15 @@ foreach(impl kernel wggo)
         ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endforeach()
 
+# Feature 5 §11.2 (M4): run-time peers under traffic. The testhooks engine
+# removes and re-adds the live (stock) peer 7 times while pings run both ways.
+foreach(impl kernel wggo)
+    add_test(NAME NetnsPipeline.w4.${impl}.churn COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh churn ${impl} styx)
+    set_tests_properties(NetnsPipeline.w4.${impl}.churn PROPERTIES
+        LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+endforeach()
+
 # Feature 3 §11.3 (M2): lost handshake at rekey. The rekey matrix's stream
 # with the first k = 1, 3 and 11 rekey initiations dropped by an nftables
 # rule, at W = 1 and 4, against both stock implementations, both roles: 24

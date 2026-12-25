@@ -52,6 +52,7 @@ styx_add_test_executable(styx_session_test
     session/install_gate_test.cpp
     session/prefix_trie_test.cpp
     session/rate_limiter_test.cpp
+    session/runtime_peers_test.cpp
     session/reconnect_test.cpp
     session/replay_test.cpp
     session/sessions_test.cpp

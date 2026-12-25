@@ -4,15 +4,11 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/inject.hpp"
-#include "styx/proto/messages.hpp"
-#include "styx/session/allowed_ips.hpp"
 #include "styx/session/sessions.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <memory>
-#include <optional>
-#include <span>
 
 namespace styx::engine {
 
@@ -29,14 +25,21 @@ PeerTable::PeerTable(usize peers, u32 workers)
 
 void PeerTable::clear_activity(MonoTime now) noexcept
 {
-    u32 const never = never_tick(now);
     for (usize i = 0; i < size(); ++i) {
-        PeerActivity& a = activity_[i];
-        for (std::atomic<u32>* f :
-             {&a.last_rx, &a.last_data_rx, &a.last_tx, &a.last_data_tx, &a.tx_first_since_rx}) {
-            f->store(never, std::memory_order_relaxed);
-        }
+        clear_activity(PeerId{static_cast<u32>(i)}, now);
     }
+}
+
+void PeerTable::clear_activity(PeerId p, MonoTime now) noexcept
+{
+    u32 const never = never_tick(now);
+    PeerActivity& a = activity_[index(p)];
+    for (std::atomic<u32>* f :
+         {&a.last_rx, &a.last_data_rx, &a.last_tx, &a.last_data_tx, &a.tx_first_since_rx}) {
+        f->store(never, std::memory_order_relaxed);
+    }
+    a.handshake_wanted.store(0, std::memory_order_relaxed);
+    a.wake.store(0, std::memory_order_relaxed);
 }
 
 bool InstallGateState::allows(void const* ctx, PeerId peer, bool initiator) noexcept
@@ -70,28 +73,6 @@ usize index_table_live_for(usize max_peers, u32 workers) noexcept
     usize const at_least_256_slots = 64;
     return std::max(
         {session::SessionTable::indices_needed(max_peers), filtered, at_least_256_slots});
-}
-
-void RouteTable::add(session::IpPrefix const& prefix, PeerId peer)
-{
-    routes_.push_back(Route{.prefix = prefix, .peer = peer});
-}
-
-void RouteTable::finish()
-{
-    std::ranges::stable_sort(
-        routes_, [](Route const& a, Route const& b) { return a.prefix.bits > b.prefix.bits; });
-}
-
-std::optional<PeerId> RouteTable::lookup(proto::IpFamily family,
-                                         std::span<u8 const> destination) const noexcept
-{
-    for (Route const& r : routes_) {
-        if (r.prefix.contains(family, destination)) {
-            return r.peer;
-        }
-    }
-    return std::nullopt;
 }
 
 } // namespace styx::engine

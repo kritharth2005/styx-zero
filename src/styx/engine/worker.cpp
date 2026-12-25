@@ -1222,7 +1222,7 @@ private:
                 counters().malformed.add();
                 continue;
             }
-            auto const peer = rt_.routes.lookup(view->family(), view->destination());
+            auto const peer = rt_.sessions->route(view->family(), view->destination());
             if (!peer) {
                 counters().no_route.add();
                 continue;
@@ -1440,8 +1440,10 @@ private:
             PeerId const peer{p};
             u32 const gen = peers().control(peer).staged_gen.load(std::memory_order_relaxed);
             if (gen != staging_.drop_generation(p)) {
+                bool const removed =
+                    peers().control(peer).removed.load(std::memory_order_relaxed) != 0;
                 while (!staging_.empty(p)) {
-                    counters().staged_dropped.add();
+                    (removed ? counters().staged_dropped_removed : counters().staged_dropped).add();
                     pool_.free(staging_.pop(p).buf);
                 }
             } else {
@@ -1709,7 +1711,7 @@ private:
             counters().inner_bad.add(count);
             return;
         }
-        auto const peer = rt_.routes.lookup(view->family(), view->destination());
+        auto const peer = rt_.sessions->route(view->family(), view->destination());
         if (!peer) {
             counters().no_route.add(count);
             return;

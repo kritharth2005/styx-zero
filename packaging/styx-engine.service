@@ -8,9 +8,9 @@
 # usage or config error (exit 2) would only fail again.
 #
 # LimitMEMLOCK: the keypair slab and handshake secrets are mlocked at
-# startup (feature 1 §4.3). At the largest MaxPeers the config accepts
-# (65536) they take 366481408 bytes; the limit is that, rounded up to
-# 350 MiB, so no valid config needs a different unit. It is a ceiling, not
+# startup (feature 1 §4.3; Feature 5 §6.3 adds a staging slot per peer).
+# At the largest MaxPeers the config accepts (65536) they take 370675712
+# bytes; the limit is that, rounded up to 354 MiB, so no valid config needs a different unit. It is a ceiling, not
 # a reservation: the default MaxPeers (64) locks far less.
 # tests/engine/systemd_unit_test.cpp recomputes the figure.
 
@@ -25,7 +25,7 @@ RestartSec=1
 RestartPreventExitStatus=2
 WatchdogSec=10
 OOMScoreAdjust=-900
-LimitMEMLOCK=367001600
+LimitMEMLOCK=371195904
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_IPC_LOCK
 RuntimeDirectory=styx
 

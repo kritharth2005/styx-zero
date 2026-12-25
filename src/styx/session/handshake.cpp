@@ -20,7 +20,9 @@
 #include "styx/session/sessions.hpp"
 #include "styx/session/tai64n.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <expected>
 #include <optional>
 #include <span>
@@ -40,6 +42,8 @@ DropReason reason_of(HandshakeError e) noexcept
         return DropReason::decryption_failed;
     case HandshakeError::no_index:
         return DropReason::no_index;
+    case HandshakeError::key_in_use: // only from add_staged
+        break;
     }
     return DropReason::decryption_failed;
 }
@@ -75,15 +79,63 @@ private:
 
 } // namespace
 
-usize HandshakeEngine::KeyHash::operator()(crypto::X25519PublicKey const& k) const noexcept
+HandshakeEngine::KeyIndex::KeyIndex(usize max_keys)
+    : table_(std::bit_ceil(std::max<usize>(2 * max_keys, 2)))
 {
-    // Public keys from configuration; the map is never filled from the
-    // network, so a plain hash is enough.
+}
+
+usize HandshakeEngine::KeyIndex::home(crypto::X25519PublicKey const& k) const noexcept
+{
+    // Keys come from configuration, never the network: a plain hash is enough.
     u64 v = 0;
     for (usize i = 0; i < 8; ++i) {
         v |= static_cast<u64>(k.at(i)) << (8U * i);
     }
-    return static_cast<usize>(v);
+    return static_cast<usize>(v) & (table_.size() - 1);
+}
+
+std::optional<PeerId>
+HandshakeEngine::KeyIndex::find(crypto::X25519PublicKey const& k) const noexcept
+{
+    for (usize i = home(k);; i = (i + 1) & (table_.size() - 1)) {
+        Entry const& e = table_[i];
+        if (!e.used) {
+            return std::nullopt;
+        }
+        if (e.key == k) {
+            return e.id;
+        }
+    }
+}
+
+void HandshakeEngine::KeyIndex::insert(crypto::X25519PublicKey const& k, PeerId id) noexcept
+{
+    usize i = home(k);
+    while (table_[i].used) {
+        i = (i + 1) & (table_.size() - 1);
+    }
+    table_[i] = Entry{.key = k, .id = id, .used = true};
+}
+
+void HandshakeEngine::KeyIndex::erase(crypto::X25519PublicKey const& k) noexcept
+{
+    usize const mask = table_.size() - 1;
+    usize hole = home(k);
+    while (table_[hole].used && table_[hole].key != k) {
+        hole = (hole + 1) & mask;
+    }
+    if (!table_[hole].used) {
+        return;
+    }
+    // Backward-shift deletion keeps every probe chain unbroken without tombstones.
+    for (usize j = (hole + 1) & mask; table_[j].used; j = (j + 1) & mask) {
+        usize const h = home(table_[j].key);
+        if (((j - h) & mask) >= ((j - hole) & mask)) {
+            table_[hole] = table_[j];
+            hole = j;
+        }
+    }
+    table_[hole] = Entry{};
 }
 
 void HandshakeEngine::Secrets::wipe_work() noexcept
@@ -102,7 +154,8 @@ usize HandshakeEngine::locked_bytes(usize max_peers) noexcept
 {
     return crypto::LockedRegion::rounded_size(crypto::LockedArray<Secrets>::bytes_for(1)) +
            crypto::LockedRegion::rounded_size(
-               crypto::LockedArray<PeerSecrets>::bytes_for(max_peers));
+               crypto::LockedArray<PeerSecrets>::bytes_for(max_peers)) +
+           crypto::LockedRegion::rounded_size(crypto::LockedArray<PeerSetup>::bytes_for(max_peers));
 }
 
 std::expected<HandshakeEngine, MemlockError>
@@ -122,27 +175,39 @@ HandshakeEngine::create(StaticIdentity identity, HandshakeConfig config, RandomS
     if (!peer_secrets) {
         return fail(peer_secrets.error());
     }
+    auto setup = crypto::LockedArray<PeerSetup>::create(max_peers);
+    if (!setup) {
+        return fail(setup.error());
+    }
     // Moving a Secret wipes the source: the private key now exists only in
     // locked memory (and in whatever the caller built `identity` from).
     secrets->emplace_back(std::move(identity));
-    return HandshakeEngine(std::move(*secrets), std::move(*peer_secrets), config, rng, indices,
-                           sessions);
+    return HandshakeEngine(std::move(*secrets), std::move(*peer_secrets), std::move(*setup), config,
+                           rng, indices, sessions);
 }
 
 HandshakeEngine::HandshakeEngine(crypto::LockedArray<Secrets> secrets,
                                  crypto::LockedArray<PeerSecrets> peer_secrets,
-                                 HandshakeConfig config, RandomSource& rng, IndexTable& indices,
-                                 SessionTable& sessions)
+                                 crypto::LockedArray<PeerSetup> setup, HandshakeConfig config,
+                                 RandomSource& rng, IndexTable& indices, SessionTable& sessions)
     : secrets_(std::move(secrets))
     , peer_secrets_(std::move(peer_secrets))
+    , setup_(std::move(setup))
     , rng_(&rng)
     , indices_(&indices)
     , sessions_(&sessions)
     , index_policy_(config.index_policy)
     , install_gate_(config.install_gate)
     , limiter_(config.rate_limit, rng)
+    , by_static_(peer_secrets_.capacity())
 {
-    peers_.reserve(peer_secrets_.capacity());
+    // Every slot exists from the start, absent until added (§6.3).
+    usize const n = peer_secrets_.capacity();
+    peers_.resize(n);
+    for (usize i = 0; i < n; ++i) {
+        peers_[i].secrets = &peer_secrets_.emplace_back(crypto::X25519PublicKey{});
+        setup_.emplace_back();
+    }
 }
 
 std::optional<u32> HandshakeEngine::allocate_index(PeerId peer) noexcept
@@ -190,19 +255,68 @@ HandshakeEngine::SecretLocations HandshakeEngine::secret_locations(PeerId peer) 
 std::expected<PeerId, HandshakeError>
 HandshakeEngine::add_peer(crypto::X25519PublicKey const& remote_static, std::span<u8 const, 32> psk)
 {
-    if (auto const it = by_static_.find(remote_static); it != by_static_.end()) {
-        return it->second;
+    if (auto const id = by_static_.find(remote_static)) {
+        return *id;
     }
-    STYX_ASSERT(peers_.size() < peer_secrets_.capacity());
-    PeerSecrets& ps = peer_secrets_.emplace_back(remote_static);
-    if (auto r = make_peer_keys(ps.keys, secrets().identity, remote_static, psk); !r) {
-        peer_secrets_.pop_back(); // make_peer_keys wiped what it wrote
+    auto const free = std::ranges::find_if(peers_, [](Peer const& p) { return !p.present; });
+    STYX_ASSERT(free != peers_.end());
+    auto const id = static_cast<PeerId>(free - peers_.begin());
+    if (auto r = add_at(id, remote_static, psk); !r) {
         return std::unexpected(r.error());
     }
-    auto const id = static_cast<PeerId>(peers_.size());
-    peers_.emplace_back().secrets = &ps;
-    by_static_.emplace(remote_static, id);
     return id;
+}
+
+std::expected<void, HandshakeError>
+HandshakeEngine::add_at(PeerId slot, crypto::X25519PublicKey const& remote_static,
+                        std::span<u8 const, 32> psk) noexcept
+{
+    auto const i = static_cast<usize>(slot);
+    STYX_ASSERT(i < peers_.size());
+    STYX_ASSERT(!peers_[i].present);
+    if (by_static_.find(remote_static)) {
+        return std::unexpected(HandshakeError::key_in_use);
+    }
+    PeerSecrets& ps = peer_secrets_.replace(i, remote_static);
+    if (auto r = make_peer_keys(ps.keys, secrets().identity, remote_static, psk); !r) {
+        return std::unexpected(r.error()); // make_peer_keys wiped what it wrote
+    }
+    Peer& peer = peers_[i];
+    peer = Peer{};
+    peer.secrets = &ps;
+    peer.present = true;
+    by_static_.insert(remote_static, slot);
+    return {};
+}
+
+void HandshakeEngine::stage_peer(PeerId slot, crypto::X25519PublicKey const& remote_static,
+                                 std::span<u8 const, 32> psk) noexcept
+{
+    PeerSetup& s = setup_[static_cast<usize>(slot)];
+    s.remote_static = remote_static;
+    std::ranges::copy(psk, s.psk.mutable_bytes().begin());
+}
+
+std::expected<void, HandshakeError> HandshakeEngine::add_staged(PeerId slot) noexcept
+{
+    PeerSetup& s = setup_[static_cast<usize>(slot)];
+    auto r = add_at(slot, s.remote_static, s.psk.bytes());
+    s.psk.wipe();
+    s.remote_static = {};
+    return r;
+}
+
+void HandshakeEngine::remove_peer(PeerId slot) noexcept
+{
+    auto const i = static_cast<usize>(slot);
+    if (!present(slot)) {
+        return;
+    }
+    (void)cancel_pending(slot);
+    by_static_.erase(peers_[i].secrets->keys.remote_static);
+    // The old element's destructor wipes its secrets (invariant 6).
+    peers_[i] = Peer{};
+    peers_[i].secrets = &peer_secrets_.replace(i, crypto::X25519PublicKey{});
 }
 
 TimestampSource& HandshakeEngine::timestamps(PeerId peer) noexcept
@@ -299,10 +413,10 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
     }
     // Step 6: a configured peer.
     auto const found = by_static_.find(state.remote_static);
-    if (found == by_static_.end()) {
+    if (!found) {
         return drop(DropReason::unknown_peer);
     }
-    auto& peer = peers_.at(static_cast<usize>(found->second));
+    auto& peer = peers_.at(static_cast<usize>(*found));
     auto& ps = *peer.secrets;
     // Step 7: ss (precomputed); decrypt the timestamp.
     if (auto r = consume_initiation_timestamp(state, *msg, ps.keys, s.scratch); !r) {
@@ -318,13 +432,13 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
     }
     // Feature 3 §6.4: a disabled peer's initiation gets no reply, and
     // changes nothing (its timestamp is not recorded).
-    if (!install_allowed(found->second, false)) {
+    if (!install_allowed(*found, false)) {
         Outcome o = drop(DropReason::refused);
-        o.peer = found->second;
+        o.peer = *found;
         return o;
     }
     // Step 10: message 2 (two more DHs) and the new keypair.
-    auto const allocated = allocate_index(found->second);
+    auto const allocated = allocate_index(*found);
     if (!allocated) {
         return drop(DropReason::no_index);
     }
@@ -337,9 +451,9 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
         indices_->release(index);
         return drop(reason_of(r.error()));
     }
-    indices_->bind_handshake(index, found->second);
+    indices_->bind_handshake(index, *found);
     // Step 10: the new keypair goes to next (§4.2); a full slab fails cleanly.
-    o.keypair = sessions_->install(found->second, std::move(session), now);
+    o.keypair = sessions_->install(*found, std::move(session), now);
     if (o.keypair == nullptr) {
         indices_->release(index);
         return drop(DropReason::no_keypair);
@@ -352,7 +466,7 @@ Outcome HandshakeEngine::on_initiation(std::span<u8 const> datagram, SourceAddre
     peer.last_response_index = index;
     peer.has_last_response = true;
     o.kind = Outcome::Kind::send_response;
-    o.peer = found->second;
+    o.peer = *found;
     return o;
 }
 

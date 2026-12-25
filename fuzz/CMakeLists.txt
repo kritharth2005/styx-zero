@@ -129,3 +129,12 @@ foreach(_name IN LISTS _styx_io_targets)
     set_tests_properties(${_target} PROPERTIES
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endforeach()
+
+# Feature 5 §11.3 (M4): the allowed-IPs trie against a linear reference.
+styx_add_fuzz_target(fuzz_session_trie trie_fuzz.cpp)
+target_link_libraries(fuzz_session_trie PRIVATE styx::session)
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_session_trie")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_session_trie COMMAND fuzz_session_trie -runs=200000 -max_len=1024 "${_corpus}")
+set_tests_properties(fuzz_session_trie PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")

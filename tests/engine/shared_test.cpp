@@ -5,9 +5,7 @@
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/shared.hpp"
-#include "styx/proto/messages.hpp"
 #include "styx/rt/timer_wheel.hpp"
-#include "styx/session/allowed_ips.hpp"
 #include "styx/session/index_table.hpp"
 #include "styx/session/sessions.hpp"
 
@@ -17,7 +15,6 @@
 
 #include <array>
 #include <optional>
-#include <string_view>
 
 namespace styx::engine {
 namespace {
@@ -82,34 +79,6 @@ TEST(PeerTableTest, FilteredAllocationNeverRunsOutAtFullLoad)
             }
         }
     }
-}
-
-session::IpPrefix prefix(std::string_view text)
-{
-    auto const p = session::IpPrefix::parse(text);
-    if (!p) {
-        ADD_FAILURE() << "bad prefix " << text;
-        return {};
-    }
-    return *p;
-}
-
-TEST(RouteTableTest, LongestPrefixWins)
-{
-    RouteTable routes;
-    routes.add(prefix("10.0.0.0/8"), PeerId{1});
-    routes.add(prefix("10.1.0.0/16"), PeerId{2});
-    routes.add(prefix("fd00::/64"), PeerId{3});
-    routes.finish();
-    std::array<u8, 4> const a{10, 1, 2, 3};
-    std::array<u8, 4> const b{10, 2, 2, 3};
-    std::array<u8, 4> const c{11, 0, 0, 1};
-    EXPECT_EQ(routes.lookup(proto::IpFamily::v4, a), PeerId{2});
-    EXPECT_EQ(routes.lookup(proto::IpFamily::v4, b), PeerId{1});
-    EXPECT_EQ(routes.lookup(proto::IpFamily::v4, c), std::nullopt);
-    std::array<u8, 16> v6{0xfd};
-    v6[15] = 9;
-    EXPECT_EQ(routes.lookup(proto::IpFamily::v6, v6), PeerId{3});
 }
 
 TEST(TickTest, TicksCompareAcrossWrap)

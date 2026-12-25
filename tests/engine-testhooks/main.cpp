@@ -42,6 +42,8 @@ int main(int argc, char** argv)
         styx::testhooks::arm_flow_order(split.hooks);
         styx::session::null_aead = split.hooks.null_aead;
         styx::engine::steal_always = split.hooks.steal_always;
+        styx::engine::churn_every_s = split.hooks.churn_every_s;
+        styx::engine::churn_count = split.hooks.churn_count;
         styx::testhooks::EphemeralRandom rng;
         if (split.hooks.ephemeral_file) {
             rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));

@@ -15,27 +15,33 @@
 // takes a keypair out of the word retires it: removes it from the index
 // table, then defers its free with call_rcu (§4.3).
 //
-// Threads: install, retire_all and set_allowed_ips from the handshake or
-// control thread; encrypt from any registered thread; decrypt from any
-// registered thread; commit only from the peer's ordered receive stage. Every
-// data-path call runs inside an RcuReadLock (rcu.hpp).
+// Allowed IPs (Feature 5 §6.2): one PrefixTrie for all peers, written by the
+// control thread, read lock-free by the data path for routing and step 12.
+//
+// Threads: install, retire_all from the handshake or control thread;
+// set_allowed_ips and remove_allowed_ips from the control thread; encrypt from any registered
+// thread; decrypt from any registered thread; commit only from the peer's ordered receive stage.
+// Every data-path call runs inside an RcuReadLock (rcu.hpp).
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/locked_memory.hpp"
 #include "styx/crypto/secret_slab.hpp"
 #include "styx/proto/constants.hpp"
+#include "styx/proto/messages.hpp"
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/index_table.hpp"
 #include "styx/session/keypair.hpp"
 #include "styx/session/memlock.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
+#include "styx/session/prefix_trie.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -161,8 +167,20 @@ public:
     SessionTable(SessionTable&&) = delete;
     SessionTable& operator=(SessionTable&&) = delete;
 
-    // Configuration (control thread, before the peer has traffic).
+    // Control thread: the peer's prefixes become exactly `prefixes`; one
+    // another peer holds moves (§6.2). False if out of memory: the peer then
+    // holds a subset, so the caller removes the peer.
     [[nodiscard]] bool set_allowed_ips(PeerId peer, std::span<IpPrefix const> prefixes);
+    // Control thread: unmaps every prefix of `peer` (§6.3 removal).
+    void remove_allowed_ips(PeerId peer);
+
+    // §6.2 send lookup: the peer whose allowed IPs best match `destination`.
+    // Any thread, in an RcuReadLock.
+    [[nodiscard]] std::optional<PeerId> route(proto::IpFamily family,
+                                              std::span<u8 const> destination) const noexcept
+    {
+        return allowed_.lookup(family, destination);
+    }
 
     // §4.2 "handshake completes": takes the session's keys into a new
     // keypair and binds `session.local_index` (which the caller allocated)
@@ -231,7 +249,6 @@ private:
         // Written by the handshake thread (install) and the peer's ordered
         // stage (promotion), always by CAS.
         std::atomic<u64> slots{empty_word};
-        AllowedIps allowed; // fixed after configuration
     };
 
     SessionTable(crypto::ObjectSlab<Keypair> slab, IndexTable& indices, usize max_peers);
@@ -247,6 +264,7 @@ private:
     crypto::ObjectSlab<Keypair> slab_;
     IndexTable* indices_;          // not owned
     std::vector<PeerState> peers_; // sized once
+    PrefixTrie allowed_;           // §6.2: every peer's allowed IPs
     // Keypairs ever retired (by any thread that retires: handshake, ordered
     // receive stage, control) and reclaimed (by the RCU callback thread).
     // Only the destructor reads them; see ~SessionTable.

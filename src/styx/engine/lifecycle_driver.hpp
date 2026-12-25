@@ -89,6 +89,10 @@ public:
     // §8.3: every configured peer (the first `count`) gets its configured
     // intent. Before this, every peer is Disabled.
     void start(usize count, MonoTime now) noexcept;
+    // Feature 5 §6.3: a peer added at run time takes its slot's configuration
+    // and intent. Its state (and so its epoch) carries on from any earlier
+    // peer in the slot, so a stale result for that one stays stale.
+    void configure(PeerId peer, MonoTime now) noexcept;
 
     void on_handshake_result(HandshakeResult const& r, MonoTime now) noexcept;
     void on_worker_event(WorkerEvent const& e, MonoTime now) noexcept;

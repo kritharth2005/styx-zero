@@ -41,7 +41,6 @@
 #include <expected>
 #include <optional>
 #include <span>
-#include <unordered_map>
 #include <vector>
 
 namespace styx::session {
@@ -138,6 +137,22 @@ public:
     [[nodiscard]] std::expected<PeerId, HandshakeError>
     add_peer(crypto::X25519PublicKey const& remote_static, std::span<u8 const, 32> psk);
 
+    // Feature 5 §6.3, run-time peers in two steps. stage_peer (control thread,
+    // `slot` absent) puts the key and PSK in locked memory; add_staged (this
+    // engine's thread, after a release-acquire handoff) adds the peer at
+    // `slot` and wipes the staging. Fails if the key is low-order or held.
+    void stage_peer(PeerId slot, crypto::X25519PublicKey const& remote_static,
+                    std::span<u8 const, 32> psk) noexcept;
+    [[nodiscard]] std::expected<void, HandshakeError> add_staged(PeerId slot) noexcept;
+    // Removes the peer at `slot`: its pending initiation is destroyed and its
+    // per-peer secrets wiped. Its keypairs are the SessionTable's (retire_all).
+    void remove_peer(PeerId slot) noexcept;
+    [[nodiscard]] bool present(PeerId slot) const noexcept
+    {
+        auto const i = static_cast<usize>(slot);
+        return i < peers_.size() && peers_[i].present;
+    }
+
     // Initiator: message 1 to `peer`, mac1 and mac2 included. Replaces any
     // pending handshake with that peer. Fails with no_index when the index
     // table is full.
@@ -200,6 +215,12 @@ private:
         void wipe_work() noexcept;
     };
 
+    // A run-time peer's key and PSK between stage_peer and add_staged.
+    struct PeerSetup {
+        crypto::X25519PublicKey remote_static{};
+        crypto::SecretKey32 psk;
+    };
+
     // One per peer, in locked memory.
     struct PeerSecrets {
         PeerKeys keys;           // PSK and the precomputed static-static DH
@@ -222,15 +243,36 @@ private:
         bool has_last_initiation = false;
         u32 last_response_index = 0; // to match a cookie reply to our response
         bool has_last_response = false;
+        bool present = false; // removed or never added: unreachable (§6.3)
     };
 
-    struct KeyHash {
-        [[nodiscard]] usize operator()(crypto::X25519PublicKey const& k) const noexcept;
+    // Fixed capacity, built at create: adding a peer never allocates (§6.3).
+    class KeyIndex {
+    public:
+        explicit KeyIndex(usize max_keys);
+        [[nodiscard]] std::optional<PeerId> find(crypto::X25519PublicKey const& k) const noexcept;
+        void insert(crypto::X25519PublicKey const& k, PeerId id) noexcept;
+        void erase(crypto::X25519PublicKey const& k) noexcept;
+
+    private:
+        struct Entry {
+            crypto::X25519PublicKey key{};
+            PeerId id{};
+            bool used = false;
+        };
+        [[nodiscard]] usize home(crypto::X25519PublicKey const& k) const noexcept;
+        std::vector<Entry> table_; // linear probing; power of two, at most half full
     };
 
     HandshakeEngine(crypto::LockedArray<Secrets> secrets,
-                    crypto::LockedArray<PeerSecrets> peer_secrets, HandshakeConfig config,
-                    RandomSource& rng, IndexTable& indices, SessionTable& sessions);
+                    crypto::LockedArray<PeerSecrets> peer_secrets,
+                    crypto::LockedArray<PeerSetup> setup, HandshakeConfig config, RandomSource& rng,
+                    IndexTable& indices, SessionTable& sessions);
+
+    // Adds `remote_static` at `slot` (at most one past the last). False on a low-order key.
+    [[nodiscard]] std::expected<void, HandshakeError>
+    add_at(PeerId slot, crypto::X25519PublicKey const& remote_static,
+           std::span<u8 const, 32> psk) noexcept;
 
     [[nodiscard]] bool install_allowed(PeerId peer, bool initiator) const noexcept
     {
@@ -249,14 +291,15 @@ private:
 
     crypto::LockedArray<Secrets> secrets_;          // exactly one element
     crypto::LockedArray<PeerSecrets> peer_secrets_; // parallel to peers_
+    crypto::LockedArray<PeerSetup> setup_;          // one per slot, all built at create
     RandomSource* rng_;                             // not owned; outlives the engine
     IndexTable* indices_;                           // not owned; outlives the engine
     SessionTable* sessions_;                        // not owned; outlives the engine
     IndexPolicy index_policy_;
     InstallGate install_gate_;
     RateLimiter limiter_;
-    std::vector<Peer> peers_; // fixed after configuration; PeerId is the position
-    std::unordered_map<crypto::X25519PublicKey, PeerId, KeyHash> by_static_;
+    std::vector<Peer> peers_; // PeerId is the position; grows only up to max_peers
+    KeyIndex by_static_;
 };
 
 } // namespace styx::session

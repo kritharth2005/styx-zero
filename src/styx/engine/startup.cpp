@@ -1,11 +1,12 @@
 #include "styx/engine/startup.hpp"
 
-#include "styx/core/assert.hpp"
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/engine/config.hpp"
 #include "styx/engine/handshake_thread.hpp"
+#include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/log.hpp"
+#include "styx/engine/peers.hpp"
 #include "styx/engine/reconcile.hpp"
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/rx_pipeline.hpp"
@@ -232,33 +233,37 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
         return nullptr;
     }
     rt->handshake = boxed(std::move(hs));
+    // Feature 5 §6.3: the same steps as a run-time add, without the handshake thread.
+    MonoTime const now = rt::clock_now();
     for (usize i = 0; i < cfg.peers.size(); ++i) {
         PeerConfig const& pc = cfg.peers[i];
-        auto const id = rt->handshake->add_peer(pc.public_key, pc.psk.bytes());
-        if (!id) {
-            fail("config", "a peer's public key is a low-order point");
-            return nullptr;
-        }
-        STYX_ASSERT(static_cast<usize>(*id) == i);
-        if (!rt->sessions->set_allowed_ips(*id, pc.allowed_ips)) {
+        PeerId const id{static_cast<u32>(i)};
+        if (!configure_slot(*rt, id, pc, now)) {
             fail("allocate", "allowed IPs");
             return nullptr;
         }
-        for (auto const& prefix : pc.allowed_ips) {
-            rt->routes.add(prefix, *id);
-        }
-        PeerTable::Immutable& im = rt->peers->configure(*id);
-        im.public_key = pc.public_key;
-        im.owner = PeerTable::owner_of(*id, cfg.workers);
-        im.persistent_keepalive_s = pc.persistent_keepalive_s;
-        im.intent = pc.intent;
-        im.probe_after_s = pc.probe_after_s;
-        if (pc.endpoint) {
-            rt->peers->endpoint(*id).store(*pc.endpoint); // before publication (§7)
+        if (auto const r = rt->handshake->add_staged(id); !r) {
+            fail("config", r.error() == session::HandshakeError::key_in_use
+                               ? "two peers have the same public key"
+                               : "a peer's public key is a low-order point");
+            return nullptr;
         }
     }
+#if STYX_FAULT_POINTS
+    if (churn_every_s > 0 && !cfg.peers.empty()) {
+        PeerConfig const& live = cfg.peers.back(); // the netns tests' live peer
+        PeerConfig& c = rt->churn_peer.emplace();
+        c.public_key = live.public_key;
+        std::ranges::copy(live.psk.bytes(), c.psk.mutable_bytes().begin());
+        c.allowed_ips = live.allowed_ips;
+        c.endpoint = live.endpoint;
+        c.persistent_keepalive_s = live.persistent_keepalive_s;
+        c.intent = live.intent;
+        c.probe_after_s = live.probe_after_s;
+        c.roam = live.roam;
+    }
+#endif
     rt->configured_peers = cfg.peers.size();
-    rt->routes.finish();
     rt->handshake_jobs = boxed(rt::MpscRing<HandshakeJob>::create(handshake_ring_capacity));
     rt->handshake_results = boxed(rt::SpscRing<HandshakeResult>::create(result_ring_capacity));
     rt->requests = boxed(rt::SpscRing<HandshakeRequest>::create(request_kinds * max_peers));

@@ -8,7 +8,6 @@
 
 #include <array>
 #include <string_view>
-#include <vector>
 
 namespace styx::session {
 namespace {
@@ -47,40 +46,30 @@ TEST(AllowedIpsTest, RejectsMalformedText)
     }
 }
 
-TEST(AllowedIpsTest, MatchesOnPrefixBitsAndFamily)
+TEST(IpPrefixTest, MatchesOnPrefixBitsAndFamily)
 {
-    AllowedIps a;
-    std::vector<IpPrefix> const ps{prefix("10.0.0.0/23"), prefix("fd00:1::/32")};
-    a.assign(ps);
+    IpPrefix const v4 = prefix("10.0.0.0/23");
+    IpPrefix const v6p = prefix("fd00:1::/32");
     std::array<u8, 4> in{10, 0, 1, 255};
     std::array<u8, 4> out{10, 0, 2, 0};
-    EXPECT_TRUE(a.contains(IpFamily::v4, in));
-    EXPECT_FALSE(a.contains(IpFamily::v4, out));
+    EXPECT_TRUE(v4.contains(IpFamily::v4, in));
+    EXPECT_FALSE(v4.contains(IpFamily::v4, out));
     std::array<u8, 16> v6{0xfd, 0x00, 0x00, 0x01, 0xff};
-    EXPECT_TRUE(a.contains(IpFamily::v6, v6));
+    EXPECT_TRUE(v6p.contains(IpFamily::v6, v6));
     v6[3] = 2;
-    EXPECT_FALSE(a.contains(IpFamily::v6, v6));
+    EXPECT_FALSE(v6p.contains(IpFamily::v6, v6));
     // Same leading bytes, other family.
     std::array<u8, 16> v4_as_v6{10, 0, 1, 1};
-    EXPECT_FALSE(a.contains(IpFamily::v6, v4_as_v6));
+    EXPECT_FALSE(v4.contains(IpFamily::v6, v4_as_v6));
 }
 
-TEST(AllowedIpsTest, ZeroLengthPrefixMatchesTheWholeFamilyOnly)
+TEST(IpPrefixTest, ZeroLengthPrefixMatchesTheWholeFamilyOnly)
 {
-    AllowedIps a;
-    std::vector<IpPrefix> const ps{prefix("0.0.0.0/0")};
-    a.assign(ps);
+    IpPrefix const any4 = prefix("0.0.0.0/0");
     std::array<u8, 4> any{203, 0, 113, 9};
     std::array<u8, 16> v6{};
-    EXPECT_TRUE(a.contains(IpFamily::v4, any));
-    EXPECT_FALSE(a.contains(IpFamily::v6, v6));
-}
-
-TEST(AllowedIpsTest, EmptyListAllowsNothing)
-{
-    AllowedIps const a;
-    std::array<u8, 4> any{10, 0, 0, 1};
-    EXPECT_FALSE(a.contains(IpFamily::v4, any));
+    EXPECT_TRUE(any4.contains(IpFamily::v4, any));
+    EXPECT_FALSE(any4.contains(IpFamily::v6, v6));
 }
 
 } // namespace

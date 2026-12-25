@@ -78,6 +78,16 @@ public:
         return *p;
     }
 
+    // Destroys element i and builds a new one in its place (Feature 5 §6.3).
+    template <class... Args>
+    T& replace(usize i, Args&&... args) noexcept
+    {
+        STYX_ASSERT(i < size_);
+        element(i)->~T();
+        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): as emplace_back
+        return *::new (static_cast<void*>(raw(i))) T(std::forward<Args>(args)...);
+    }
+
     // Destroys the last element; its bytes stay in the region until the
     // next emplace_back overwrites them or the region is unmapped, so callers
     // wipe secrets first (as every Secret's destructor does).
