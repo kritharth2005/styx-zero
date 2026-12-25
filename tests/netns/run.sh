@@ -8,7 +8,7 @@
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops |
-#             stall;
+#             stall | nonce | rekey-load | ofo;
 #             by hand only:
 #             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
@@ -1457,6 +1457,97 @@ baseline() {
     engine_stopped=1
 }
 
+# --- Feature 5 §11.2 (M3): the send pipeline --------------------------------
+
+ofo_queue() { ip netns exec "$1" awk '$1 == "TcpExt:" {if (!h) {split($0, n); h = 1} else {for (i = 2; i <= NF; i++) if (n[i] == "TCPOFOQueue") print $i}}' /proc/net/netstat; }
+
+# Nonce uniqueness: the testhooks engine logs every sealed counter block while
+# four TCP flows saturate its send side (STYX_NONCE_SECONDS, default 60), so
+# several workers reserve from one keypair at once. No (keypair, counter)
+# pair may be sealed twice, and the log must cover every packet sent.
+nonce() {
+    [[ -n $engine ]] || fail "nonce runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-nonce-log --extra "$work/nonces.bin"
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    inB iperf3 -s -1 -p 5302 -B 10.77.0.2 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5302 -t "${STYX_NONCE_SECONDS:-60}" -P 4 -J >"$work/nonce-iperf.json" 2>&1 ||
+        fail "iperf3 to B failed"
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $? (the nonce log is incomplete or unwritten)"
+    log "nonce: $(report iperf "$work/nonce-iperf.json")"
+    log "nonce: $(grep -o 'nonce-log .*' "$work/styx.log" || true); $(grep -o ' pipeline-summary .*' "$work/styx.log" | tr '\n' ' ')"
+    local out rc=0
+    out=$("${STYX_PYTHON:-python3}" -B "$(dirname "$0")/check_nonces.py" "$work/nonces.bin" \
+        --sent "$(sum_field "$work/styx.log" tx_data)") || rc=$?
+    log "$out"
+    ((rc == 0)) || fail "a counter was sealed twice, or the log missed packets"
+}
+
+# Rekey under load: Styx initiates and rekeys at 120 s while TCP saturates the
+# tunnel both ways; no data packet may be dropped for a keypair reason.
+rekey_load() {
+    [[ -n $engine ]] || fail "rekey-load runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    local secs=${STYX_REKEY_LOAD_SECONDS:-140}
+    inB iperf3 -s -1 -p 5303 -B 10.77.0.2 >/dev/null 2>&1 &
+    pids+=($!)
+    inA iperf3 -s -1 -p 5304 -B 10.77.0.1 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5303 -t "$secs" -J >"$work/rekey-ab.json" 2>&1 &
+    local ab=$!
+    inB iperf3 -c 10.77.0.1 -p 5304 -t "$secs" -J >"$work/rekey-ba.json" 2>&1 || fail "iperf3 B->A failed"
+    wait "$ab" || fail "iperf3 A->B failed"
+    log "rekey-load: A->B $(report iperf "$work/rekey-ab.json"); B->A $(report iperf "$work/rekey-ba.json")"
+    (($(count_of ' established') >= 2)) || fail "no rekey during the transfer"
+    if grep -E ' drop what=(rx_drop_(unknown_index|expired|auth_failed)|queue_full_drop|staged_dropped)' "$work/styx.log" >&2; then
+        fail "Styx dropped data for a keypair reason during the rekey"
+    fi
+}
+
+# No added reordering: bulk TCP each way at W = 1, then at STYX_ENGINE_WORKERS,
+# each byte-for-byte intact; the receivers' TCPOFOQueue counts may not rise
+# above the W = 1 run's by more than STYX_OFO_SLACK (default 0).
+ofo_phase() { # LABEL WORKERS: one engine run; sets ofo_result to "A-receives B-receives" OFO deltas
+    local label=$1 w=$2
+    inB wg set "$wgif" peer "$styx_pub" remove
+    inB wg set "$wgif" peer "$styx_pub" preshared-key "$work/psk" allowed-ips 10.77.0.1/32 \
+        endpoint 192.0.2.1:51820
+    workers=$w
+    : >"$work/styx.log"
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    local a0 b0
+    a0=$(ofo_queue "$nsA") b0=$(ofo_queue "$nsB")
+    bulk_tcp "$nsB" 10.77.0.2 $((7110 + w)) 10 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 $((7120 + w)) 10 # A receives
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" 2>/dev/null || true
+    cp "$work/styx.log" "$work/styx-$label.log"
+    ofo_result="$(($(ofo_queue "$nsA") - a0)) $(($(ofo_queue "$nsB") - b0))"
+}
+
+ofo() {
+    [[ -n $engine && $impl != engine ]] || fail "ofo runs in engine mode against a stock peer"
+    local w=$workers one many
+    ofo_phase w1 1
+    one=$ofo_result
+    ofo_phase "w$w" "$w"
+    many=$ofo_result
+    log "ofo: TCPOFOQueue (A receives, B receives): W=1 [$one], W=$w [$many]"
+    local slack=${STYX_OFO_SLACK:-0} a1 b1 an bn
+    read -r a1 b1 <<<"$one"
+    read -r an bn <<<"$many"
+    ((an <= a1 + slack && bn <= b1 + slack)) || fail "more inner reordering at W=$w than at W=1"
+}
+
 # --- main -----------------------------------------------------------------
 log "kernel $(uname -r); $(wg --version 2>&1 | head -1)"
 if [[ $impl == wggo ]]; then log "wireguard-go $("$WIREGUARD_GO" --version 2>&1 | head -1)"; fi
@@ -1484,6 +1575,9 @@ socket-drops) socket_drops ;;
 gro) gro ;;
 tcp-drops) tcp_drops ;;
 stall) stall ;;
+nonce) nonce ;;
+rekey-load) rekey_load ;;
+ofo) ofo ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
 ceiling) ceiling ;;

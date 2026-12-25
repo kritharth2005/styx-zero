@@ -701,6 +701,59 @@ TEST(SessionsTest, BatchUsesConsecutiveCountersAndRespectsTheLimit)
     EXPECT_EQ(rx->counter, (u64{1} << 32U) + 5);
 }
 
+// Feature 5 §5.2: blocks reserved in order on one thread and sealed on
+// others carry their own counters, and decrypt and commit in order; a block
+// that would reach REJECT_AFTER_MESSAGES is refused and says so.
+TEST(SessionsTest, ReservedBlocksSealOnHelpers)
+{
+    Link l;
+    auto [ka, kb] = l.handshake(t0);
+    constexpr usize blocks = 16;
+    constexpr usize per_block = 5;
+    std::vector<std::unique_ptr<Tx>> txs;
+    std::vector<TxPacket> pkts;
+    for (usize i = 0; i < blocks * per_block; ++i) {
+        txs.push_back(std::make_unique<Tx>(ipv4_packet(40 + i)));
+        pkts.push_back(txs.back()->pkt);
+    }
+    std::vector<TxBlock> reserved;
+    {
+        RcuReadLock const lock;
+        for (usize b = 0; b < blocks; ++b) {
+            reserved.push_back(l.a.table->reserve(peer0, per_block, t0));
+            ASSERT_NE(reserved.back().keypair, nullptr);
+            EXPECT_EQ(reserved.back().first, b * per_block);
+        }
+    }
+    std::vector<std::thread> helpers;
+    constexpr usize threads = 4;
+    helpers.reserve(threads);
+    for (usize h = 0; h < threads; ++h) {
+        helpers.emplace_back([&, h] {
+            RcuThread const rcu;
+            RcuReadLock const lock;
+            for (usize b = h; b < blocks; b += threads) {
+                SessionTable::seal(reserved[b], std::span{pkts}.subspan(b * per_block, per_block),
+                                   mtu);
+            }
+        });
+    }
+    for (auto& t : helpers) {
+        t.join();
+    }
+    RcuReadLock const lock;
+    for (usize i = 0; i < pkts.size(); ++i) {
+        auto rx = l.b.table->decrypt(std::span{txs[i]->buf}.first(pkts[i].wire_len), t0);
+        ASSERT_TRUE(rx.has_value()) << i;
+        EXPECT_EQ(rx->counter, i);
+        EXPECT_EQ(l.b.table->commit(*rx, t0).kind, CommitKind::deliver) << i;
+    }
+    ka->send_counter.store(proto::reject_after_messages - 4, std::memory_order_relaxed);
+    auto const late = l.a.table->reserve(peer0, per_block, t0);
+    EXPECT_EQ(late.keypair, nullptr);
+    EXPECT_TRUE(late.at_limit);
+}
+
 // §10.2 nonce uniqueness: across many keypairs and rekeys, send ≠ receive
 // key, and no (key, nonce) pair is used twice by both sides together.
 TEST(SessionsTest, NoKeyNonceReuseAcrossDirectionsAndRekeys)

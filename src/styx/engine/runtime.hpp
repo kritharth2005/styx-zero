@@ -8,6 +8,7 @@
 #include "styx/engine/config.hpp"
 #include "styx/engine/rx_pipeline.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/tx_pipeline.hpp"
 #include "styx/os/fd.hpp"
 #include "styx/os/udp.hpp"
 #include "styx/rt/doorbell.hpp"
@@ -53,6 +54,7 @@ struct WorkerSlot {
     Heartbeat heartbeat;              // written by the worker
     SocketDrops socket_drops;         // written by control (decision 0028)
     RxPipe rx;                        // Feature 5: the owner's receive jobs, shared with helpers
+    TxPipe tx;                        // and its send jobs
 };
 
 // Feature 4 §2.3: what the kernel accepted at startup. Set before the

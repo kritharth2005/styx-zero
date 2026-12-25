@@ -277,30 +277,55 @@ SessionTable::Slots SessionTable::slots(PeerId peer) const noexcept
 SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 mtu,
                                  MonoTime now) noexcept
 {
+    TxBlock const b = reserve(peer, packets.size(), now);
+    if (b.keypair == nullptr) {
+        return SendResult{};
+    }
+    seal(b, packets, mtu);
+    return SendResult{.status = SendStatus::ok, .rekey_wanted = b.rekey_wanted};
+}
+
+TxBlock SessionTable::reserve(PeerId peer, u64 n, MonoTime now) noexcept
+{
     STYX_ASSERT(in_rcu_read_section());
     auto const p = static_cast<usize>(peer);
     STYX_ASSERT(p < peers_.size());
-    SendResult r;
+    TxBlock b;
     u64 const w = peers_[p].slots.load(std::memory_order_acquire);
     Keypair* const k = keypair_of(unpack(w, slot_bits, empty).current);
     if (k == nullptr) {
-        return r; // §4.2: the responder never sends under next
+        return b; // §4.2: the responder never sends under next
     }
     i64 const age = now - k->created;
     if (age >= reject_after_ns) {
-        return r;
+        return b;
     }
-    u64 const n = packets.size();
     // §5: one atomic per batch. This can only overshoot the limit by the
     // batches of threads racing at the limit; reaching it takes 2^64 - 2^13
     // packets, which a keypair that dies at 180 s cannot send (decision 0015).
     u64 const first = k->send_counter.fetch_add(n, std::memory_order_relaxed);
     if (first >= proto::reject_after_messages || n > proto::reject_after_messages - first) {
-        return r; // the whole block must be below REJECT_AFTER_MESSAGES
+        b.at_limit = true; // the whole block must be below REJECT_AFTER_MESSAGES
+        return b;
     }
+    b.keypair = k;
+    b.first = first;
+    // WireGuard's keep_key_fresh (send.c): either side once the next
+    // counter is past REKEY_AFTER_MESSAGES, the initiator once the keypair
+    // is older than REKEY_AFTER_TIME. Both strict (decision 0031).
+    b.rekey_wanted =
+        first + n > proto::rekey_after_messages || (k->we_initiated && age > rekey_after_ns);
+    return b;
+}
+
+void SessionTable::seal(TxBlock const& block, std::span<TxPacket> packets, u32 mtu) noexcept
+{
+    STYX_ASSERT(in_rcu_read_section());
+    Keypair const* const k = block.keypair;
+    STYX_ASSERT(k != nullptr);
     for (usize i = 0; i < packets.size(); ++i) {
         auto& pkt = packets[i];
-        u64 const counter = first + i;
+        u64 const counter = block.first + i;
         usize const len = pkt.inner_len;
         usize const plen = padded_length(len, mtu);
         // The caller's buffer contract (§5); a violation is a bug, not input.
@@ -322,13 +347,6 @@ SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 m
         }
         pkt.wire_len = static_cast<u32>(header + plen + tag_size);
     }
-    r.status = SendStatus::ok;
-    // WireGuard's keep_key_fresh (send.c): either side once the next
-    // counter is past REKEY_AFTER_MESSAGES, the initiator once the keypair
-    // is older than REKEY_AFTER_TIME. Both strict (decision 0031).
-    r.rekey_wanted =
-        first + n > proto::rekey_after_messages || (k->we_initiated && age > rekey_after_ns);
-    return r;
 }
 
 std::expected<RxPacket, RxDrop> SessionTable::prepare(std::span<u8> datagram, MonoTime now) noexcept

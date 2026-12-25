@@ -9,6 +9,7 @@
 #include "styx/engine/log.hpp"
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/tx_pipeline.hpp"
 #include "styx/lifecycle/automaton.hpp"
 #include "styx/lifecycle/constants.hpp"
 #include "styx/lifecycle/events.hpp"
@@ -251,10 +252,12 @@ public:
         MonoTime const now = rt::clock_now();
         {
             session::RcuReadLock const lock;
-            auto const r = rt_.sessions->encrypt(peer, std::span(&pkt, 1), rt_.mtu, now);
-            if (r.status != session::SendStatus::ok) {
+            // Reserve and seal as the workers do, so the nonce log sees it (§11.2).
+            auto const b = rt_.sessions->reserve(peer, 1, now);
+            if (b.keypair == nullptr) {
                 return false;
             }
+            seal_block(b, std::span(&pkt, 1), rt_.mtu);
         }
         u32 const owner = rt_.peers->immutable(peer).owner;
         if (!os::send_one(rt_.worker(owner).udp.get(), std::span(keepalive_).first(pkt.wire_len),
@@ -668,13 +671,28 @@ void log_summary(Runtime const& rt) noexcept
                                      " pool_large_exhausted=",
                                      Num(c.pool_large_exhausted.get())});
         // Feature 5 §9, on its own line: the line above is at the log's length limit.
-        log_event("pipeline-summary",
-                  {"worker=", Num(w->id), " jobs_inline=", Num(c.jobs_inline.get()),
-                   " jobs_offloaded=", Num(c.jobs_offloaded.get()),
-                   " jobs_stolen=", Num(c.jobs_stolen.get()), " steal_attempts_empty=",
-                   Num(c.steal_attempts_empty.get()), " inflight_full=", Num(c.inflight_full.get()),
-                   " inflight_peer_full=", Num(c.inflight_peer_full.get()),
-                   " doorbells_rung=", Num(c.doorbells_rung.get())});
+        log_event("pipeline-summary", {"worker=",
+                                       Num(w->id),
+                                       " jobs_inline=",
+                                       Num(c.jobs_inline.get()),
+                                       " jobs_offloaded=",
+                                       Num(c.jobs_offloaded.get()),
+                                       " jobs_stolen=",
+                                       Num(c.jobs_stolen.get()),
+                                       " steal_attempts_empty=",
+                                       Num(c.steal_attempts_empty.get()),
+                                       " inflight_full=",
+                                       Num(c.inflight_full.get()),
+                                       " inflight_peer_full=",
+                                       Num(c.inflight_peer_full.get()),
+                                       " doorbells_rung=",
+                                       Num(c.doorbells_rung.get()),
+                                       " tx_jobs_inline=",
+                                       Num(c.tx_jobs_inline.get()),
+                                       " tx_jobs_offloaded=",
+                                       Num(c.tx_jobs_offloaded.get()),
+                                       " nonce_block_limit_stage=",
+                                       Num(c.nonce_block_limit_stage.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

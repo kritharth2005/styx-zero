@@ -15,6 +15,57 @@
 
 namespace styx::testhooks {
 
+namespace {
+
+// One --test-* option into h; false when a is not one.
+template <class Value, class Number>
+bool apply_hook(std::string_view a, Value const& value, Number const& number, HookOptions& h)
+{
+    if (a == "--test-ephemeral") {
+        h.ephemeral_file = std::string(value("a file"));
+        return true;
+    }
+    if (a == "--test-fail-call") {
+        h.fail_call = number("a call number");
+        return true;
+    }
+    if (a == "--test-wedge-worker") {
+        h.wedge_worker = static_cast<u32>(number("a worker number"));
+        return true;
+    }
+    if (a == "--test-wedge-after-ms") {
+        h.wedge_after_ms = number("milliseconds");
+        return true;
+    }
+    if (a == "--test-null-aead") {
+        h.null_aead = true;
+        return true;
+    }
+    if (a == "--test-steal-always") {
+        h.steal_always = true;
+        return true;
+    }
+    if (a == "--test-stall-peer") {
+        h.stall_peer = static_cast<u32>(number("a peer number"));
+        return true;
+    }
+    if (a == "--test-stall-ms") {
+        h.stall_ms = number("milliseconds");
+        return true;
+    }
+    if (a == "--test-nonce-log") {
+        h.nonce_log = std::string(value("a file"));
+        return true;
+    }
+    if (a == "--test-wedge-for-ms") {
+        h.wedge_for_ms = number("milliseconds");
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 SplitArgs split_args(std::span<char* const> argv)
 {
     SplitArgs out;
@@ -39,40 +90,7 @@ SplitArgs split_args(std::span<char* const> argv)
             }
             return n;
         };
-        if (a == "--test-ephemeral") {
-            out.hooks.ephemeral_file = std::string(value("a file"));
-            continue;
-        }
-        if (a == "--test-fail-call") {
-            out.hooks.fail_call = number("a call number");
-            continue;
-        }
-        if (a == "--test-wedge-worker") {
-            out.hooks.wedge_worker = static_cast<u32>(number("a worker number"));
-            continue;
-        }
-        if (a == "--test-wedge-after-ms") {
-            out.hooks.wedge_after_ms = number("milliseconds");
-            continue;
-        }
-        if (a == "--test-null-aead") {
-            out.hooks.null_aead = true;
-            continue;
-        }
-        if (a == "--test-steal-always") {
-            out.hooks.steal_always = true;
-            continue;
-        }
-        if (a == "--test-stall-peer") {
-            out.hooks.stall_peer = static_cast<u32>(number("a peer number"));
-            continue;
-        }
-        if (a == "--test-stall-ms") {
-            out.hooks.stall_ms = number("milliseconds");
-            continue;
-        }
-        if (a == "--test-wedge-for-ms") {
-            out.hooks.wedge_for_ms = number("milliseconds");
+        if (apply_hook(a, value, number, out.hooks)) {
             continue;
         }
         out.engine_argv.push_back(argv[i]);

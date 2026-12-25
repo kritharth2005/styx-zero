@@ -40,6 +40,8 @@ extern bool steal_always; // NOLINT(*-avoid-non-const-global-variables): test sw
 // Feature 5 §11.3: a helper is about to run `peer`'s job, stolen from `owner`. May sleep.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): an owner and a peer
 void steal_fault_point(u32 owner, u32 peer) noexcept;
+// Feature 5 §11.2: `count` packets sealed under keypair `index` from counter `first`.
+void nonce_fault_point(u32 index, u64 first, u32 count) noexcept;
 #endif
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)

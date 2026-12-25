@@ -130,8 +130,8 @@ foreach(workers 1 2 4)
 endforeach()
 
 # Feature 5 §11.2 (M2): the engine scenarios again with StealAlways (J_min = 1,
-# T = 0), so every receive job goes through the deque and helpers can take
-# it. Needs styx-engine-testhooks. W = 1 exercises the deque without helpers.
+# T = 0), so every job, receive (M2) and send (M3), goes through the deque
+# and helpers can take it. Needs styx-engine-testhooks. W = 1 exercises the deque without helpers.
 set(_steal_env ${_env}
     STYX_NETNS_ENGINE=$<TARGET_FILE:styx-engine-testhooks>
     STYX_ALLOC_GUARD=$<TARGET_FILE:styx_alloc_guard>
@@ -185,6 +185,26 @@ foreach(variant "stall 0" "stall-idle 1")
     set_tests_properties(${name} PROPERTIES
         LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
         ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_STALL_IDLE=${idle};STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+endforeach()
+
+# Feature 5 §11.2 (M3), the send pipeline at W = 4: nonce uniqueness over 60 s
+# (testhooks log); against both stock peers, a rekey while TCP saturates both
+# ways with StealAlways (label slow: over 2 minutes), and no more inner
+# reordering than at W = 1.
+add_test(NAME NetnsPipeline.w4.kernel.nonce COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh nonce kernel styx)
+set_tests_properties(NetnsPipeline.w4.kernel.nonce PROPERTIES
+    LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+foreach(impl kernel wggo)
+    add_test(NAME NetnsPipeline.w4.${impl}.rekey-load
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh rekey-load ${impl} styx)
+    set_tests_properties(NetnsPipeline.w4.${impl}.rekey-load PROPERTIES
+        LABELS "netns;slow" TIMEOUT 400 RESOURCE_LOCK styx_netns_stream
+        ENVIRONMENT "${_steal_env};STYX_ENGINE_WORKERS=4")
+    add_test(NAME NetnsPipeline.w4.${impl}.ofo COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ofo ${impl} styx)
+    set_tests_properties(NetnsPipeline.w4.${impl}.ofo PROPERTIES
+        LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4")
 endforeach()
 
 # Feature 3 §11.3 (M2): lost handshake at rekey. The rekey matrix's stream

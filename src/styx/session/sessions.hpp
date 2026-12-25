@@ -62,6 +62,15 @@ struct SendResult {
     bool rekey_wanted = false; // §5: past REKEY_AFTER_MESSAGES, or ours and > 120 s old
 };
 
+// encrypt() in two parts (Feature 5 §5.2): a counter block reserved by the
+// sending worker, then sealed by any thread while the keypair lives (RCU).
+struct TxBlock {
+    Keypair* keypair = nullptr; // null: no keypair can send (§5)
+    u64 first = 0;              // the block's first counter
+    bool at_limit = false;      // refused: the block would reach REJECT_AFTER_MESSAGES
+    bool rekey_wanted = false;
+};
+
 // §6.1 drops. Dropping a bad packet is a normal result, not an error.
 enum class RxDrop : u8 {
     malformed,        // step 2: not a data message
@@ -175,6 +184,10 @@ public:
     // §5. In an RcuReadLock.
     [[nodiscard]] SendResult encrypt(PeerId peer, std::span<TxPacket> packets, u32 mtu,
                                      MonoTime now) noexcept;
+    // encrypt() in two parts: `n` counters for `peer`, then the packets sealed
+    // with them in order, from any thread in an RcuReadLock the keypair outlives.
+    [[nodiscard]] TxBlock reserve(PeerId peer, u64 n, MonoTime now) noexcept;
+    static void seal(TxBlock const& block, std::span<TxPacket> packets, u32 mtu) noexcept;
 
     // §6.1 steps 2 to 6, any thread. In an RcuReadLock.
     [[nodiscard]] std::expected<RxPacket, RxDrop> decrypt(std::span<u8> datagram,

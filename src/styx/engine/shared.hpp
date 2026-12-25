@@ -346,13 +346,16 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter tun_coalesced;        // of those, writes that carried merged packets
     Counter pool_large_exhausted; // a pause or drop for want of Large buffers
     // Feature 5 §9.
-    Counter jobs_inline;          // receive jobs this worker ran for its own peers
-    Counter jobs_offloaded;       // its receive jobs that a helper ran
-    Counter jobs_stolen;          // jobs this worker ran for another owner
-    Counter steal_attempts_empty; // a steal pass that found every deque empty
-    Counter inflight_full;        // stage 1 waited for a free slot (backpressure)
-    Counter inflight_peer_full;   // a packet dropped: its peer held its share of slots (0058)
-    Counter doorbells_rung;       // helpers woken for a backlog
+    Counter jobs_inline;             // receive jobs this worker ran for its own peers
+    Counter jobs_offloaded;          // its receive jobs that a helper ran
+    Counter jobs_stolen;             // jobs this worker ran for another owner
+    Counter steal_attempts_empty;    // a steal pass that found every deque empty
+    Counter inflight_full;           // stage 1 waited for a free slot (backpressure)
+    Counter inflight_peer_full;      // a packet dropped: its peer held its share of slots (0058)
+    Counter doorbells_rung;          // helpers woken for a backlog
+    Counter tx_jobs_inline;          // send jobs this worker sealed itself (M3)
+    Counter tx_jobs_offloaded;       // its send jobs that a helper sealed
+    Counter nonce_block_limit_stage; // §5.2: a counter block refused at REJECT_AFTER_MESSAGES
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.

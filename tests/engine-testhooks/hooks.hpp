@@ -44,6 +44,9 @@ struct HookOptions {
     // sleeps N ms first, at most once per 100 ms (Feature 5 §11.3).
     std::optional<u32> stall_peer;
     u64 stall_ms = 10;
+    // --test-nonce-log FILE: every sealed counter block (keypair index, first
+    // counter, count), written to FILE when the engine stops (Feature 5 §11.2).
+    std::optional<std::string> nonce_log;
 };
 
 struct SplitArgs {
@@ -55,8 +58,12 @@ struct SplitArgs {
 SplitArgs split_args(std::span<char* const> argv);
 
 // Arms the fault points of the fault-point build (faults.cpp). Call before
-// engine::run starts any thread.
-void arm_faults(HookOptions const& hooks) noexcept;
+// engine::run starts any thread. False: no memory for the nonce log.
+bool arm_faults(HookOptions const& hooks) noexcept;
+
+// After engine::run returns: the nonce log to its file, and one summary line.
+// False if it could not be written or did not hold every block.
+bool write_nonce_log(HookOptions const& hooks) noexcept;
 
 // The system's randomness, except that the first 32-byte draw (the first
 // initiation's ephemeral) can be fixed.
