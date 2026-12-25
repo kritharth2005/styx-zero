@@ -294,6 +294,10 @@ private:
 [[nodiscard]] bool check_inner_ipv6(std::span<u8 const> packet) noexcept;
 [[nodiscard]] bool check_inner_tcp(std::span<u8 const> segment) noexcept;
 [[nodiscard]] bool check_inner_udp(std::span<u8 const> segment) noexcept;
+// Feature 5 M1b: a later packet of a TCP run, given the first packet's
+// version/IHL and data-offset bytes (decision 0057).
+[[nodiscard]] bool check_inner_ipv4_tcp_run(std::span<u8 const> packet, u8 vihl, u8 doff) noexcept;
+[[nodiscard]] bool check_inner_ipv6_tcp_run(std::span<u8 const> packet, u8 doff) noexcept;
 
 // Feature 4 §8.3 and A6: what the engine reads from an RTM_NEWLINK reply.
 struct LinkInfo {

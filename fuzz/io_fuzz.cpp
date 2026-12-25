@@ -1,5 +1,6 @@
 // Feature 4 §11.3: fuzz targets (STYX_FUZZ_IO): 0 vnet header, 1 IPv4,
-// 2 TCP, 3 UDP, 4 segmenter, 5 coalescer, 6 link reply. Each checks an oracle.
+// 2 TCP, 3 UDP, 4 segmenter, 5 coalescer, 6 link reply, 7 run parse (Feature 5
+// M1b). Each checks an oracle.
 
 #include "styx/core/types.hpp"
 #include "styx/io/coalescer.hpp" // IWYU pragma: keep (some variants)
@@ -328,6 +329,31 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
 #elif STYX_FUZZ_IO == 6 // §8.3: only a whole RTM_NEWLINK message is accepted
     if (proto::parse_link_reply(in)) {
         check(size >= 32 && le16(in, 0) + (le16(in, 2) << 16U) == size && le16(in, 4) == 16);
+    }
+#elif STYX_FUZZ_IO == 7 // a run's later packet: parse_in_run accepts exactly when it may
+    if (size < 2) {
+        return 0;
+    }
+    usize const n0 = std::min<usize>(size - 2, in[0] | (usize{in[1]} << 8U));
+    auto const p0 = in.subspan(2, n0);
+    auto const p1 = in.subspan(2 + n0);
+    auto const h0 = parse_inner(p0);
+    if (!h0) {
+        return 0;
+    }
+    InnerRun const run = run_of(p0, *h0);
+    auto const got = parse_in_run(p1, run);
+    auto const want = parse_inner(p1);
+    bool const may = run.doff != 0 && want && want->total_len == p1.size() &&
+                     want->family == h0->family && want->l4 == ip_proto::tcp && !want->fragment &&
+                     want->ip_header_len == h0->ip_header_len &&
+                     p1[want->l4_offset() + 12] == run.doff &&
+                     (want->family != proto::IpFamily::v4 || p1[0] == run.vihl);
+    check(got.has_value() == may);
+    if (got) {
+        check(got->family == want->family && got->ip_header_len == want->ip_header_len &&
+              got->l4 == want->l4 && got->l4_header_len == want->l4_header_len &&
+              got->total_len == want->total_len && got->fragment == want->fragment);
     }
 #else
 #error "STYX_FUZZ_IO must select a target"

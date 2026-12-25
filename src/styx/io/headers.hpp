@@ -110,6 +110,22 @@ struct InnerHeaders {
 // Empty if the IP header does not validate.
 [[nodiscard]] std::optional<InnerHeaders> parse_inner(std::span<u8 const> packet) noexcept;
 
+// Feature 5 M1b: what a later packet of a TCP run must share with its first,
+// so that one generated validator stands in for parse_inner (decision 0057).
+struct InnerRun {
+    InnerHeaders first;
+    u8 vihl = 0; // version and IHL byte; 0 for IPv6
+    u8 doff = 0; // TCP data-offset byte; 0: no run
+};
+
+// The run `packet` starts: an unfragmented TCP packet exactly `h.total_len` long.
+[[nodiscard]] InnerRun run_of(std::span<u8 const> packet, InnerHeaders const& h) noexcept;
+
+// parse_inner(packet) if `packet` continues `run`, else empty. When it returns a
+// value, parse_inner(packet) returns the same and its total length is the packet's.
+[[nodiscard]] std::optional<InnerHeaders> parse_in_run(std::span<u8 const> packet,
+                                                       InnerRun const& run) noexcept;
+
 // Big-endian field access, bounds-checked by span.
 [[nodiscard]] inline u16 load_be16(std::span<u8 const> b, usize at) noexcept
 {

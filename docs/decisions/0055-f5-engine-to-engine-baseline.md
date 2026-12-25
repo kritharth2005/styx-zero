@@ -1,7 +1,7 @@
 # 0055: Feature 5, a new engine-to-engine baseline for the 3× target
 
-**Status:** measured, 2026-12-25. Provisional until the owner accepts
-0053's proposal to measure the 3× target engine to engine.
+**Status:** measured, 2026-12-25. The owner accepted the engine-to-engine
+3× target (9.27 / 9.24 Gbit/s) for now on 2026-12-25; they may revisit it.
 
 ## Why
 

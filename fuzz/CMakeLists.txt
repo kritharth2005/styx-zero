@@ -102,8 +102,9 @@ set_tests_properties(fuzz_io_csum PROPERTIES
 
 # Feature 4 §11.3: the §7 validators (vnet header, inner IPv4, TCP, UDP; the
 # inner IPv6 validator is fuzz_wire_inner's), the segmenter, the coalescer
-# and the §8.3 link reply, one binary each, chosen by STYX_FUZZ_IO.
-set(_styx_io_targets vnet ipv4 tcp udp segment coalesce link)
+# and the §8.3 link reply, one binary each, chosen by STYX_FUZZ_IO. Feature 5
+# M1b adds the run parse against parse_inner (decision 0057).
+set(_styx_io_targets vnet ipv4 tcp udp segment coalesce link run)
 foreach(_name IN LISTS _styx_io_targets)
     list(FIND _styx_io_targets ${_name} _index)
     set(_target fuzz_io_${_name})
@@ -117,7 +118,7 @@ foreach(_name IN LISTS _styx_io_targets)
     set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/${_name}")
     if(_name STREQUAL "vnet")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/segment")
-    elseif(_name STREQUAL "ipv4")
+    elseif(_name STREQUAL "ipv4" OR _name STREQUAL "run")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/inner")
     elseif(_name STREQUAL "tcp" OR _name STREQUAL "udp")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/l4")

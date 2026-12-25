@@ -507,7 +507,7 @@ private:
         if (g == 0 || g >= len) {
             g = len;
         }
-        BufId b = small;
+        BufId const b = small;
         auto* at = static_cast<u8*>(gro_iov_.at(i).at(0).iov_base);
         if (len <= rx_room) {
             pool_.free(large);
@@ -517,39 +517,60 @@ private:
                 on_single(b, d, rx_addr_.at(i));
                 return 1;
             }
-        } else {
-            u8* const whole = pool_.bytes(large).subspan(rt::headroom, gro_room).data();
-            std::memcpy(whole, at, rx_room);
-            pool_.free(small);
-            b = large;
-            at = whole;
         }
-        std::span<u8> const all(at, len);
         usize const segs = (len + g - 1) / g;
         if (segs > 1) {
             counters().rx_gro_messages.add();
             counters().rx_gro_segments.add(segs);
         }
+        if (len <= rx_room) {
+            if (!on_gro_datagrams(b, std::span<u8>(at, len), g, rx_addr_.at(i))) {
+                pool_.free(b);
+            }
+            return segs;
+        }
+        // Datagrams wholly in the Small part are served there; only the one that
+        // straddles into the Large part is made contiguous (0054, 0057).
+        u8* const whole = pool_.bytes(large).subspan(rt::headroom, gro_room).data();
+        usize const in_small = rx_room / g * g;
+        std::ranges::copy(std::span<u8 const>(at, rx_room).subspan(in_small),
+                          std::span<u8>(whole, rx_room).subspan(in_small).begin());
+        bool const kept_small =
+            in_small != 0 &&
+            on_gro_datagrams(small, std::span<u8>(at, in_small), g, rx_addr_.at(i));
+        bool const kept_large =
+            on_gro_datagrams(large, std::span<u8>(whole, len).subspan(in_small), g, rx_addr_.at(i));
+        if (!kept_small) {
+            pool_.free(small);
+        }
+        if (!kept_large) {
+            pool_.free(large);
+        }
+        return segs;
+    }
+
+    // The `g`-byte datagrams of `all`, in buffer `b`; holds `b` and returns true
+    // if a packet in it waits for the TUN flush.
+    bool on_gro_datagrams(BufId b, std::span<u8> all, usize g, sockaddr_in6 const& from) noexcept
+    {
         bool kept = false;
-        for (usize off = 0; off < len; off += g) {
-            std::span<u8> const d = all.subspan(off, std::min(g, len - off));
+        for (usize off = 0; off < all.size(); off += g) {
+            std::span<u8> const d = all.subspan(off, std::min(g, all.size() - off));
             auto const type = proto::classify(d);
             if (!type) {
                 counters().malformed.add();
                 continue;
             }
             if (*type != proto::MessageType::data) {
-                to_handshake(d, rx_addr_.at(i));
+                to_handshake(d, from);
                 continue;
             }
-            kept = on_data(b, d, rx_addr_.at(i)) || kept;
+            kept = on_data(b, d, from) || kept;
         }
         if (kept) {
             hold(b);
-        } else {
-            pool_.free(b);
         }
-        return segs;
+        return kept;
     }
 
     // One datagram alone in buffer `b`.
@@ -577,7 +598,7 @@ private:
     // TUN flush.
     void hold(BufId b) noexcept
     {
-        STYX_ASSERT(held_n_ < held_.size()); // at most one per datagram or receive in a wakeup
+        STYX_ASSERT(held_n_ < held_.size()); // at most two per receive, receives <= batch
         held_.at(held_n_++) = b;
     }
 
@@ -650,7 +671,15 @@ private:
                 // merged or alone, in order within its flow.
                 auto const at = static_cast<usize>(c.packet.data() - d.data());
                 std::span<u8> const p = d.subspan(at, c.packet.size());
-                if (auto const h = io::parse_inner(p); h && h->total_len == p.size()) {
+                // One full parse per run of same-shaped packets (decision 0057).
+                auto h = io::parse_in_run(p, rx_run_);
+                if (!h) {
+                    h = io::parse_inner(p);
+                    if (h && h->total_len == p.size()) {
+                        rx_run_ = io::run_of(p, *h);
+                    }
+                }
+                if (h && h->total_len == p.size()) {
                     coalescer_.offer(p, *h, tun_sink_);
                 } else {
                     tun_sink_.write(io::VnetHdr{}, std::array{std::span<u8 const>(p)});
@@ -1521,6 +1550,7 @@ private:
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
+    io::InnerRun rx_run_{}; // the last inner run seen; any value is safe (0057)
     u32 rx_peer_ = no_peer; // on_data's last peer, this wakeup
     bool rx_owned_ = false;
     PeerActivity* rx_act_ = nullptr;
@@ -1538,7 +1568,7 @@ private:
                (os::tun_offload::uso4 | os::tun_offload::uso6),
         .single_flags = 0}};
     TunSink tun_sink_{slot_.tun.get(), slot_.counters};
-    std::array<BufId, batch> held_{}; // buffers the coalescer's packets are in
+    std::array<BufId, 2 * batch> held_{}; // buffers the coalescer's packets are in (0057)
     usize held_n_ = 0;
     std::array<mmsghdr, gro_batch> gro_msg_{};
     std::array<std::array<iovec, 2>, gro_batch> gro_iov_{}; // NOLINT(misc-include-cleaner)

@@ -743,6 +743,32 @@ void bench_io_segment_coalesce(Cycles const& cyc)
             asm volatile("" : : "r"(sink.writes) : "memory");
         },
         cyc));
+    // The receive path's inner parse: in full per packet, and once per run (0057).
+    g_rows.push_back(measure(
+        "io/parse_inner/tcp4_47", rounds * segments, double{mss},
+        [&] {
+            usize ok = 0;
+            for (usize r = 0; r < rounds; ++r) {
+                for (usize i = 0; i < segments; ++i) {
+                    ok += io::parse_inner(pkts[i]).has_value() ? 1U : 0U;
+                }
+            }
+            asm volatile("" : : "r"(ok) : "memory");
+        },
+        cyc));
+    io::InnerRun const run = io::run_of(pkts[0], hs[0]);
+    g_rows.push_back(measure(
+        "io/parse_in_run/tcp4_47", rounds * segments, double{mss},
+        [&] {
+            usize ok = 0;
+            for (usize r = 0; r < rounds; ++r) {
+                for (usize i = 0; i < segments; ++i) {
+                    ok += io::parse_in_run(pkts[i], run).has_value() ? 1U : 0U;
+                }
+            }
+            asm volatile("" : : "r"(ok) : "memory");
+        },
+        cyc));
 }
 
 void bench_tx(Cycles const& cyc)
@@ -1610,6 +1636,7 @@ namespace {
 int run(std::span<char* const> args)
 {
     bool csv = false;
+    std::string_view only;
     int cpu = sched_getcpu();
     for (usize i = 1; i < args.size(); ++i) {
         std::string_view const a = args[i];
@@ -1618,6 +1645,8 @@ int run(std::span<char* const> args)
             g_reps = 3;
         } else if (a == "--csv") {
             csv = true;
+        } else if (a == "--only" && i + 1 < args.size()) {
+            only = args[++i];
         } else if (a == "--cpu" && i + 1 < args.size()) {
             std::string_view const v = args[++i];
             if (std::from_chars(std::to_address(v.begin()), std::to_address(v.end()), cpu).ec !=
@@ -1626,7 +1655,8 @@ int run(std::span<char* const> args)
                 return 2;
             }
         } else {
-            out(stderr, std::format("usage: {} [--quick] [--cpu N] [--csv]\n", args[0]));
+            out(stderr,
+                std::format("usage: {} [--quick] [--cpu N] [--csv] [--only GROUP]\n", args[0]));
             return 2;
         }
     }
@@ -1668,24 +1698,46 @@ int run(std::span<char* const> args)
     RcuThread const rcu;
     Cycles const cyc;
     print_header(cpu, cyc);
-    bench_aead(cyc);
-    bench_io_csum(cyc);
-    bench_io_segment_coalesce(cyc);
-    bench_rx(cyc);
-    bench_tx(cyc);
-    bench_handshake(cyc);
-    bench_rt_spsc(cyc);
-    bench_rt_mpsc(cyc);
-    bench_rt_pool(cyc);
-    bench_rt_seqlock(cyc);
-    bench_rt_clock(cyc);
-    bench_rt_timer(cyc);
-    bench_engine_pipeline(cyc);
-    bench_lifecycle_step(cyc);
-    bench_tx_mt(); // from here on: cases that start other threads
-    bench_rt_spsc_mt();
-    bench_rt_mpsc_mt();
-    bench_rt_shared_counter_mt();
+    // --only GROUP runs one group (aead, io, rx, tx, handshake, rt, engine, lifecycle, mt).
+    auto const on = [&](std::string_view g) {
+        return only.empty() || only == g;
+    };
+    if (on("aead")) {
+        bench_aead(cyc);
+    }
+    if (on("io")) {
+        bench_io_csum(cyc);
+        bench_io_segment_coalesce(cyc);
+    }
+    if (on("rx")) {
+        bench_rx(cyc);
+    }
+    if (on("tx")) {
+        bench_tx(cyc);
+    }
+    if (on("handshake")) {
+        bench_handshake(cyc);
+    }
+    if (on("rt")) {
+        bench_rt_spsc(cyc);
+        bench_rt_mpsc(cyc);
+        bench_rt_pool(cyc);
+        bench_rt_seqlock(cyc);
+        bench_rt_clock(cyc);
+        bench_rt_timer(cyc);
+    }
+    if (on("engine")) {
+        bench_engine_pipeline(cyc);
+    }
+    if (on("lifecycle")) {
+        bench_lifecycle_step(cyc);
+    }
+    if (on("mt")) {
+        bench_tx_mt(); // from here on: cases that start other threads
+        bench_rt_spsc_mt();
+        bench_rt_mpsc_mt();
+        bench_rt_shared_counter_mt();
+    }
     print_rows(csv);
 
     // The single-thread hot-path rows must not allocate (invariant 9).

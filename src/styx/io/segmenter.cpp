@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <expected>
@@ -44,9 +45,11 @@ bool gso_matches(VnetHdr const& vh, InnerHeaders const& h) noexcept
 // big-endian bytes, loaded in host order.
 CsumPartial be16_word(u16 v) noexcept
 {
-    std::array<u8, 2> b{};
-    store_be16(b, 0, v);
-    return static_cast<CsumPartial>(detail::tail_word(b));
+    if constexpr (std::endian::native == std::endian::little) {
+        return std::byteswap(v);
+    } else {
+        return v;
+    }
 }
 
 CsumPartial be32_words(u32 v) noexcept
@@ -83,7 +86,7 @@ GsoContext gso_context(std::span<u8 const> packet, InnerHeaders const& h) noexce
         pseudo.at(v4_addrs + 1) = h.l4;
         cx.pseudo_base = header_sum(std::span(pseudo).first(v4_addrs + 4));
         std::array<u8, 60> ip{}; // NOLINT(readability-magic-numbers): the largest IPv4 header
-        std::ranges::copy(packet.first(h.ip_header_len), ip.begin());
+        detail::short_copy(ip, packet.first(h.ip_header_len));
         store_be16(ip, off::ipv4_total_length, 0);
         store_be16(ip, off::ipv4_id, 0);
         store_be16(ip, off::ipv4_checksum, 0);
@@ -95,7 +98,7 @@ GsoContext gso_context(std::span<u8 const> packet, InnerHeaders const& h) noexce
         cx.pseudo_base = header_sum(pseudo);
     }
     std::array<u8, 60> l4{}; // NOLINT(readability-magic-numbers): the largest TCP header
-    std::ranges::copy(packet.subspan(h.l4_offset(), h.l4_header_len), l4.begin());
+    detail::short_copy(l4, packet.subspan(h.l4_offset(), h.l4_header_len));
     if (h.l4 == ip_proto::tcp) {
         cx.tcp_seq0 = load_be32(l4, off::tcp_sequence);
         cx.tcp_offset_byte = l4.at(off::tcp_flags - 1);
@@ -166,6 +169,86 @@ void write_gso_segment(CsumKernels const& k, VnetHdr const& vh, SuperPacket cons
     store_csum(l4, csum_at, folded);
 }
 
+// Feature 5 M1b: every TCP segment but the first and the last has the same
+// length and flags, so its headers come from one template and two sums.
+struct TcpRun {
+    static constexpr usize max_headers = 120; // IPv4 with options and TCP with options
+    std::array<u8, max_headers> tmpl{};
+    usize hdrs = 0;
+    usize inner_len = 0;
+    CsumPartial ip_sum = 0; // IPv4 header with its total length, ID and checksum zero
+    CsumPartial l4_sum = 0; // pseudo-header with length, TCP with sequence and checksum zero
+    u16 id0 = 0;
+    u32 seq0 = 0;
+    bool v4 = false;
+};
+
+TcpRun tcp_run(VnetHdr const& vh, InnerHeaders const& h, std::span<u8 const> packet) noexcept
+{
+    TcpRun r;
+    r.hdrs = h.payload_offset();
+    r.inner_len = r.hdrs + vh.gso_size;
+    r.v4 = h.family == proto::IpFamily::v4;
+    auto const t = std::span(r.tmpl);
+    detail::short_copy(t, packet.first(r.hdrs));
+    auto const l4_len = static_cast<u16>(r.inner_len - h.ip_header_len);
+    constexpr usize v4_addrs = 8;  // source and destination
+    constexpr usize v6_addrs = 32; // source and destination
+    std::array<u8, v6_addrs + 8> pseudo{};
+    usize pseudo_len = 0;
+    if (r.v4) {
+        r.id0 = load_be16(t, off::ipv4_id);
+        store_be16(t, off::ipv4_total_length, static_cast<u16>(r.inner_len));
+        store_be16(t, off::ipv4_id, 0);
+        store_be16(t, off::ipv4_checksum, 0);
+        r.ip_sum = header_sum(t.first(h.ip_header_len));
+        std::ranges::copy(t.subspan(off::ipv4_source, v4_addrs), pseudo.begin());
+        pseudo.at(v4_addrs + 1) = h.l4;
+        store_be16(pseudo, v4_addrs + 2, l4_len);
+        pseudo_len = v4_addrs + 4;
+    } else {
+        store_be16(t, off::ipv6_payload_length, l4_len);
+        std::ranges::copy(t.subspan(off::ipv6_source, v6_addrs), pseudo.begin());
+        store_be32(pseudo, v6_addrs, l4_len);
+        pseudo.back() = h.l4;
+        pseudo_len = pseudo.size();
+    }
+    auto const l4 = t.subspan(h.l4_offset(), h.l4_header_len);
+    r.seq0 = load_be32(l4, off::tcp_sequence);
+    store_be32(l4, off::tcp_sequence, 0);
+    store_be16(l4, off::tcp_checksum, 0);
+    l4[off::tcp_flags] =
+        static_cast<u8>(l4[off::tcp_flags] & ~(tcp_flag::fin | tcp_flag::psh | tcp_flag::cwr));
+    r.l4_sum = csum_add(header_sum(std::span(pseudo).first(pseudo_len)), header_sum(l4));
+    return r;
+}
+
+// Segment i of a run (neither the first nor the last): template, then four fields.
+void write_run_segment(CsumKernels const& k, VnetHdr const& vh, InnerHeaders const& h,
+                       TcpRun const& r, std::span<u8 const> packet, usize i,
+                       std::span<u8> dst) noexcept
+{
+    if (dst.size() >= r.tmpl.size()) {
+        // Fixed-size moves; the payload copy below overwrites the bytes past the headers.
+        std::memcpy(dst.data(), r.tmpl.data(), r.tmpl.size());
+    } else {
+        detail::short_copy(dst, std::span(r.tmpl).first(r.hdrs));
+    }
+    if (r.v4) {
+        auto const id = static_cast<u16>(r.id0 + static_cast<u16>(i));
+        store_be16(dst, off::ipv4_id, id);
+        store_csum(dst, off::ipv4_checksum, csum_fold(csum_add(r.ip_sum, be16_word(id))));
+    }
+    auto const l4 = dst.subspan(h.l4_offset(), h.l4_header_len);
+    u32 const seq = r.seq0 + static_cast<u32>(i * vh.gso_size);
+    store_be32(l4, off::tcp_sequence, seq);
+    usize const payload = r.inner_len - r.hdrs;
+    CsumPartial const sum =
+        k.copy(dst.subspan(r.hdrs, payload), packet.subspan(r.hdrs + (i * vh.gso_size), payload),
+               csum_add(r.l4_sum, be32_words(seq)));
+    store_csum(l4, off::tcp_checksum, csum_fold(sum));
+}
+
 // A single packet (gso NONE): copied as is; a partial checksum (§2.1,
 // NEEDS_CSUM) is finished in the same pass.
 void write_single(CsumKernels const& k, VnetHdr const& vh, std::span<u8 const> packet,
@@ -218,27 +301,43 @@ std::expected<usize, SegmentError> segment(CsumKernels const& k, VnetHdr const& 
 {
     usize written = 0;
     usize cursor = 0;
-    GsoContext const cx =
-        vh.gso_type != vnet::gso_none ? gso_context(packet, sp.inner) : GsoContext{};
+    bool const gso = vh.gso_type != vnet::gso_none;
+    GsoContext const cx = gso ? gso_context(packet, sp.inner) : GsoContext{};
+    // Only when some segment of this call is a middle one.
+    bool const run = gso && sp.inner.l4 == ip_proto::tcp && sp.count > 2 &&
+                     first + 1 < sp.count - 1 && segs.size() > (first == 0 ? 1U : 0U);
+    TcpRun const tr = run ? tcp_run(vh, sp.inner, packet) : TcpRun{};
+    usize const run_padded = run ? padded_length(tr.inner_len, layout.mtu) : 0;
     for (usize i = first; i < sp.count && written < segs.size(); ++i) {
+        bool const middle = run && i != 0 && i + 1 != sp.count;
         usize inner_len = packet.size();
-        if (vh.gso_type != vnet::gso_none) {
-            usize const done = i * vh.gso_size;
-            usize const seg_payload = std::min<usize>(vh.gso_size, sp.inner.payload_len() - done);
-            inner_len = sp.inner.payload_offset() + seg_payload;
+        usize padded = run_padded;
+        if (middle) {
+            inner_len = tr.inner_len;
+        } else {
+            if (gso) {
+                usize const done = i * vh.gso_size;
+                usize const seg_payload =
+                    std::min<usize>(vh.gso_size, sp.inner.payload_len() - done);
+                inner_len = sp.inner.payload_offset() + seg_payload;
+            }
+            padded = padded_length(inner_len, layout.mtu);
         }
-        usize const padded = padded_length(inner_len, layout.mtu);
         usize const need = layout.head_room + padded + layout.tail_room;
         if (out.size() - cursor < need) {
             break;
         }
         auto const dst = out.subspan(cursor + layout.head_room, padded);
-        if (vh.gso_type == vnet::gso_none) {
-            write_single(k, vh, packet, dst);
-        } else {
+        if (middle) {
+            write_run_segment(k, vh, sp.inner, tr, packet, i, dst);
+        } else if (gso) {
             write_gso_segment(k, vh, sp, cx, packet, i, dst, inner_len);
+        } else {
+            write_single(k, vh, packet, dst);
         }
-        std::fill(dst.begin() + static_cast<std::ptrdiff_t>(inner_len), dst.end(), u8{0});
+        if (padded != inner_len) {
+            std::fill(dst.begin() + static_cast<std::ptrdiff_t>(inner_len), dst.end(), u8{0});
+        }
         segs[written] = Segment{.offset = cursor, .inner_len = inner_len, .padded_len = padded};
         cursor += need;
         ++written;

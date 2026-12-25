@@ -186,6 +186,48 @@ typedef struct _InnerUdp (UINT32 segment_len)
     UINT8    payload[segment_len - 8];
 } InnerUdp;
 
+/* Feature 5 M1b (decision 0057): a later packet of a TCP run. The run's
+   first packet passed InnerIpv4Header and InnerTcp; `vihl` and `doff` are
+   its version/IHL and data-offset bytes. In one pass this accepts exactly
+   the packets those two validators accept with the same header lengths,
+   unfragmented (MF and offset zero), protocol TCP, and a total length equal
+   to the `packet_len` bytes given. */
+entrypoint
+typedef struct _InnerIpv4TcpRun (UINT8 vihl, UINT8 doff, UINT32 packet_len)
+    where (vihl >= 0x45 && vihl <= 0x4F && doff >= 0x50 && packet_len <= 65535 &&
+           (UINT32) ((vihl - 0x40) * 4) + (UINT32) ((doff / 16) * 4) <= packet_len)
+{
+    UINT8    version_ihl { version_ihl == vihl };
+    UINT8    tos;
+    UINT16BE total_length { (UINT32) total_length == packet_len };
+    UINT16BE identification;
+    UINT16BE flags_fragment { flags_fragment == 0 || flags_fragment == 0x4000 ||
+                              flags_fragment == 0x8000 || flags_fragment == 0xC000 };
+    UINT8    ttl;
+    UINT8    protocol { protocol == 6 };
+    /* checksum, addresses, options; then TCP up to the data offset */
+    UINT8    to_data_offset[(UINT32) ((vihl - 0x40) * 4) - 10 + 12];
+    UINT8    data_offset { data_offset == doff };
+    UINT8    rest[packet_len - (UINT32) ((vihl - 0x40) * 4) - 13];
+} InnerIpv4TcpRun;
+
+/* Feature 5 M1b: the IPv6 form of InnerIpv4TcpRun (InnerIpv6 and InnerTcp,
+   next header TCP, no extension headers). */
+entrypoint
+typedef struct _InnerIpv6TcpRun (UINT8 doff, UINT32 packet_len)
+    where (doff >= 0x50 && packet_len <= 65535 &&
+           40 + (UINT32) ((doff / 16) * 4) <= packet_len)
+{
+    UINT8    version_class { version_class >= 0x60 && version_class <= 0x6F };
+    UINT8    class_flow[3];
+    UINT16BE payload_length { (UINT32) payload_length + 40 == packet_len };
+    UINT8    next_header { next_header == 6 };
+    /* hop limit, addresses; then TCP up to the data offset */
+    UINT8    to_data_offset[33 + 12];
+    UINT8    data_offset { data_offset == doff };
+    UINT8    rest[packet_len - 53];
+} InnerIpv6TcpRun;
+
 /* Feature 4 §8.3: one rtnetlink attribute (struct rtattr), padded to 4
    bytes. Netlink is in host order, little-endian on every Styx target. */
 typedef struct _RtAttr

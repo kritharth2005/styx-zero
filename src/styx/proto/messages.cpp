@@ -141,6 +141,18 @@ bool check_inner_udp(std::span<u8 const> segment) noexcept
     return in && WireCheckCompleteInnerUdp(in->len, in->base, in->len) != 0;
 }
 
+bool check_inner_ipv4_tcp_run(std::span<u8 const> packet, u8 vihl, u8 doff) noexcept
+{
+    auto in = input(packet);
+    return in && WireCheckCompleteInnerIpv4tcpRun(vihl, doff, in->len, in->base, in->len) != 0;
+}
+
+bool check_inner_ipv6_tcp_run(std::span<u8 const> packet, u8 doff) noexcept
+{
+    auto in = input(packet);
+    return in && WireCheckCompleteInnerIpv6tcpRun(doff, in->len, in->base, in->len) != 0;
+}
+
 std::optional<LinkInfo> parse_link_reply(std::span<u8 const> reply) noexcept
 {
     auto in = input(reply);

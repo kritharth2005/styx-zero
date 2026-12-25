@@ -139,4 +139,32 @@ std::optional<InnerHeaders> parse_inner(std::span<u8 const> packet) noexcept
     return std::nullopt;
 }
 
+InnerRun run_of(std::span<u8 const> packet, InnerHeaders const& h) noexcept
+{
+    InnerRun r;
+    if (h.l4 != ip_proto::tcp || h.fragment || h.total_len != packet.size()) {
+        return r;
+    }
+    r.first = h;
+    r.vihl = h.family == proto::IpFamily::v4 ? packet[0] : u8{0};
+    r.doff = packet[h.l4_offset() + tcp_data_offset];
+    return r;
+}
+
+std::optional<InnerHeaders> parse_in_run(std::span<u8 const> packet, InnerRun const& run) noexcept
+{
+    if (run.doff == 0) {
+        return std::nullopt;
+    }
+    bool const ok = run.first.family == proto::IpFamily::v4
+                        ? proto::check_inner_ipv4_tcp_run(packet, run.vihl, run.doff)
+                        : proto::check_inner_ipv6_tcp_run(packet, run.doff);
+    if (!ok) {
+        return std::nullopt;
+    }
+    InnerHeaders h = run.first;
+    h.total_len = static_cast<u16>(packet.size());
+    return h;
+}
+
 } // namespace styx::io
