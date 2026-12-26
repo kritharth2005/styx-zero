@@ -5,6 +5,9 @@ conditions:
 - repeat runs must clear the slower neighbour pings;
 - whole-machine cycles per byte must stay below wireguard-go's.
 
+Both conditions were met on 2026-12-26 (see "The owner's two checks"),
+the first after the owner approved a corrected ping count (card, 17:32Z).
+
 The CF-4 caps become 175 receive / 115 send. The design came from the
 local branch `experiment/f5-push-dispatch`, measured on 2026-12-26. The owner chose this experiment
 (card, 05:14Z) after 0063 found the losses:
@@ -101,9 +104,10 @@ AEAD cycle share.
    (cap 95). Wakes no longer explain the cost. What remains is the
    price of moving each job's packets between cores, plus the helpers'
    steal and park passes.
-4. **Ping under load:** in the bulk stall variant, ping to other peers
-   on the same owner is slower than on the F5 build (p50 4.5 against
-   0.5 ms, one F5 run). That needs more runs before it counts.
+4. **Ping under load:** the first single run showed ping to other peers
+   on the same owner slower than on the F5 build (p50 4.5 against
+   0.5 ms). That count was flawed; with pings counted only while A's
+   flow runs, push is faster (see "The owner's two checks").
 
 ## Recommendation (provisional)
 
@@ -113,3 +117,42 @@ CF-4 caps. The owner has to choose:
 - raise the caps to about 175 rx / 115 tx and take 9.1–9.4 Gbit/s;
 - keep the caps and close at today's 7.1 Gbit/s;
 - spend more work on the per-job handoff cost first.
+
+## The owner's two checks (2026-12-26)
+
+Laptop idle, on mains. Setup for (a): stall-bulk base phase, no stall,
+A unpaced, W=2, TUN txqueuelen 10000, 5 runs per build, alternating.
+
+1. **(b) cycles per byte, W=5, 3 runs: pass.** Push 10.03–10.13 at max
+   (9.28–9.63 Gbit/s) and 18.3–19.4 at 3 Gbit/s, against wireguard-go's
+   19.39–19.50 and 29.6–30.0.
+2. **(a) neighbour ping, first run (16:49Z): failed on p50.** Over all
+   3000 pings per peer: push p50 about 4.3 ms against about 0.8 ms for
+   F5; p99 6.3 against 9.5 ms (push better).
+3. **Why that count was flawed:** ping waits for a reply before its next
+   send once RTT exceeds the 2 ms interval. F5's slower replies left only
+   about 1300–1600 of its 3000 pings inside A's flow. The rest ran after
+   A stopped, at about 0.1 ms, and pulled its p50 down. Push fitted
+   1800–3000 pings inside the flow. A traced run at matched rate (A held
+   to 3.5 Gbit/s) gave in-load p50 0.80 ms for push against 6.97 ms for F5.
+4. **Owner decision (card, 17:32Z):** count only pings sent while A's
+   flow runs (send time = `ping -D` reply time minus RTT), for both builds.
+   The rule was fixed before the rerun: per build, the median over 5 runs
+   x B, C of p50 and of p99; pass if push's median is not above F5's, fail
+   if above F5's largest run, borderline in between.
+5. **(a) rerun (17:34Z): pass.**
+
+| Build | A Gbit/s per run | in-load pings per peer | p50 per run (ms) | median p50 / p99 (ms) |
+|---|---|---|---|---|
+| F5 | 3.82 / 3.64 / 3.55 / 3.54 / 3.53 | 1453–1577 | 6.20–6.70 | 6.56 / 9.94 |
+| push | 5.60 / 5.43 / 5.34 / 5.39 / 5.24 | 2098–3000 | 3.22–4.65 | 4.47 / 6.56 |
+
+**Where the wait is, inferred, not measured:** traced pings wait in one
+segment, from the TUN's transmit tap to the encrypted packet leaving the
+veth (F5 about 6.8 ms, push 4.4 ms unpaced, 0.57 ms at 3.5 Gbit/s). The
+qdisc backlog, the UDP send queue, the veth and the far side are all near
+zero. The engine holds at most about 512 of A's packets (about 1 ms), and
+the pings share A's TUN queue in both builds. So the standing queue is
+most likely the TUN's own ring (txqueuelen 10000) in front of the engine,
+which push drains faster. The split between that ring and the engine's
+send path was not measured.
