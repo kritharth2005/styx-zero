@@ -12,7 +12,8 @@
 set -euo pipefail
 
 runs=${RUNS:-3} rates=${RATES:-1 2 3}
-[[ $rates == none ]] && rates="" secs=${SECS:-10} workers=${W:-5}
+[[ $rates == none ]] && rates=""
+secs=${SECS:-10} workers=${W:-5}
 out=${OUT:-/tmp/styx-compare}
 mkdir -p "$out"
 id=$(printf '%04x' $(($$ % 65536)))
