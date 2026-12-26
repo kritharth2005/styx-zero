@@ -46,6 +46,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -355,9 +356,9 @@ public:
             // Feature 5 §4: announce the sleep, then look for jobs helpers
             // finished; a helper that finishes later sees the flag and rings.
             rxp_.sleeping.store(true, std::memory_order_seq_cst);
-            bool const busy = stole_ || rxp_.table.any_retirable() || txp_.table.any_retirable();
-            auto const n = epoll_.wait(ev, busy ? 0 : wait_timeout_ms());
+            auto const n = epoll_.wait(ev, busy() ? 0 : wait_timeout_ms());
             rxp_.sleeping.store(false, std::memory_order_relaxed);
+            take_token();
             STYX_ASSERT(n.has_value());
             bool udp_in = false;
             bool udp_out = false;
@@ -398,6 +399,10 @@ public:
                     flush_sends();
                 }
                 stole_ = offload_ && steal_burst();
+                if (std::exchange(take_back_, false)) {
+                    take_back_all();
+                }
+                note_load();
                 hold_for_open_jobs();
             }
             update_interest();
@@ -408,6 +413,29 @@ public:
 
 private:
     WorkerCounters& counters() noexcept { return slot_.counters; }
+
+    // Work to do without waiting. 0064: own jobs with nobody pulling run before sleeping.
+    [[nodiscard]] bool busy() noexcept
+    {
+        if (stole_ || rxp_.table.any_retirable() || txp_.table.any_retirable()) {
+            return true;
+        }
+        if (own_waiting() && rt_.pulling.load(std::memory_order_seq_cst) == 0) {
+            take_back_ = true;
+            return true;
+        }
+        return false;
+    }
+
+    // 0064: a waker counted this worker as pulling.
+    void take_token() noexcept
+    {
+        if (rxp_.pull_token.load(std::memory_order_relaxed) &&
+            rxp_.pull_token.exchange(false, std::memory_order_acquire) &&
+            std::exchange(pulling_, true)) {
+            rt_.pulling.fetch_sub(1, std::memory_order_seq_cst); // counted twice
+        }
+    }
     [[nodiscard]] PeerTable& peers() const noexcept { return *rt_.peers; }
     [[nodiscard]] session::SessionTable& sessions() const noexcept { return *rt_.sessions; }
 
@@ -784,10 +812,9 @@ private:
             retire_rx();
             return;
         }
-        if (++rx_queued_ > waiting_max() && !backlog_) {
-            backlog_ = true;
-            wake_helper();
-        }
+        ++rx_queued_;
+        pass_queued_ += rxp_.table.job(s).count >= rx_job_min ? 1 : 0; // full jobs mean load
+        maybe_wake(rxp_.jobs().approx_size());
     }
 
     // The drain ended: close the open job, then run what no helper took.
@@ -796,7 +823,11 @@ private:
         if (rx_open_ != no_slot) {
             close_job();
         }
-        take_own();
+        if (!push_mode_) {
+            take_own();
+        } else {
+            trim_own(rxp_, rx_top_); // 0064: keep the owner's share of the work bounded
+        }
         retire_rx();
     }
 
@@ -809,21 +840,99 @@ private:
             run_rx_job(rxp_, *s, false);
         }
         rx_queued_ = 0;
-        backlog_ = false;
     }
 
-    // One sleeping worker's doorbell, the nearest after this one.
-    void wake_helper() noexcept
+    // 0064: under load, a helper per two waiting jobs; else one past T, as
+    // before. The token counts the woken one as pulling (tests/genmc/push_wake.c).
+    void maybe_wake(usize depth) noexcept
     {
+        // An RMW, not a fence (GCC's TSan has none): it orders the push before the read.
+        u32 p = rt_.pulling.fetch_add(0, std::memory_order_seq_cst);
+        if (push_mode_ ? depth <= 2 * usize{p} : (p != 0 || depth <= waiting_max())) {
+            return;
+        }
         u32 const n = rt_.workers;
         for (u32 k = 1; k < n; ++k) {
-            WorkerSlot const& w = rt_.worker((slot_.id + k) % n);
-            if (w.rx.sleeping.load(std::memory_order_relaxed)) {
+            WorkerSlot& w = rt_.worker((slot_.id + k) % n);
+            if (!w.rx.sleeping.load(std::memory_order_seq_cst)) {
+                continue;
+            }
+            if (rt_.pulling.compare_exchange_strong(p, p + 1, std::memory_order_seq_cst,
+                                                    std::memory_order_relaxed)) {
+                if (w.rx.pull_token.exchange(true, std::memory_order_acq_rel)) {
+                    rt_.pulling.fetch_sub(1, std::memory_order_seq_cst); // rung, not yet awake
+                    return;
+                }
                 w.doorbell.ring();
                 counters().doorbells_rung.add();
+            }
+            return;
+        }
+    }
+
+    // Under load, leave two jobs per pulling helper; run the newest of the rest.
+    // No steal since the last pass (helpers stalled or busy): run them all.
+    template <typename Pipe>
+    void trim_own(Pipe& pipe, i64& last_top) noexcept
+    {
+        i64 const top = pipe.jobs().top_snapshot();
+        bool const stuck = top == last_top;
+        last_top = top;
+        usize const cap =
+            stuck ? 0 : 2 * usize{std::max(rt_.pulling.load(std::memory_order_relaxed), 1U)};
+        while (pipe.jobs().approx_size() > cap) {
+            auto const s = pipe.jobs().take();
+            if (!s) {
                 return;
             }
+            if (stuck) {
+                counters().stuck_takebacks.add();
+            }
+            if constexpr (std::is_same_v<Pipe, RxPipe>) {
+                run_rx_job(pipe, *s, false);
+            } else {
+                run_tx_job(pipe, *s, false);
+            }
         }
+    }
+
+    [[nodiscard]] bool own_waiting() noexcept
+    {
+        return !rxp_.jobs().looks_empty() || !txp_.jobs().looks_empty();
+    }
+
+    // Before sleeping with nobody pulling: run what is left, then retire.
+    void take_back_all() noexcept
+    {
+        take_own();
+        retire_rx();
+        flush_tun();
+        take_own_tx();
+        retire_tx();
+        flush_sends();
+    }
+
+    // 0064: load means jobs queued in two passes running; a pass without ends it.
+    void note_load() noexcept
+    {
+        load_passes_ = pass_queued_ != 0 ? load_passes_ + 1 : 0;
+        pass_queued_ = 0;
+        push_mode_ = load_passes_ >= 2;
+        if (push_mode_) {
+            counters().push_passes.add();
+        }
+    }
+
+    // A job in any other worker's deque.
+    [[nodiscard]] bool others_waiting() noexcept
+    {
+        for (u32 v = 0; v < rt_.workers; ++v) {
+            WorkerSlot& w = rt_.worker(v);
+            if (v != slot_.id && (!w.rx.jobs().empty_seq_cst() || !w.tx.jobs().empty_seq_cst())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // §4: one job from another worker's deque, starting at a rotating victim.
@@ -872,6 +981,16 @@ private:
         usize k = 0;
         while (k < steal_burst_max && steal_one()) {
             ++k;
+        }
+        if (k > 0 && !pulling_) {
+            rt_.pulling.fetch_add(1, std::memory_order_seq_cst);
+            pulling_ = true;
+        } else if (k == 0 && pulling_) {
+            // Park as the model does: announce, stop pulling, look once more.
+            rxp_.sleeping.store(true, std::memory_order_seq_cst);
+            rt_.pulling.fetch_sub(1, std::memory_order_seq_cst);
+            pulling_ = false;
+            return others_waiting();
         }
         return k > 0;
     }
@@ -928,10 +1047,9 @@ private:
             retire_tx();
             return;
         }
-        if (++tx_queued_ > waiting_max() && !tx_backlog_) {
-            tx_backlog_ = true;
-            wake_helper();
-        }
+        ++tx_queued_;
+        pass_queued_ += count >= rx_job_min ? 1 : 0;
+        maybe_wake(txp_.jobs().approx_size());
     }
 
     void take_own_tx() noexcept
@@ -943,13 +1061,16 @@ private:
             run_tx_job(txp_, *s, false);
         }
         tx_queued_ = 0;
-        tx_backlog_ = false;
     }
 
     // Input read: run the send jobs no helper took, then retire.
     void end_tx_drain() noexcept
     {
-        take_own_tx();
+        if (!push_mode_) {
+            take_own_tx();
+        } else {
+            trim_own(txp_, tx_top_);
+        }
         retire_tx();
     }
 
@@ -1962,17 +2083,22 @@ private:
     u32 rx_open_ = no_slot;      // the job stage 1 is filling
     u32 rx_open_peer_ = no_peer;
     usize rx_queued_ = 0;   // jobs pushed since the deque was last emptied
-    bool backlog_ = false;  // a helper was rung for this backlog
     u32 in_peer_ = no_peer; // stage 1's last peer, this wakeup
     bool in_owned_ = false;
     u32 victim_ = 0;
-    bool stole_ = false; // ran another worker's job: look for more before sleeping
+    bool stole_ = false;     // ran another worker's job: look for more before sleeping
+    bool pulling_ = false;   // 0064: counted in rt_.pulling
+    bool push_mode_ = false; // 0064: under load, queued jobs stay for helpers
+    bool take_back_ = false; // 0064: run own jobs this pass (nobody pulls)
+    usize pass_queued_ = 0;  // jobs pushed this pass
+    i64 rx_top_ = -1;        // deque tops at the last trim
+    i64 tx_top_ = -1;
+    u32 load_passes_ = 0; // passes running that pushed a job
     // Feature 5 send pipeline (§2, §5.2): each slot's buffers and destination.
     TxPipe& txp_ = slot_.tx;
     std::array<std::array<BufId, tx_job_max>, tx_slots> tx_slot_buf_{};
     std::array<sockaddr_in6, tx_slots> tx_slot_to_{};
     usize tx_queued_ = 0;           // send jobs pushed since the deque was last emptied
-    bool tx_backlog_ = false;       // a helper was rung for this backlog
     u32 tx_stalled_peer_ = no_peer; // as stalled_peer_, for sends
     std::array<std::array<BufId, rx_job_min>, rx_slots> item_buf_{};
     std::array<std::array<sockaddr_in6, rx_job_min>, rx_slots> slot_src_{}; // a job's sources

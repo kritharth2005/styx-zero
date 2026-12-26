@@ -876,7 +876,11 @@ void log_summary(Runtime const& rt) noexcept
                                        " tx_jobs_offloaded=",
                                        Num(c.tx_jobs_offloaded.get()),
                                        " nonce_block_limit_stage=",
-                                       Num(c.nonce_block_limit_stage.get())});
+                                       Num(c.nonce_block_limit_stage.get()),
+                                       " push_passes=",
+                                       Num(c.push_passes.get()),
+                                       " stuck_takebacks=",
+                                       Num(c.stuck_takebacks.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

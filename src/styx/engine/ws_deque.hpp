@@ -109,6 +109,20 @@ public:
                shared_->bottom.load(std::memory_order_seq_cst);
     }
 
+    // Steals so far plus the owner's last-element takes; orders nothing.
+    [[nodiscard]] i64 top_snapshot() const noexcept
+    {
+        return shared_->top.load(std::memory_order_relaxed);
+    }
+
+    // Jobs waiting, as the owner sees them; orders nothing.
+    [[nodiscard]] usize approx_size() const noexcept
+    {
+        i64 const d = shared_->bottom.load(std::memory_order_relaxed) -
+                      shared_->top.load(std::memory_order_relaxed);
+        return d > 0 ? static_cast<usize>(d) : 0;
+    }
+
     // A snapshot for observers; orders nothing.
     [[nodiscard]] bool looks_empty() const noexcept
     {

@@ -42,6 +42,8 @@ struct RxPipe {
     // table's done flags, so a helper that finishes a job sees it and rings.
     // Its own line: the owner writes it every wakeup (0059).
     alignas(64) std::atomic<bool> sleeping{false};
+    // Experiment 0064: a waker counted this worker as pulling and rang it.
+    std::atomic<bool> pull_token{false};
 
     // The deque; startup creates it before any worker runs.
     [[nodiscard]] WsDeque<u32>& jobs() noexcept

@@ -365,6 +365,8 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter tx_jobs_inline;          // send jobs this worker sealed itself (M3)
     Counter tx_jobs_offloaded;       // its send jobs that a helper sealed
     Counter nonce_block_limit_stage; // §5.2: a counter block refused at REJECT_AFTER_MESSAGES
+    Counter push_passes;             // 0064: passes under load, jobs left to helpers
+    Counter stuck_takebacks;         // 0064: jobs taken back, no steal since the last pass
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.

@@ -176,15 +176,18 @@ endforeach()
 # Feature 5 §11.3 (M2), the stall test that decides A1: a helper holding peer
 # A's job for 10 ms must not delay peers B and C on the same owner; again with
 # the helper at SCHED_IDLE beside a CPU hog.
-foreach(variant "stall 0" "stall-idle 1")
+# 0064: stall-bulk runs A unpaced, so full jobs put the owner in push mode.
+foreach(variant "stall 0 300M 0" "stall-idle 1 300M 0" "stall-bulk 0 0 1")
     separate_arguments(args UNIX_COMMAND "${variant}")
     list(GET args 0 label)
     list(GET args 1 idle)
+    list(GET args 2 rate)
+    list(GET args 3 bulk)
     set(name NetnsSteal.w2.kernel.${label})
     add_test(NAME ${name} COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh stall kernel styx)
     set_tests_properties(${name} PROPERTIES
         LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
-        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_STALL_IDLE=${idle};STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_STALL_IDLE=${idle};STYX_STALL_RATE=${rate};STYX_STALL_BULK=${bulk};STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endforeach()
 
 # Feature 5 §11.2 (M3), the send pipeline at W = 4: nonce uniqueness over 60 s

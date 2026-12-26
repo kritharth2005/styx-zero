@@ -1099,6 +1099,7 @@ stall_phase() { # LABEL [ENGINE-ARGS...]: one engine run, A's flow, B's and C's 
     done
     : >"$work/styx.log"
     steal_args=(--test-steal-always)
+    [[ ${STYX_STALL_BULK:-0} == 1 ]] && steal_args=() # full jobs, as real load forms them (0064)
     launch_engine "$@"
     wait_for ' ready$' 10
     for k in 1 2 3; do ping_ok "$nsB" "10.78.$k.1"; done
@@ -1115,7 +1116,10 @@ stall_phase() { # LABEL [ENGINE-ARGS...]: one engine run, A's flow, B's and C's 
     inA iperf3 -s -1 -p 5301 -B 10.78.1.1 >/dev/null 2>&1 &
     pids+=($!)
     sleep 0.5
-    inB iperf3 -c 10.78.1.1 -p 5301 -t 12 -b 300M -J >"$work/stall-$label-iperf.json" 2>&1 &
+    # Bulk: A's flow leaves through the TUN, whose super-packets make full send jobs (0064).
+    local rev=()
+    [[ ${STYX_STALL_BULK:-0} == 1 ]] && rev=(-R)
+    inB iperf3 -c 10.78.1.1 -p 5301 -t 12 -b "${STYX_STALL_RATE:-300M}" "${rev[@]}" -J >"$work/stall-$label-iperf.json" 2>&1 &
     local ip=$!
     sleep 2
     inB ping -n -c 3000 -i 0.002 -W 1 10.78.2.1 >"$work/stall-$label-b.txt" 2>&1 &
@@ -1165,6 +1169,13 @@ stall() {
     b1=$(p99_of "$work/stall-stall-b.txt"); c1=$(p99_of "$work/stall-stall-c.txt")
     [[ -n $b0 && -n $c0 && -n $b1 && -n $c1 ]] || fail "missing ping results"
     (($(grep -c 'fault: stalling' "$work/styx-stall.log" || true) > 0)) || fail "no helper ever stalled on A's job"
+    if [[ ${STYX_STALL_BULK:-0} == 1 ]]; then # 0064: push mode and the stuck take-back ran
+        local pp sk
+        pp=$(grep -o ' pipeline-summary .*' "$work/styx-stall.log" | sed -n 's/.* push_passes=\([0-9]*\).*/\1/p' | awk '{s += $1} END {print s + 0}')
+        sk=$(grep -o ' pipeline-summary .*' "$work/styx-stall.log" | sed -n 's/.* stuck_takebacks=\([0-9]*\).*/\1/p' | awk '{s += $1} END {print s + 0}')
+        log "stall bulk: push_passes $pp stuck_takebacks $sk"
+        ((pp > 0 && sk > 0)) || fail "push mode never left a job to a stuck helper"
+    fi
     log "stall: B p99 +$((b1 - b0)) us, C p99 +$((c1 - c0)) us (limit 100)"
     ((b1 - b0 < 100 && c1 - c0 < 100)) || fail "peers B and C waited behind A's stalled job"
 }

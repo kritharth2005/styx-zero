@@ -60,6 +60,7 @@ Each worker remains a `styx-wN` thread; there is no new thread role.
 - **Receive job:** the data packets for one peer from one `recvmmsg` drain, gathered across GRO batches until J_min = 16 segments or the drain ends. A GRO batch alone is too small (2 to 3 datagrams on virtio).
 - **Inline rule:** a job with fewer than J_min segments, or any job while the owner has no other job waiting, runs stage 2 inline on the owner.
 - **Offload rule:** when more than T = 1 job is waiting (one running, one ready), the owner pushes the extra jobs onto its own deque and, if no helper is awake, rings one sleeping worker's doorbell. At most one doorbell per transition into backlog.
+- **Push mode (decision 0064, owner decision 2026-12-26):** after two passes in a row that each queued a full job, the owner leaves its queued jobs to helpers and runs only stages 1 and 3. At the end of a drain it keeps two jobs per pulling helper and runs the newest of the rest. If nothing was stolen since the last pass, it runs them all. A pass that queues no full job ends push mode.
 - A job carries: slot index, peer id, keypair pointer (captured in stage 1 under RCU), buffer references, segment count, and direction. It is at most 64 bytes.
 
 ---
@@ -68,6 +69,11 @@ Each worker remains a `styx-wN` thread; there is no new thread role.
 
 - One Chase–Lev deque per worker, fixed capacity, allocated at startup. The owner pushes and pops at the bottom with no read-modify-write on the uncontended path; a thief steals from the top with one CAS.
 - A worker that has served its own sources and has nothing to retire tries to steal one job from other workers, starting at a random victim. If every deque is empty, it returns to `epoll_wait`. **No busy polling.**
+- **Pulling helpers (decision 0064):**
+  - A shared count holds the helpers that are pulling. A helper that steals keeps pulling until every deque is empty. It then parks: it announces the sleep, drops the count, and looks once more.
+  - In push mode, an owner wakes a sleeping worker while waiting jobs exceed twice the pullers. Otherwise it wakes one only when nobody pulls.
+  - The woken worker holds a token that counts it as pulling.
+  - The owner reads the count with a seq_cst read-modify-write after the push. `tests/genmc/push_wake.c` checks that no wake-up is lost and no count leaks.
 - A thief wraps each job in its own `rcu_read_lock` / `rcu_read_unlock`. The keypair captured in stage 1 cannot be zeroised (`call_rcu`) before the job ends (invariant 6).
 - After stage 2 the thief stores the slot's done flag (release) and rings the owner's doorbell if the owner is asleep.
 - A thief never holds a job across an `epoll_wait` and adds one to its heartbeat per job, so a stuck job shows up as a stuck thief in Feature 2's liveness check.
@@ -215,7 +221,7 @@ Each milestone ends with all presets building, all tests green and the local CI 
 | Item | Target |
 |---|---|
 | Single TCP flow, each direction, netns | ≥ 3 × Feature 2's M5 baseline, W per A4, cores stated |
-| CF-4, added cycles per packet over Feature 1's baseline (Feature 4 §15 accounting, now including handoff and retirement), bulk shape | at W = 1, receive ≤ 157 and send ≤ 86 (M1b plus 5%), plus the measured pipeline handoff, capped at 165 / 95 (owner decision 2026-12-25, decision 0057; 50 was missed in E3); report both the veth shape (~21 datagrams per GRO receive) and the virtio shape (~2.5) |
+| CF-4, added cycles per packet over Feature 1's baseline (Feature 4 §15 accounting, now including handoff and retirement), bulk shape | at W = 1, receive ≤ 157 and send ≤ 86 (M1b plus 5%), plus the measured pipeline handoff, capped at 175 / 115 with push dispatch (owner decision 2026-12-26, decision 0064; before: 165 / 95, decision 0057; 50 was missed in E3); report both the veth shape (~21 datagrams per GRO receive) and the virtio shape (~2.5) |
 | Small-packet shape | within 100 send / 165 receive (decision 0046's regression limits) |
 | System calls per packet, bulk TCP | send ≤ 0.05 (Feature 4 measured 0.092), receive ≤ 0.1 |
 | CPU per byte at W = 1 | no worse than Feature 4 (the pipeline costs nothing when nothing is stolen) |
