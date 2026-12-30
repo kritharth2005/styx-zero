@@ -378,7 +378,13 @@ TEST(SessionsTest, ControlPlaintextIsReturnedWhole)
     (void)l.handshake(t0);
     std::vector<u8> msg(16, 0);
     msg[0] = 0xF1;
-    auto const c = send_one(*l.a.table, *l.b.table, msg, t0);
+    // Inline send_one: c.packet points into the receive buffer.
+    RcuReadLock const lock;
+    Tx tx(msg);
+    ASSERT_EQ(l.a.table->encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t0).status, SendStatus::ok);
+    auto rx = l.b.table->decrypt(tx.wire(), t0);
+    ASSERT_TRUE(rx.has_value());
+    auto const c = l.b.table->commit(*rx, t0);
     EXPECT_EQ(c.kind, CommitKind::control);
     EXPECT_TRUE(c.authenticated);
     EXPECT_TRUE(std::ranges::equal(c.packet, msg));
