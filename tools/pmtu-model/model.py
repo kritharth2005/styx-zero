@@ -44,6 +44,7 @@ class State:
     check_at: int | None = None
     raise_at: int | None = None
     rtt: int = 0
+    raising: bool = False  # a raise search: keeps the settled size (0070 rule 5)
 
 
 class Evaluation:
@@ -61,7 +62,7 @@ class Evaluation:
             s.rtt = 0
         s.phase = phase
         s.hi = s.size = s.tries = 0
-        s.waiting = False
+        s.waiting = s.raising = False
         s.since = self.now
         s.timeout_at = s.check_at = s.raise_at = None
         self.out.append("phase:" + phase)
@@ -175,14 +176,15 @@ class Evaluation:
                 lo = s.lo
                 self.enter("search")
                 s.lo = lo
+                s.raising = True
                 self.candidate()
 
     def publish(self) -> None:
         s = self.s
         e, probing = {
-            "off": (s.high, False), "stock": (s.high, False),
+            "off": (s.high, True), "stock": (s.high, True),
             "hello": (s.low, True),
-            "search": (s.lo or s.low, s.lo == 0),
+            "search": (s.lo or s.low, not s.raising),
             "settled": (s.lo, False), "small": (s.low, False),
         }[s.phase]
         if (e, probing) != (s.e, s.probing):

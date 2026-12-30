@@ -194,6 +194,9 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     auto const e = oracle(padded);
     if (size == 0) {
         check(c.kind == CommitKind::keepalive);
+    } else if (in[0] == proto::ctl_marker) { // Feature 6 §5
+        check(c.kind == CommitKind::control);
+        check(std::ranges::equal(c.packet, padded));
     } else if (e.deliver) {
         check(c.kind == CommitKind::deliver);
         check(c.packet.size() == e.length);

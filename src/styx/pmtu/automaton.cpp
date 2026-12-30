@@ -112,6 +112,7 @@ private:
         s_->size = 0;
         s_->tries = 0;
         s_->waiting = false;
+        s_->raising = false;
         s_->since = now_;
         s_->timeout_at = never;
         s_->check_at = never;
@@ -129,7 +130,7 @@ private:
     {
         enter(Phase::settled);
         s_->check_at = now_ + verify_every_ns;
-        s_->raise_at = s_->lo < s_->high ? now_ + raise_every_ns : never;
+        s_->raise_at = s_->lo < s_->high ? now_ + s_->raise_every : never;
     }
 
     void request(u16 size) noexcept
@@ -255,38 +256,42 @@ private:
             }
         }
         if (s_->raise_at != never && now_ >= s_->raise_at) {
-            bool const due = sent_since(s_->raise_at + -raise_every_ns);
-            s_->raise_at = now_ + raise_every_ns;
+            bool const due = sent_since(s_->raise_at + -s_->raise_every);
+            s_->raise_at = now_ + s_->raise_every;
             if (due) {
                 u16 const lo = s_->lo;
                 enter(Phase::search);
                 s_->lo = lo;
+                s_->raising = true;
                 next();
             }
         }
     }
 
+    // Rule 5 as changed by 0071 and 0073: Settled, Small and a raise search use E as settled.
     void publish() noexcept
     {
         u16 e = s_->high;
-        bool probing = false;
+        bool probing = true;
         switch (s_->phase) {
         case Phase::off:
         case Phase::stock:
             break;
         case Phase::hello:
             e = s_->low;
-            probing = true;
             break;
         case Phase::search:
+            // 0073: a first search's lo is only a lower bound, so no PTB yet.
             e = s_->lo != 0 ? s_->lo : s_->low;
-            probing = s_->lo == 0;
+            probing = !s_->raising;
             break;
         case Phase::settled:
             e = s_->lo;
+            probing = false;
             break;
         case Phase::small:
             e = s_->low;
+            probing = false;
             break;
         }
         if (e != s_->e || probing != s_->probing) {

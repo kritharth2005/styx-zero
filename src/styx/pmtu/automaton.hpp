@@ -73,8 +73,10 @@ struct State {
     MonoTime timeout_at = never;
     MonoTime check_at = never; // settled: verify; small: retry
     MonoTime raise_at = never;
-    MonoTime checked = never; // last verify or raise decision
-    i64 rtt = 0;              // the hello's round trip; 0: unknown
+    MonoTime checked = never;         // last verify or raise decision
+    i64 rtt = 0;                      // the hello's round trip; 0: unknown
+    i64 raise_every = raise_every_ns; // testhooks may shorten it
+    bool raising = false;             // a raise search: keeps the settled size (0070 rule 5)
 };
 
 enum class ActionKind : u8 {

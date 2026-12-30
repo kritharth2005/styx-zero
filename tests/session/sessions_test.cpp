@@ -369,6 +369,21 @@ TEST(SessionsTest, NonIpPlaintextIsDropped)
     EXPECT_TRUE(c.authenticated) << "it authenticated; only the inner packet is bad";
 }
 
+// Feature 6 §5: a 0xF1 plaintext goes to the engine whole, padding included,
+// with no allowed-IPs check (it has no source address).
+TEST(SessionsTest, ControlPlaintextIsReturnedWhole)
+{
+    Link l;
+    ASSERT_TRUE(l.b.table->set_allowed_ips(peer0, prefixes({"10.0.0.0/24"})));
+    (void)l.handshake(t0);
+    std::vector<u8> msg(16, 0);
+    msg[0] = 0xF1;
+    auto const c = send_one(*l.a.table, *l.b.table, msg, t0);
+    EXPECT_EQ(c.kind, CommitKind::control);
+    EXPECT_TRUE(c.authenticated);
+    EXPECT_TRUE(std::ranges::equal(c.packet, msg));
+}
+
 // §10.2 / §10.3: cryptokey routing checks the inner source on receive.
 TEST(SessionsTest, InnerSourceOutsideAllowedIpsIsDropped)
 {

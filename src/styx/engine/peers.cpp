@@ -20,6 +20,7 @@ bool configure_slot(Runtime& rt, PeerId slot, PeerConfig const& pc, MonoTime now
     im.persistent_keepalive_s = pc.persistent_keepalive_s;
     im.intent = pc.intent;
     im.probe_after_s = pc.probe_after_s;
+    im.path_mtu = pc.path_mtu;
     peers.endpoint(slot).store(pc.endpoint.value_or(sockaddr_in6{}));
     peers.clear_activity(slot, now);
     peers.control(slot).removed.store(0, std::memory_order_relaxed);

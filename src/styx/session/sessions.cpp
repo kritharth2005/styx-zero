@@ -436,6 +436,12 @@ CommitResult SessionTable::commit(RxPacket const& packet, MonoTime now) noexcept
         r.kind = CommitKind::keepalive;
         return r;
     }
+    // Feature 6 §5: no source address, so no allowed-IPs check.
+    if (packet.plaintext[0] == proto::ctl_marker) {
+        r.kind = CommitKind::control;
+        r.packet = packet.plaintext;
+        return r;
+    }
     // §1.5: the inner packet's own length; the padding is dropped.
     auto const inner = proto::InnerPacketView::parse(packet.plaintext);
     if (!inner) {

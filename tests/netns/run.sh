@@ -8,7 +8,10 @@
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops |
-#             stall | nonce | rekey-load | ofo | churn | combo | hello;
+#             stall | nonce | rekey-load | ofo | churn | combo | hello |
+#             mtu-local | mtu-fixed | forged-icmp | ptb-flood |
+#             pmtu-path-PATH-FAMILY | pmtu-loss | pmtu-small | pmtu-stock |
+#             pmtu-shrink-FAMILY | pmtu-roam;
 #             by hand only:
 #             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
@@ -52,7 +55,7 @@ case $strict in 0 | 1) ;; *) echo "STYX_REKEY_STRICT must be 0 or 1, not '$stric
 : "${STYX_NETNS_PEER:?}" "${STYX_NETNS_STREAM:?}" "${STYX_NETNS_FLOOD:?}"
 
 id=$(printf '%04x' $(($$ % 65536)))
-nsA=styxA$id nsB=styxB$id
+nsA=styxA$id nsB=styxB$id nsR1=styxR$id nsR2=styxS$id
 vA=vA$id vB=vB$id
 tun=styx$id wgif=wg$id
 work=$(mktemp -d "/tmp/styx-netns-$scenario-$impl-$role${engine:+-w$workers}.XXXXXX")
@@ -85,6 +88,8 @@ cleanup() {
     wait 2>/dev/null || true
     ip netns del "$nsA" 2>/dev/null || true
     ip netns del "$nsB" 2>/dev/null || true
+    ip netns del "$nsR1" 2>/dev/null || true
+    ip netns del "$nsR2" 2>/dev/null || true
     if [[ -n ${STYX_NETNS_LOGS:-} ]]; then
         mkdir -p "$STYX_NETNS_LOGS"
         cp -r "$work" "$STYX_NETNS_LOGS/" 2>/dev/null || true
@@ -193,7 +198,7 @@ start_engine() {
     {
         printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n' "$styx_key"
         printf '[Peer]\nPublicKey = %s\nAllowedIPs = 10.99.0.1/32\n\n' "$dummy_pub"
-        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.2/32\n' "$stock_pub" "$psk"
+        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.2/32%s\n' "$stock_pub" "$psk" "${allowed_a:-}"
         if [[ -n $endpoint ]]; then printf 'Endpoint = %s\n' "$endpoint"; fi
         printf '\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\nMaxPeers = 4\n' "$tun" "$mtu" "$workers"
         # Feature 4 §11.2: the matrix runs with offloads on (the default)
@@ -976,8 +981,8 @@ for _ in range(int(sys.argv[1])):
 start_engine_b() {
     {
         printf '[Interface]\nPrivateKey = %s\nListenPort = 51820\n\n' "$(cat "$work/stock.key")"
-        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.1/32\n' "$styx_pub" "$psk"
-        printf 'Endpoint = 192.0.2.1:51820\n\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\n' "$wgif" "$mtu" "$workers"
+        printf '[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.77.0.1/32%s\n' "$styx_pub" "$psk" "${allowed_b:-}"
+        printf 'Endpoint = %s\n\n[Styx]\nInterfaceName = %s\nMTU = %s\nWorkers = %s\n' "${endpoint_b:-192.0.2.1:51820}" "$wgif" "$mtu" "$workers"
     } >"$work/engineB.conf"
     chmod 600 "$work/engineB.conf"
     ip netns exec "$nsB" env RUNTIME_DIRECTORY="$work/runB" \
@@ -1600,12 +1605,15 @@ hello() {
         n=$((err1 - err0))
         ;;
     wggo) n=$(grep -c 'Packet with invalid IP version' "$work/wggo.log" || true) ;;
-    engine) n=$(grep -o ' drop what=rx_drop_bad_inner_packet n=[0-9]*' "$work/styxB.log" | tail -1 | sed 's/.*n=//') ;;
+    engine) # Feature 6 M3: a Styx receiver acks them (0072)
+        kill -TERM "$styxb_pid"
+        wait "$styxb_pid" || fail "engine B exited $?"
+        n=$(grep -o ' path-summary peer=0 .* acks_sent=[0-9]*' "$work/styxB.log" | sed 's/.*acks_sent=//')
+        ;;
     esac
-    log "hello: sent $sent, receiver dropped ${n:-0} as not IP; peer state [$hs0] -> [$hs1]"
+    log "hello: sent $sent, receiver dropped (stock) or acked (Styx) ${n:-0}; peer state [$hs0] -> [$hs1]"
     local want=$((sent - 2))
-    if [[ $impl == engine ]]; then want=3; fi # the engine logs the first 3 drops of a kind
-    ((${n:-0} >= want)) || fail "the receiver did not count the hellos as dropped"
+    ((${n:-0} >= want)) || fail "the receiver did not drop or ack the hellos"
     [[ $hs0 == "$hs1" ]] || fail "the receiver's handshake or endpoint changed"
     (($(count_of ' (established|initiation-sent|endpoint-changed)') == own0)) ||
         fail "Styx handshook again or saw an endpoint change"
@@ -1617,6 +1625,442 @@ hello_peer_state() { # the receiver's handshake count or time, and its endpoint 
         printf 'hs=%s ep=%s' "$(inB wg show "$wgif" latest-handshakes | awk '{print $2}')" \
             "$(inB wg show "$wgif" endpoints | awk '{print $2}')"
     fi
+}
+
+# Feature 6 §9 test 9 (M2): A's link MTU is 1400, so E = 1400 - 28 - 32 =
+# 1340, not confirmed (0071). Bulk TCP both ways keeps GSO on (segments
+# re-cut to fit, no 0048 split); a DF-set inner UDP datagram over E is sent
+# whole (the outer packet fragmented) and arrives, with no PTB.
+mtu_local() {
+    [[ -n $engine ]] || fail "mtu-local runs in engine mode"
+    inA ip link set "$vA" mtu 1400
+    inB ip link set "$vB" mtu 1400
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    wait_for ' path peer=1 e=1340$' 20
+    bulk_tcp "$nsB" 10.77.0.2 7205 3 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 7206 3 # B sends
+    df_udp 1400 "big-arrived"
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $?"
+    local splits gso recut ptb
+    splits=$(sum_field "$work/styx.log" tx_gso_mtu_splits)
+    gso=$(sum_field "$work/styx.log" tx_gso_messages)
+    recut=$(mtu_field tx_recut_tcp)
+    ptb=$(mtu_field ptb_sent)
+    log "mtu-local: tx_gso_messages=$gso tx_gso_mtu_splits=$splits tx_recut_tcp=$recut ptb_sent=$ptb fragmented=$(mtu_field tx_over_mtu_fragmented) bytes: $(cut -d' ' -f1 "$work"/bulk-720[56].out | tr '\n' ' ')"
+    if [[ ${STYX_ENGINE_OFFLOAD:-auto} != off ]]; then
+        ((gso > 0 && splits == 0)) || fail "GSO did not stay on with segments that fit"
+        ((recut > 0)) || fail "no TCP super-packet was re-cut"
+    fi
+    ((ptb == 0)) || fail "a PTB was sent for an unconfirmed E"
+}
+
+# df_udp SIZE EXPECT: A sends DF-set UDP datagrams of SIZE bytes (IP) to B,
+# then one of E = 1340; prints what the sender saw. EXPECT is big-arrived
+# (the big one reached B) or learned (the sender's socket learned E).
+df_udp() {
+    local size=$1 expect=$2 out
+    inB python3 -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("10.77.0.2", 7207)); s.settimeout(10)
+while True:
+    d, _ = s.recvfrom(65535); print(len(d), flush=True)' >"$work/udp-rx.txt" 2>&1 &
+    pids+=($!)
+    sleep 0.3
+    out=$(inA python3 -c 'import socket, sys, time
+size = int(sys.argv[1])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.IPPROTO_IP, 10, 2)  # IP_MTU_DISCOVER = IP_PMTUDISC_DO
+s.connect(("10.77.0.2", 7207))
+for _ in range(2):
+    try:
+        s.send(bytes(size - 28)); print("big-sent")
+    except OSError as e:
+        print("big-refused", e.errno)
+    time.sleep(0.5)
+print("mtu", s.getsockopt(socket.IPPROTO_IP, 14))
+try:
+    s.send(bytes(1340 - 28))
+except OSError:  # the PTB is also reported once as a pending socket error
+    s.send(bytes(1340 - 28))
+print("e-sent")' "$size") || fail "the DF UDP sender failed: $out"
+    sleep 0.5
+    log "df-udp $size: sender: $(tr '\n' ' ' <<<"$out"); received: $(tr '\n' ' ' <"$work/udp-rx.txt")"
+    grep -qx 1312 "$work/udp-rx.txt" || fail "a datagram of size E did not arrive"
+    case $expect in
+    big-arrived) grep -qx $((size - 28)) "$work/udp-rx.txt" || fail "the DF datagram over E did not arrive" ;;
+    learned) [[ $out == *"mtu 1340"* ]] || fail "the sender did not learn E = 1340" ;;
+    esac
+}
+
+# Feature 6 §9 test 2 (M2, a fixed settled E): with --test-fixed-path 1340 a
+# DF-set inner UDP datagram over E is dropped and answered with a PTB; the
+# sender's socket learns E and a datagram of size E arrives.
+mtu_fixed() {
+    [[ -n $engine ]] || fail "mtu-fixed runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-fixed-path --extra 1340
+    wait_for ' established'
+    wait_for ' path peer=1 e=1340$' 20
+    df_udp 1400 learned # first: TCP's PTBs would teach A's kernel E
+    bulk_tcp "$nsB" 10.77.0.2 7208 3
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $?"
+    log "mtu-fixed: ptb_sent=$(mtu_field ptb_sent) dropped=$(mtu_field tx_over_mtu_dropped) recut=$(mtu_field tx_recut_tcp)"
+    (($(mtu_field ptb_sent) >= 1 && $(mtu_field tx_over_mtu_dropped) >= 1)) || fail "no drop and PTB over a settled E"
+}
+mtu_field() { # FIELD: summed over the mtu-summary lines
+    grep -o " mtu-summary .*" "$work/styx.log" | sed -n "s/.* $1=\([0-9]*\).*/\1/p" | awk '{s += $1} END {print s + 0}'
+}
+
+# Feature 6 §9 test 7 (IPv4): a forged "fragmentation needed" (MTU 1300) for
+# the tunnel's outer flow, sent to A. E and the outer packet size stay put:
+# full-size inner pings still leave as unfragmented 1480-byte datagrams.
+forged_icmp() {
+    [[ -n $engine ]] || fail "forged-icmp runs in engine mode"
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    wait_for ' pmtu peer=1 phase=stock$' 15 # the stock peer ignored the hellos
+    wait_for ' path peer=1 e=1420$' 20
+    ping_ok "$nsA" 10.77.0.2 $((mtu - 28))
+    local paths0
+    paths0=$(count_of ' path peer=1 e=')
+    inB python3 -c 'import socket, struct
+def csum(b):
+    s = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    while s >> 16: s = (s & 0xffff) + (s >> 16)
+    return ~s & 0xffff
+ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 1480, 1, 0x4000, 64, 17, 0,
+                 socket.inet_aton("192.0.2.1"), socket.inet_aton("192.0.2.2"))
+quote = ip + struct.pack("!HHHH", 51820, 51820, 1460, 0)
+icmp = struct.pack("!BBHHH", 3, 4, 0, 0, 1300) + quote
+icmp = icmp[:2] + struct.pack("!H", csum(icmp)) + icmp[4:]
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+for _ in range(5): s.sendto(icmp, ("192.0.2.1", 0))' || fail "could not send the forged ICMP"
+    sleep 0.5
+    log "forged-icmp: A's route after it: $(inA ip route get 192.0.2.2 | tr -s ' \n' ' ')"
+    inA tcpdump -i "$vA" -n -v -c 5 udp port 51820 and greater 1400 >"$work/forged-td.txt" 2>&1 &
+    local td=$!
+    sleep 0.5
+    ping_ok "$nsA" 10.77.0.2 $((mtu - 28))
+    sleep 0.3
+    kill "$td" 2>/dev/null || true
+    wait "$td" 2>/dev/null || true
+    grep -q 'length 1480' "$work/forged-td.txt" || fail "no 1480-byte outer packet after the forged ICMP: $(cat "$work/forged-td.txt")"
+    if grep -q 'flags \[+\]\|offset [1-9]' "$work/forged-td.txt"; then fail "outer packets were fragmented"; fi
+    (($(count_of ' path peer=1 e=') == paths0)) || fail "E changed after a forged ICMP"
+}
+
+# Feature 6 §9 test 10: a fixed settled E of 1340 (testhooks). One inner sender
+# sends 1372-byte DF datagrams (IP_PMTUDISC_PROBE) at 50k a second for 10 s.
+# PTBs stay within 20 + 100 a second per worker; in-load ping p99 is no worse
+# than twice the baseline or the baseline + 1 ms (decision 0071).
+ptb_flood() {
+    [[ -n $engine ]] || fail "ptb-flood runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-fixed-path --extra 1340
+    wait_for ' established'
+    wait_for ' path peer=1 e=1340$' 20
+    inA ping -n -c 2000 -i 0.005 -W 1 10.77.0.2 >"$work/flood-base.txt" 2>&1 || true
+    inA python3 -c 'import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.IPPROTO_IP, 10, 3)  # IP_PMTUDISC_PROBE: DF set, learned MTU ignored
+start = time.monotonic()
+n = 0
+while (now := time.monotonic()) < start + 10:
+    while n < (now - start) * 50000:  # paced: unpaced fills the shared TUN queue
+        try:
+            s.sendto(bytes(1372), ("10.77.0.2", 9))
+        except OSError:
+            pass
+        n += 1
+    time.sleep(0.001)' &
+    local flood=$!
+    pids+=("$flood")
+    inA ping -n -c 1500 -i 0.005 -W 1 10.77.0.2 >"$work/flood-load.txt" 2>&1 || true
+    wait "$flood" || true
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $?"
+    local sent limited dropped b0 b1
+    sent=$(mtu_field ptb_sent)
+    limited=$(mtu_field ptb_limited)
+    dropped=$(mtu_field tx_over_mtu_dropped)
+    b0=$(p99_of "$work/flood-base.txt")
+    b1=$(p99_of "$work/flood-load.txt")
+    log "ptb-flood: dropped=$dropped ptb_sent=$sent ptb_limited=$limited; ping p99 ${b0} us -> ${b1} us"
+    ((dropped > 2000 && limited > 0)) || fail "the flood did not reach the PTB limit"
+    ((sent <= workers * (20 + 100 * 12))) || fail "more PTBs than the limit allows: $sent"
+    local cap=$((2 * b0))
+    ((cap >= b0 + 1000)) || cap=$((b0 + 1000))
+    ((b1 <= cap)) || fail "in-load ping p99 ${b1} us over ${cap} us"
+}
+
+# Feature 6 §9 router harness (M3): A -- R1 == R2 -- B. The R1-R2 link has
+# MTU PATH; both routers drop ICMP (IPv6: all but neighbour discovery), so
+# a DF packet over PATH vanishes and IPv4 DF-clear packets are fragmented.
+# FAMILY 4 or 6 is the outer family; sets peer_ep (B's endpoint for A) and
+# endpoint_b (A's, for engine B). LOSS: netem loss on the R1-R2 link, in %.
+router() { # PATH FAMILY [LOSS]
+    local path=$1 fam=$2 loss=${3:-0} n
+    inA ip link del "$vA"
+    for n in "$nsR1" "$nsR2"; do
+        ip netns add "$n"
+        ip netns exec "$n" ip link set lo up
+        ip netns exec "$n" sysctl -q -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+    done
+    ip link add "$vA" netns "$nsA" type veth peer name r1a netns "$nsR1"
+    ip link add r1r2 netns "$nsR1" type veth peer name r2r1 netns "$nsR2"
+    ip link add r2b netns "$nsR2" type veth peer name "$vB" netns "$nsB"
+    inR1() { ip netns exec "$nsR1" "$@"; }
+    inR2() { ip netns exec "$nsR2" "$@"; }
+    inA sysctl -q -w "net.ipv6.conf.$vA.disable_ipv6=0"
+    inB sysctl -q -w "net.ipv6.conf.$vB.disable_ipv6=0"
+    inA ip addr add 192.0.2.1/24 dev "$vA"
+    inA ip addr add 2001:db8:a::1/64 dev "$vA" nodad
+    inR1 ip addr add 192.0.2.254/24 dev r1a
+    inR1 ip addr add 2001:db8:a::fe/64 dev r1a nodad
+    inR1 ip addr add 203.0.113.1/30 dev r1r2
+    inR1 ip addr add 2001:db8:c::1/64 dev r1r2 nodad
+    inR2 ip addr add 203.0.113.2/30 dev r2r1
+    inR2 ip addr add 2001:db8:c::2/64 dev r2r1 nodad
+    inR2 ip addr add 198.51.100.254/24 dev r2b
+    inR2 ip addr add 2001:db8:b::fe/64 dev r2b nodad
+    inB ip addr add 198.51.100.2/24 dev "$vB"
+    inB ip addr add 2001:db8:b::2/64 dev "$vB" nodad
+    inA ip link set "$vA" up
+    inB ip link set "$vB" up
+    inR1 ip link set r1a up
+    inR2 ip link set r2b up
+    inR1 ip link set r1r2 mtu "$path" up
+    inR2 ip link set r2r1 mtu "$path" up
+    inA ip route add default via 192.0.2.254
+    inA ip -6 route add default via 2001:db8:a::fe
+    inB ip route add default via 198.51.100.254
+    inB ip -6 route add default via 2001:db8:b::fe
+    inR1 ip route add 198.51.100.0/24 via 203.0.113.2
+    inR1 ip -6 route add 2001:db8:b::/64 via 2001:db8:c::2
+    inR2 ip route add 192.0.2.0/24 via 203.0.113.1
+    inR2 ip -6 route add 2001:db8:a::/64 via 2001:db8:c::1
+    for n in "$nsR1" "$nsR2"; do
+        ip netns exec "$n" nft -f - <<'NFT'
+table inet noicmp {
+    chain fw { type filter hook forward priority 0; meta l4proto icmp drop
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } drop; }
+    chain out { type filter hook output priority 0; meta l4proto icmp drop
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } drop; }
+}
+NFT
+    done
+    if [[ $loss != 0 ]]; then
+        inR1 tc qdisc add dev r1r2 root netem loss "$loss%"
+        inR2 tc qdisc add dev r2r1 root netem loss "$loss%"
+    fi
+    if [[ $fam == 6 ]]; then
+        peer_ep='[2001:db8:b::2]:51820' endpoint_b='[2001:db8:a::1]:51820'
+    else
+        peer_ep=198.51.100.2:51820 endpoint_b=192.0.2.1:51820
+    fi
+}
+
+# Both engines up across the routers, data each way, until both settle (or
+# reach WANT, a phase) within 40 s. ARGS go to both engines.
+pmtu_up() { # WANT [ARGS...]
+    local want=${1:-settled} i extra=()
+    shift || true
+    for i in "$@"; do extra+=(--extra "$i"); done
+    start_engine_b "$@"
+    start_styx --endpoint "$peer_ep" --initiate "${extra[@]}"
+    wait_for ' established'
+    for ((i = 0; i < 400; i++)); do
+        inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 || true
+        if grep -q " pmtu peer=1 phase=$want\$" "$work/styx.log" &&
+            grep -q " pmtu peer=0 phase=$want\$" "$work/styxB.log"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    fail "the engines did not reach $want: A [$(grep ' pmtu ' "$work/styx.log" | tail -3 | tr '\n' ' ')] B [$(grep ' pmtu ' "$work/styxB.log" | tail -3 | tr '\n' ' ')]"
+}
+last_e() { grep -o " path peer=$2 e=[0-9]*" "$1" | tail -1 | sed 's/.*e=//'; }
+check_e() { # LOG PEER WANT: E within 8 bytes below WANT
+    local e
+    e=$(last_e "$1" "$2")
+    ((e <= $3 && e > $3 - 8)) || fail "E is ${e:-unset} in $(basename "$1"), want $(($3 - 7)) to $3"
+}
+
+# Feature 6 §9 test 1: path MTU PATH, ICMP dropped. Both ends settle at E to
+# within 8 bytes; bulk TCP both ways; after settling no outer fragments.
+pmtu_path() { # PATH FAMILY
+    local path=$1 fam=$2 h=28 want
+    [[ -n $engine && $impl == engine ]] || fail "pmtu-path runs engine against engine"
+    [[ $fam == 6 ]] && h=48
+    want=$((path - h - 32))
+    ((want > mtu)) && want=$mtu
+    router "$path" "$fam"
+    pmtu_up settled
+    check_e "$work/styx.log" 1 "$want"
+    check_e "$work/styxB.log" 0 "$want"
+    local filter='ip[6:2] & 0x3fff != 0'
+    [[ $fam == 6 ]] && filter='ip6[6] == 44'
+    ip netns exec "$nsR1" tcpdump -i r1r2 -n -c 100 "$filter" >"$work/frags.txt" 2>/dev/null &
+    local td=$!
+    pids+=("$td")
+    sleep 0.5
+    bulk_tcp "$nsB" 10.77.0.2 7301 3 # A sends
+    bulk_tcp "$nsA" 10.77.0.1 7302 3 # B sends
+    sleep 0.3
+    kill "$td" 2>/dev/null || true
+    wait "$td" 2>/dev/null || true
+    log "pmtu-path $path/$fam: E A=$(last_e "$work/styx.log" 1) B=$(last_e "$work/styxB.log" 0); fragments after settling: $(grep -c . "$work/frags.txt" || true)"
+    if grep -q . "$work/frags.txt"; then fail "outer packets were fragmented after settling: $(head -3 "$work/frags.txt")"; fi
+    stop_b
+}
+stop_b() {
+    kill -TERM "$styxb_pid" 2>/dev/null || true
+    wait "$styxb_pid" || fail "engine B exited $?"
+    grep ' path-summary ' "$work/styxB.log" >&2 || true
+}
+
+# Feature 6 §9 test 6: 5% loss each way on the 1400 link: E stays right.
+pmtu_loss() {
+    [[ -n $engine && $impl == engine ]] || fail "pmtu-loss runs engine against engine"
+    router 1400 4 5
+    pmtu_up settled
+    check_e "$work/styx.log" 1 1340
+    check_e "$work/styxB.log" 0 1340
+    log "pmtu-loss: $(grep ' path-summary\| pmtu ' "$work/styx.log" | tail -2 | tr '\n' ' ')"
+    stop_b
+}
+
+# Feature 6 §9 test 4: an IPv4 path of 1300 cannot carry inner 1280 whole
+# (1300 - 60 = 1240): both ends go Small, and the routers' fragmentation
+# carries inner IPv6 (1280 bytes, DF by definition) and TCP.
+pmtu_small() {
+    [[ -n $engine && $impl == engine ]] || fail "pmtu-small runs engine against engine"
+    allowed_a=', fd77::2/128' allowed_b=', fd77::1/128'
+    router 1300 4
+    inA sysctl -q -w "net.ipv6.conf.$tun.disable_ipv6=0"
+    inB sysctl -q -w "net.ipv6.conf.$wgif.disable_ipv6=0"
+    inA ip addr add fd77::1/64 dev "$tun" nodad
+    inB ip addr add fd77::2/64 dev "$wgif" nodad
+    pmtu_up small
+    [[ $(last_e "$work/styx.log" 1) == 1280 ]] || fail "E is not 1280 in Small"
+    inA ping -6 -n -c 5 -i 0.2 -W 2 -M do -s 1232 fd77::2 >"$work/ping6.txt" 2>&1 ||
+        fail "1280-byte inner IPv6 pings failed: $(tail -3 "$work/ping6.txt")"
+    bulk_tcp "$nsB" 10.77.0.2 7303 3
+    bulk_tcp "$nsA" 10.77.0.1 7304 3
+    stop_b
+}
+
+# Feature 6 §9 test 8: against stock WireGuard, at most 3 hellos, then
+# Stock; no extra handshake. (The earlier interop tests run with PathMtu
+# = auto too.)
+pmtu_stock() {
+    [[ -n $engine && $impl != engine ]] || fail "pmtu-stock runs the engine against stock WireGuard"
+    start_styx --endpoint 192.0.2.2:51820 --initiate
+    wait_for ' established'
+    inA ping -q -n -c 50 -i 0.2 -W 1 10.77.0.2 >/dev/null 2>&1 &
+    local pp=$!
+    wait_for ' pmtu peer=1 phase=stock$' 15
+    wait "$pp" || true
+    local hellos hs
+    hellos=$(count_of ' pmtu-hello-tx peer=1$')
+    hs=$(count_of ' (initiation-sent|established)')
+    log "pmtu-stock: $hellos hellos; handshake lines $hs"
+    ((hellos <= 3)) || fail "$hellos hellos sent, at most 3 allowed"
+    ((hs == 2)) || fail "an extra handshake: $hs initiation/established lines"
+    [[ $(last_e "$work/styx.log" 1) == "$mtu" ]] || fail "E is not the TUN MTU in Stock"
+}
+
+mono() { python3 -c 'import time; print(time.monotonic())'; }
+# LOG PATTERN T0: seconds from T0 to the first matching line after T0, or "".
+after() { grep -E -- "$2" "$1" | sed 's/^\(styx-engine: \)\{0,1\}t=\([0-9.]*\).*/\2/' | awk -v t0="$3" '$1 > t0 {printf "%.1f\n", $1 - t0; exit}'; }
+wait_after() { # LOG PATTERN T0 TIMEOUT: seconds to the first matching line after T0
+    local i d
+    for ((i = 0; i < $4 * 10; i++)); do
+        d=$(after "$1" "$2" "$3")
+        if [[ -n $d ]]; then echo "$d"; return 0; fi
+        sleep 0.1
+    done
+    fail "no '$2' in $(basename "$1") within $4 s"
+}
+
+# Feature 6 §9 test 3: the path shrinks from 1500 to 1400 under a TCP
+# transfer. The verify probe finds it and probing restarts within 40 s; E
+# settles to within 8 bytes; the transfer completes. Then the path grows
+# back and the next raise finds it (testhooks: raise every 10 s).
+pmtu_shrink() { # FAMILY
+    local fam=$1 h=28
+    [[ -n $engine && $impl == engine ]] || fail "pmtu-shrink runs engine against engine"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    [[ $fam == 6 ]] && h=48
+    router 1500 "$fam"
+    pmtu_up settled --test-pmtu-raise 10
+    check_e "$work/styx.log" 1 "$mtu"
+    (bulk_tcp "$nsB" 10.77.0.2 7311 55) &
+    local flow=$!
+    sleep 5
+    local t0 restart settle grow
+    t0=$(mono)
+    ip netns exec "$nsR1" ip link set r1r2 mtu 1400
+    ip netns exec "$nsR2" ip link set r2r1 mtu 1400
+    restart=$(wait_after "$work/styx.log" ' pmtu peer=1 phase=hello$' "$t0" 45)
+    settle=$(wait_after "$work/styx.log" ' pmtu peer=1 phase=settled$' "$t0" 90)
+    wait "$flow" || fail "the TCP transfer across the shrink failed"
+    check_e "$work/styx.log" 1 $((1400 - h - 32))
+    log "pmtu-shrink $fam: restart after ${restart}s, settled after ${settle}s, E $(last_e "$work/styx.log" 1)"
+    awk -v r="$restart" 'BEGIN {exit !(r <= 40)}' || fail "the shrink took ${restart}s to find, over 40 s"
+    t0=$(mono)
+    ip netns exec "$nsR1" ip link set r1r2 mtu 1500
+    ip netns exec "$nsR2" ip link set r2r1 mtu 1500
+    local i
+    for ((i = 0; i < 400; i++)); do
+        inA ping -q -n -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 || true
+        [[ $(last_e "$work/styx.log" 1) == "$mtu" ]] && break
+        sleep 0.1
+    done
+    grow=$(after "$work/styx.log" " path peer=1 e=$mtu\$" "$t0")
+    [[ -n $grow ]] || fail "the grown path was not found within 40 s (E $(last_e "$work/styx.log" 1))"
+    log "pmtu-shrink $fam: grown path found after ${grow}s"
+    stop_b
+}
+
+# Feature 6 §9 test 5: B moves from a 1500 path to a 1400 path (a second
+# R1-R2 link for its second address) under a TCP transfer from A. The
+# transfer does not stall, A settles at 1340, and A writes no PTB before it
+# settles (ptb-sent lines are to the second).
+pmtu_roam() {
+    [[ -n $engine && $impl == engine ]] || fail "pmtu-roam runs engine against engine"
+    router 1500 4
+    ip link add r1r2b netns "$nsR1" type veth peer name r2r1b netns "$nsR2"
+    ip netns exec "$nsR1" ip addr add 203.0.113.5/30 dev r1r2b
+    ip netns exec "$nsR2" ip addr add 203.0.113.6/30 dev r2r1b
+    ip netns exec "$nsR1" ip link set r1r2b mtu 1400 up
+    ip netns exec "$nsR2" ip link set r2r1b mtu 1400 up
+    ip netns exec "$nsR1" ip route add 198.51.100.3/32 via 203.0.113.6
+    ip netns exec "$nsR2" ip rule add from 198.51.100.3 table 100 pref 100
+    ip netns exec "$nsR2" ip route add default via 203.0.113.5 table 100
+    pmtu_up settled
+    check_e "$work/styx.log" 1 "$mtu"
+    (bulk_tcp "$nsB" 10.77.0.2 7312 20) &
+    local flow=$!
+    sleep 4
+    local t0 settle first
+    t0=$(mono)
+    inB sysctl -q -w "net.ipv4.conf.$vB.promote_secondaries=1"
+    inB ip addr add 198.51.100.3/24 dev "$vB"
+    inB ip addr del 198.51.100.2/24 dev "$vB"
+    inB ip route replace default via 198.51.100.254
+    wait_after "$work/styx.log" ' endpoint-changed peer=1 ' "$t0" 10 >/dev/null
+    settle=$(wait_after "$work/styx.log" ' pmtu peer=1 phase=settled$' "$t0" 60)
+    wait "$flow" || fail "the TCP transfer across the roam failed"
+    check_e "$work/styx.log" 1 1340
+    first=$(after "$work/styx.log" ' ptb-sent ' "$t0")
+    log "pmtu-roam: settled ${settle}s after the move; first PTB ${first:-none}s"
+    if [[ -n $first ]]; then
+        awk -v p="$first" -v s="$settle" 'BEGIN {exit !(p >= s)}' || fail "a PTB at ${first}s, before settling at ${settle}s"
+    fi
+    stop_b
 }
 
 # Run-time peers under traffic (Feature 5 §6.3, §11.2): the testhooks engine
@@ -1737,6 +2181,19 @@ ofo) ofo ;;
 churn) churn ;;
 combo) combo ;;
 hello) hello ;;
+mtu-local) mtu_local ;;
+mtu-fixed) mtu_fixed ;;
+forged-icmp) forged_icmp ;;
+ptb-flood) ptb_flood ;;
+pmtu-path-*)
+    IFS=- read -r _ _ path_arg fam_arg <<<"$scenario"
+    pmtu_path "$path_arg" "$fam_arg"
+    ;;
+pmtu-loss) pmtu_loss ;;
+pmtu-small) pmtu_small ;;
+pmtu-stock) pmtu_stock ;;
+pmtu-shrink-*) pmtu_shrink "${scenario##*-}" ;;
+pmtu-roam) pmtu_roam ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
 ceiling) ceiling ;;

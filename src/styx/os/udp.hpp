@@ -49,6 +49,11 @@ struct UdpOptions {
 // a worker's socket (decision 0024).
 [[nodiscard]] bool send_one(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcept;
 
+// Feature 6 §6: send_one with DF set and ICMP-learned MTUs ignored, for a
+// probe. IPv6: an IPV6_DONTFRAG control message. IPv4: IP_PMTUDISC_PROBE
+// on the socket around the send (decision 0072).
+[[nodiscard]] bool send_df(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcept;
+
 // The kernel's count of datagrams it dropped on this socket: those that
 // found the receive buffer full, and the socket's other receive drops
 // (SO_MEMINFO, SK_MEMINFO_DROPS; Linux 4.12+). Nothing the engine reads

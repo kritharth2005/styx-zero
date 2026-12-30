@@ -198,6 +198,7 @@ std::unique_ptr<Runtime> build_runtime(EngineConfig& cfg, session::RandomSource&
     rt->interface_name = cfg.interface_name;
     rt->workers = cfg.workers;
     rt->mtu = cfg.mtu;
+    rt->fwmark = cfg.fwmark;
     rt->pool_small = cfg.pool_small;
     rt->pool_large = cfg.pool_large;
     rt->rng = &rng;

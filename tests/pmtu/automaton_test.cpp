@@ -124,6 +124,27 @@ TEST(PmtuAutomaton, BisectsToWithinEightBytes)
     }
 }
 
+// 0073 (§9 test 5): a first search publishes its lower bound with probing
+// set, so no PTB goes out until Settled.
+TEST(PmtuAutomaton, FirstSearchIsProbingUntilSettled)
+{
+    Peer p;
+    p.path = 1340;
+    p.start();
+    p.data();
+    p.feed(Input{});
+    p.settle_by(t0 + 60 * s);
+    ASSERT_EQ(p.st.phase, Phase::settled);
+    usize settled_mtu = 0;
+    for (Action const& a : p.sent) {
+        if (a.kind == ActionKind::set_mtu && !a.flag) {
+            ++settled_mtu;
+            EXPECT_EQ(a.size, p.st.e) << "only the settled size is published as settled";
+        }
+    }
+    EXPECT_EQ(settled_mtu, 1U);
+}
+
 TEST(PmtuAutomaton, ThreeUnansweredHellosMeanStock)
 {
     Peer p;
@@ -135,7 +156,7 @@ TEST(PmtuAutomaton, ThreeUnansweredHellosMeanStock)
     EXPECT_EQ(p.st.phase, Phase::stock);
     EXPECT_EQ(p.count(ActionKind::send_hello), 3U);
     EXPECT_EQ(p.st.e, 1420);
-    EXPECT_FALSE(p.st.probing);
+    EXPECT_TRUE(p.st.probing); // 0071: nothing confirmed, so no PTB
 }
 
 TEST(PmtuAutomaton, PathBelowLowIsSmallThenRetried)
@@ -205,6 +226,7 @@ TEST(PmtuAutomaton, RaiseFindsAGrownPath)
     ASSERT_EQ(p.st.phase, Phase::settled);
     ASSERT_LT(p.st.e, 1341);
     p.path = 1420;
+    usize const before = p.sent.size();
     MonoTime const raise = p.st.raise_at;
     while (p.now < raise) {
         p.data();
@@ -217,6 +239,12 @@ TEST(PmtuAutomaton, RaiseFindsAGrownPath)
     p.data();
     p.settle_by(raise + 30 * s);
     EXPECT_EQ(p.st.e, 1420);
+    // 0070 rule 5: the raise search kept the settled size, with PTBs.
+    for (usize i = before; i < p.sent.size(); ++i) {
+        if (p.sent[i].kind == ActionKind::set_mtu) {
+            EXPECT_FALSE(p.sent[i].flag) << p.sent[i].size;
+        }
+    }
 }
 
 TEST(PmtuAutomaton, StaleAndDuplicateAcksAreIgnored)
@@ -259,6 +287,7 @@ TEST(PmtuAutomaton, OffModeUsesHigh)
     p.feed(Input{});
     EXPECT_EQ(p.st.phase, Phase::off);
     EXPECT_EQ(p.st.e, 1420);
+    EXPECT_TRUE(p.st.probing);
     EXPECT_EQ(p.count(ActionKind::send_hello), 0U);
 }
 

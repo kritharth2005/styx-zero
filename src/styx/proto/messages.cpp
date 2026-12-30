@@ -36,6 +36,7 @@ std::expected<Input, ParseError> input(std::span<u8 const> d) noexcept
 // rx_dropped's offset in struct rtnl_link_stats64 (tx_dropped follows it).
 constexpr usize link_reply_header = 32;
 constexpr u16 rta_type_mask = 0x3fff; // without NLA_F_NESTED and NLA_F_NET_BYTEORDER
+constexpr u16 ifla_mtu = 4;
 constexpr u16 ifla_qdisc = 6;
 constexpr u16 ifla_txqlen = 13;
 constexpr u16 ifla_stats64 = 23;
@@ -188,6 +189,8 @@ std::optional<LinkInfo> parse_link_reply(std::span<u8 const> reply) noexcept
         if (type == ifla_stats64 && v.size() >= stats64_size) {
             out.rx_dropped = detail::load_u64_le(v, stats64_rx_dropped);
             out.tx_dropped = detail::load_u64_le(v, stats64_rx_dropped + 8);
+        } else if (type == ifla_mtu && v.size() >= 4) {
+            out.mtu = detail::load_u32_le(v, 0);
         } else if (type == ifla_txqlen && v.size() >= 4) {
             out.txqlen = detail::load_u32_le(v, 0);
         } else if (type == ifla_qdisc) {

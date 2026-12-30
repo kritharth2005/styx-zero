@@ -50,6 +50,10 @@ extern u32 churn_every_s; // NOLINT(*-avoid-non-const-global-variables): test sw
 extern u32 churn_count;   // NOLINT(*-avoid-non-const-global-variables): then it stops
 // Feature 6 check C6: every this many seconds, a §5 hello to each peer (0 off).
 extern u32 hello_every_s; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 6 M2: a fixed, settled E for every peer instead of HIGH (0 off).
+extern u32 fixed_path; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 6 M4: §6's raise interval in seconds instead of 600 (0 off).
+extern u32 pmtu_raise_s; // NOLINT(*-avoid-non-const-global-variables): test switch
 // Feature 5 §11.2 (0060): one packet written to the TUN, in pieces (one GSO write).
 void tun_fault_point(std::span<std::span<u8 const> const> pieces) noexcept;
 #endif

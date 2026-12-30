@@ -56,6 +56,10 @@ struct HookOptions {
     u32 churn_count = 0; // --test-churn-count N: stop after N (0: never)
     // --test-send-hello S: every S seconds a Feature 6 §5 hello to each peer (C6).
     u32 hello_every_s = 0;
+    // --test-fixed-path E: every peer's E is E, settled (Feature 6 M2 gate).
+    u32 fixed_path = 0;
+    // --test-pmtu-raise S: §6's raise interval is S seconds (Feature 6 M4).
+    u32 pmtu_raise_s = 0;
 };
 
 struct SplitArgs {

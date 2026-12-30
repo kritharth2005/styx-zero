@@ -15,6 +15,7 @@
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
+#include "styx/io/ptb.hpp"
 #include "styx/io/segmenter.hpp"
 #include "styx/lifecycle/automaton.hpp"
 #include "styx/os/epoll.hpp"
@@ -72,6 +73,12 @@ constexpr u32 none = ~u32{0}; // end of a staged list
 constexpr u32 no_slot = ~u32{0};
 constexpr i64 peer_wait_ns = 50'000; // a peer at its slot share waits this long (0058)
 constexpr usize steal_burst_max = 8; // jobs a helper takes before serving its own sources
+// Feature 6 §4: the DF bit in byte 6 of an IPv4 header; PTBs per worker,
+// one per 10 ms with a burst of 20.
+constexpr u8 ipv4_df_byte = 0x40;
+constexpr usize ipv6_min_mtu = 1280;
+constexpr i64 ptb_interval_ns = 10 * ns_per_ms;
+constexpr u32 ptb_burst = 20;
 
 // Feature 5 §3, §4: J_min and T, or StealAlways's 1 and 0 (testhooks).
 [[nodiscard]] usize job_min() noexcept
@@ -1014,7 +1021,7 @@ private:
     // its peer's order. Small jobs run inline; others wait on the deque.
     template <typename BufOf>
     void submit_tx(PeerId peer, session::TxBlock const& b, sockaddr_in6 const& to, usize count,
-                   bool gso, BufOf buf_of) noexcept
+                   bool gso, u32 cap, BufOf buf_of) noexcept
     {
         auto const p = static_cast<u32>(peer);
         usize const bufs = gso ? 1 : count;
@@ -1031,11 +1038,9 @@ private:
             }
             return;
         }
-        auto const s = txp_.table.open(p, TxJob{.block = b,
-                                                .peer = p,
-                                                .count = static_cast<u32>(count),
-                                                .mtu = rt_.mtu,
-                                                .gso = gso});
+        auto const s = txp_.table.open(
+            p,
+            TxJob{.block = b, .peer = p, .count = static_cast<u32>(count), .mtu = cap, .gso = gso});
         STYX_ASSERT(s.has_value());
         std::copy_n(tx_pkt_.begin(), count, txp_.packets.at(*s).begin());
         for (usize k = 0; k < bufs; ++k) {
@@ -1213,6 +1218,9 @@ private:
         case CommitKind::keepalive:
             counters().rx_keepalive.add();
             break;
+        case CommitKind::control:
+            on_ctl(peer, c.packet);
+            break;
         case CommitKind::drop:
             counters().rx_drop.at(static_cast<usize>(c.reason)).add();
             break;
@@ -1241,6 +1249,26 @@ private:
         peers().endpoint(peer).store(clean);
         endpoint_cache_ = clean; // cached_endpoint() made this peer's the cached one
         event(WorkerEventKind::endpoint_changed, peer, 0);
+    }
+
+    // Feature 6 §5: to control, which acks requests and drives probing.
+    void on_ctl(PeerId peer, std::span<u8 const> plaintext) noexcept
+    {
+        auto const m = proto::parse_ctl(plaintext);
+        if (!m) {
+            counters().ctl_rx_bad.add();
+            return;
+        }
+        auto const r = slot_.events.try_push_notify(WorkerEvent{.kind = WorkerEventKind::ctl,
+                                                                .detail = static_cast<u8>(m->kind),
+                                                                .size = m->size,
+                                                                .peer = static_cast<u32>(peer),
+                                                                .token = m->token});
+        if (r == rt::PushResult::full) {
+            counters().events_dropped.add();
+        } else if (r == rt::PushResult::pushed_wake) {
+            rt_.control_bell->ring();
+        }
     }
 
     void on_promoted(PeerId peer) noexcept
@@ -1383,6 +1411,11 @@ private:
             }
             return;
         }
+        u32 const path = peers().control(peer).path.load(std::memory_order_relaxed);
+        u32 const e = path_e(path, rt_.mtu);
+        if (e < rt_.mtu) {
+            count = fit_path(count, e, (path & path_probing) != 0);
+        }
         if (!staging_.empty(static_cast<u32>(peer))) {
             send_staged(peer); // packets staged earlier go first
         }
@@ -1394,9 +1427,76 @@ private:
             usize const i = group_.at(k);
             tx_pkt_.at(k) = tx_packet(std::span(tun_data_.at(i), rt::small_stride), tun_len_.at(i));
         }
-        if (!encrypt_and_queue(peer, *to, count,
+        if (!encrypt_and_queue(peer, *to, count, e,
                                [&](usize k) { return tun_buf_.at(group_.at(k)); })) {
             stage_group(peer, count);
+        }
+    }
+
+    // Feature 6 §4: group_[0, count) without the packets over E that must be
+    // dropped (each answered with a PTB); returns how many are left.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at its one call
+    usize fit_path(usize count, u32 e, bool probing) noexcept
+    {
+        usize kept = 0;
+        for (usize k = 0; k < count; ++k) {
+            usize const i = group_.at(k);
+            std::span<u8 const> const pkt(tun_data_.at(i) + rt::headroom, tun_len_.at(i));
+            if (pkt.size() > e) {
+                if (over_mtu_drop(pkt, probing)) {
+                    counters().tx_over_mtu_dropped.add();
+                    send_ptb(pkt, e);
+                    pool_.free(tun_buf_.at(i));
+                    continue;
+                }
+                counters().tx_over_mtu_fragmented.add();
+            }
+            group_.at(kept++) = i;
+        }
+        return kept;
+    }
+
+    // §4's table for one inner packet over E: IPv4 with DF set, or IPv6 over
+    // 1280, is dropped once the path is settled; anything else goes whole.
+    [[nodiscard]] static bool over_mtu_drop(std::span<u8 const> pkt, bool probing) noexcept
+    {
+        if (probing) {
+            return false;
+        }
+        if (static_cast<proto::IpFamily>(pkt[0] >> 4U) == proto::IpFamily::v4) {
+            return (pkt[io::off::ipv4_flags_fragment] & ipv4_df_byte) != 0;
+        }
+        return pkt.size() > ipv6_min_mtu;
+    }
+
+    // §4.1: a PTB for `pkt` to this worker's TUN queue, at most 100 a second
+    // with a burst of 20.
+    void send_ptb(std::span<u8 const> pkt, u32 e) noexcept
+    {
+        i64 const elapsed = now_.ns - ptb_refill_ns_;
+        if (elapsed >= ptb_interval_ns) {
+            auto const add = static_cast<u64>(elapsed / ptb_interval_ns);
+            ptb_tokens_ = static_cast<u32>(std::min<u64>(ptb_burst, ptb_tokens_ + add));
+            ptb_refill_ns_ = ptb_tokens_ == ptb_burst
+                                 ? now_.ns
+                                 : ptb_refill_ns_ + (static_cast<i64>(add) * ptb_interval_ns);
+        }
+        if (ptb_tokens_ == 0) {
+            counters().ptb_limited.add();
+            return;
+        }
+        std::array<u8, io::vnet::size + io::ptb_max_v6> buf{}; // a zero vnet header: no GSO
+        usize const head = vnet_ ? io::vnet::size : 0;
+        usize const n = io::build_ptb(pkt, static_cast<u16>(e), std::span(buf).subspan(head));
+        if (n == 0) {
+            return;
+        }
+        --ptb_tokens_;
+        auto const w = os::write_packet(slot_.tun.get(), std::span(buf).first(head + n));
+        if (w && *w) {
+            counters().ptb_sent.add();
+        } else {
+            counters().tun_write_drop.add();
         }
     }
 
@@ -1430,17 +1530,18 @@ private:
     // Encrypts tx_pkt_[0, count) for `peer` and moves them to the send
     // batch. False (nothing changed) when no keypair can send.
     template <typename BufOf>
-    bool encrypt_and_queue(PeerId peer, sockaddr_in6 const& to, usize count, BufOf buf_of) noexcept
+    bool encrypt_and_queue(PeerId peer, sockaddr_in6 const& to, usize count, u32 cap,
+                           BufOf buf_of) noexcept
     {
         auto const b = reserve(peer, count);
         if (b.keypair == nullptr) {
             return false;
         }
         if (offload_) {
-            submit_tx(peer, b, to, count, false, buf_of);
+            submit_tx(peer, b, to, count, false, cap, buf_of);
             return true;
         }
-        seal_block(b, std::span(tx_pkt_).first(count), rt_.mtu);
+        seal_block(b, std::span(tx_pkt_).first(count), cap);
         note_sent(peer, count);
         queue_singles(to, std::span<TxPacket const>(tx_pkt_).first(count), buf_of);
         return true;
@@ -1588,7 +1689,10 @@ private:
                 tx_pkt_.at(k) = tx_packet(pool_.bytes(e.buf), e.length);
                 staged_buf_.at(k) = e.buf;
             }
-            if (!encrypt_and_queue(peer, *to, count, [&](usize k) { return staged_buf_.at(k); })) {
+            u32 const cap =
+                path_e(peers().control(peer).path.load(std::memory_order_relaxed), rt_.mtu);
+            if (!encrypt_and_queue(peer, *to, count, cap,
+                                   [&](usize k) { return staged_buf_.at(k); })) {
                 return;
             }
             for (usize k = 0; k < count; ++k) {
@@ -1811,18 +1915,16 @@ private:
         return sp->count;
     }
 
-    [[nodiscard]] io::SegmentLayout layout() const noexcept
+    [[nodiscard]] static io::SegmentLayout layout(u32 cap) noexcept
     {
-        return io::SegmentLayout{.head_room = proto::data_header_size,
-                                 .tail_room = crypto::aead_tag_size,
-                                 .mtu = rt_.mtu};
+        return io::SegmentLayout{
+            .head_room = proto::data_header_size, .tail_room = crypto::aead_tag_size, .mtu = cap};
     }
 
-    // §3.1 for one super-packet.
-    void send_superpacket(io::VnetHdr const& vh, io::SuperPacket const& sp,
-                          std::span<u8 const> pkt) noexcept
+    // §3.1 for one super-packet; Feature 6 §4 when its segments exceed E.
+    void send_superpacket(io::VnetHdr vh, io::SuperPacket sp, std::span<u8 const> pkt) noexcept
     {
-        usize const count = sp.count;
+        usize count = sp.count;
         if (sp.inner.payload_offset() + vh.gso_size > rt_.mtu) {
             counters().malformed.add(count); // segments would exceed the tunnel MTU
             return;
@@ -1844,6 +1946,16 @@ private:
             counters().no_endpoint.add(count);
             return;
         }
+        u32 const path = peers().control(*peer).path.load(std::memory_order_relaxed);
+        u32 const e = path_e(path, rt_.mtu);
+        auto const fit = fit_superpacket(vh, sp, pkt, path);
+        if (!fit) {
+            return;
+        }
+        if (*fit) {
+            ptb_for_first(vh, sp, pkt, e); // a re-cut TCP super-packet on a settled path
+        }
+        count = sp.count;
         if (!staging_.empty(static_cast<u32>(*peer))) {
             send_staged(*peer);
         }
@@ -1852,7 +1964,8 @@ private:
             split_to_singles(vh, sp, pkt, 0);
             return;
         }
-        usize const full = io::padded_length(sp.inner.payload_offset() + vh.gso_size, rt_.mtu) +
+        u32 const cap = std::max<u32>(e, static_cast<u32>(sp.inner.payload_offset() + vh.gso_size));
+        usize const full = io::padded_length(sp.inner.payload_offset() + vh.gso_size, cap) +
                            proto::data_header_size + crypto::aead_tag_size;
         usize const per_msg = std::min(gso_max_segments, gso_max_bytes / full);
         usize first = 0;
@@ -1865,7 +1978,7 @@ private:
             }
             std::span<u8> const room =
                 out->bytes.subspan(tx_offset, std::min(per_msg * full, gso_max_bytes));
-            auto const n = io::segment(csum_, vh, sp, pkt, layout(), first, room,
+            auto const n = io::segment(csum_, vh, sp, pkt, layout(cap), first, room,
                                        std::span(segs_).first(per_msg));
             if (!n || *n == 0) {
                 pool_.free(out->id);
@@ -1889,11 +2002,11 @@ private:
                 return;
             }
             if (offload_) {
-                submit_tx(*peer, b, *to, *n, true, [&](usize) { return out->id; });
+                submit_tx(*peer, b, *to, *n, true, cap, [&](usize) { return out->id; });
                 first += *n;
                 continue;
             }
-            seal_block(b, std::span(tx_pkt_).first(*n), rt_.mtu);
+            seal_block(b, std::span(tx_pkt_).first(*n), cap);
             note_sent(*peer, *n);
             usize total = 0;
             for (usize k = 0; k < *n; ++k) {
@@ -1906,6 +2019,61 @@ private:
                                   .offset = tx_offset,
                                   .gso = static_cast<u16>(*n > 1 ? tx_pkt_.at(0).wire_len : 0)});
             first += *n;
+        }
+    }
+
+    // Feature 6 §4 for a super-packet whose segments exceed E: TCP is re-cut
+    // to fit (`vh` and `sp` change), UDP dropped with a PTB or sent whole.
+    // Empty if dropped; else whether a PTB is due.
+    [[nodiscard]] std::optional<bool> fit_superpacket(io::VnetHdr& vh, io::SuperPacket& sp,
+                                                      std::span<u8 const> pkt, u32 path) noexcept
+    {
+        u32 const e = path_e(path, rt_.mtu);
+        usize const count = sp.count;
+        if (sp.inner.payload_offset() + vh.gso_size <= e) {
+            return false;
+        }
+        bool const probing = (path & path_probing) != 0;
+        if (vh.gso_type != io::vnet::gso_udp_l4 && e > sp.inner.payload_offset()) {
+            vh.gso_size = static_cast<u16>(e - sp.inner.payload_offset());
+            auto const re = io::plan_segments(vh, pkt);
+            if (!re) {
+                counters().inner_bad.add(count);
+                return std::nullopt;
+            }
+            sp = *re;
+            counters().tx_recut_tcp.add();
+            return !probing;
+        }
+        if (over_mtu_drop(first_segment(vh, sp, pkt), probing)) {
+            counters().tx_over_mtu_dropped.add(count);
+            ptb_for_first(vh, sp, pkt, e);
+            return std::nullopt;
+        }
+        counters().tx_over_mtu_fragmented.add(count);
+        return false;
+    }
+
+    // The first segment's inner bytes: what §4's table looks at.
+    [[nodiscard]] static std::span<u8 const> first_segment(io::VnetHdr const& vh,
+                                                           io::SuperPacket const& sp,
+                                                           std::span<u8 const> pkt) noexcept
+    {
+        return pkt.first(std::min(pkt.size(), sp.inner.payload_offset() + vh.gso_size));
+    }
+
+    // §4.1: a PTB quoting the super-packet's first segment with its lengths
+    // corrected, cut into a stack buffer.
+    void ptb_for_first(io::VnetHdr const& vh, io::SuperPacket const& sp, std::span<u8 const> pkt,
+                       u32 e) noexcept
+    {
+        std::array<u8, max_mtu + proto::data_min_size + proto::padding_multiple> room{};
+        std::array<io::Segment, 1> seg{};
+        auto const n = io::segment(csum_, vh, sp, pkt, layout(rt_.mtu), 0, room, seg);
+        if (n && *n == 1) {
+            send_ptb(
+                std::span(room).subspan(seg[0].offset + proto::data_header_size, seg[0].inner_len),
+                e);
         }
     }
 
@@ -1928,7 +2096,7 @@ private:
             }
             std::array<io::Segment, 1> seg{};
             auto const n =
-                io::segment(csum_, vh, sp, pkt, layout(), i,
+                io::segment(csum_, vh, sp, pkt, layout(rt_.mtu), i,
                             b->bytes.subspan(tx_offset, rt::small_stride - tx_offset), seg);
             if (!n || *n != 1) {
                 counters().malformed.add();
@@ -2124,6 +2292,8 @@ private:
     std::array<usize, batch> group_{};
     std::array<TxPacket, batch> tx_pkt_{};
     std::array<BufId, batch> staged_buf_{};
+    u32 ptb_tokens_ = ptb_burst; // Feature 6 §4.1
+    i64 ptb_refill_ns_ = 0;
     std::array<TxEntry, 2 * batch> tx_{};
     std::array<mmsghdr, 2 * batch> tx_msg_{};
     std::array<iovec, 2 * batch> tx_iov_{}; // NOLINT(misc-include-cleaner): see the include

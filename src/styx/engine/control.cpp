@@ -9,6 +9,7 @@
 #include "styx/engine/lifecycle_driver.hpp"
 #include "styx/engine/liveness.hpp"
 #include "styx/engine/log.hpp"
+#include "styx/engine/path_driver.hpp"
 #include "styx/engine/peers.hpp"
 #include "styx/engine/runtime.hpp"
 #include "styx/engine/shared.hpp"
@@ -24,6 +25,7 @@
 #include "styx/os/signals.hpp"
 #include "styx/os/timerfd.hpp"
 #include "styx/os/udp.hpp"
+#include "styx/pmtu/automaton.hpp"
 #include "styx/proto/constants.hpp"
 #include "styx/proto/messages.hpp"
 #include "styx/rt/clock.hpp"
@@ -59,6 +61,8 @@ namespace styx::engine {
 u32 churn_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
 u32 churn_count = 0;   // NOLINT(*-avoid-non-const-global-variables): 0: no end
 u32 hello_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 fixed_path = 0;    // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 pmtu_raise_s = 0;  // NOLINT(*-avoid-non-const-global-variables): test switch
 #endif
 
 namespace {
@@ -69,6 +73,12 @@ constexpr u64 tag_timer = 2;
 // Events of one kind logged with their time; the rest are counted (the
 // summary has the totals). As the Feature 1 test peer does.
 constexpr u64 logged_per_kind = 3;
+// Feature 6 §1: outer IP + UDP headers; the smallest HIGH; peers checked a second.
+constexpr u32 outer_v4 = 28;
+constexpr u32 outer_v6 = 48;
+constexpr u32 min_high = 576;
+constexpr usize paths_per_second = 16;
+constexpr u64 logged_ptb = 20;
 
 std::string_view drop_name(session::DropReason r) noexcept
 {
@@ -154,7 +164,7 @@ u64 sum_rx_drop(Runtime const& rt, usize i) noexcept
 
 } // namespace
 
-class Control final : public DriverIo {
+class Control final : public DriverIo, public PathIo {
 public:
     Control(Runtime& r, os::SignalFd const& signals, os::TimerFd timer, os::Epoll epoll,
             MonoTime now)
@@ -162,9 +172,12 @@ public:
         , signals_(signals)
         , timer_(std::move(timer))
         , epoll_(std::move(epoll))
-        , wheel_(now)
+        , wheel_(now, &Control::on_jump, this)
         , stats_(&Control::on_stats, this)
         , lifecycle_(*r.peers, wheel_, *this)
+        , path_(r.peers->size(), wheel_, *this)
+        , ctl_buf_(session::SessionTable::tx_buffer_size(r.mtu))
+        , high_(r.peers->size(), 0)
         , socket_polls_(r.workers)
         , liveness_(1 + r.workers)
         , samples_(1 + r.workers)
@@ -200,6 +213,7 @@ public:
         MonoTime const start = rt::clock_now();
         wheel_.start(stats_, MonoTime{start.ns + ns_per_s});
         lifecycle_.start(rt_.configured_peers, start);
+        start_paths(start);
         std::array<epoll_event, 3> ev{};
         std::optional<MonoTime> armed;
         int timeout = 0;
@@ -268,6 +282,8 @@ public:
         }
         queue_request(*slot, RequestKind::add_peer);
         lifecycle_.configure(*slot, now);
+        high_.at(static_cast<usize>(*slot)) = 0;
+        refresh_path(*slot, now);
         log_event("peer-added", {"peer=", Num(static_cast<u32>(*slot))});
         return slot;
     }
@@ -282,6 +298,7 @@ public:
         }
         rt_.peers->control(peer).removed.store(1, std::memory_order_relaxed);
         (void)lifecycle_.set_intent(peer, lifecycle::Intent::disabled, now);
+        path_.disable(peer, now);
         rt_.sessions->remove_allowed_ips(peer);
         queue_request(peer, RequestKind::remove_peer);
         slots_[i] = SlotState::draining;
@@ -304,6 +321,14 @@ public:
     }
 
     void ring_workers() noexcept override { rt_.ring_workers(); }
+
+    // Feature 6 §6: probing starts when the peer connects, not at each rekey.
+    void on_transition(PeerId peer, lifecycle::Event e, MonoTime now) noexcept override
+    {
+        if (e == lifecycle::Event::up) {
+            path_.connected(peer, now);
+        }
+    }
 
     void fill_random(std::span<u8> out) noexcept override { rt_.rng->fill(out); }
 
@@ -344,6 +369,96 @@ public:
             log_event("keepalive-tx", {"why=", why, " peer=", Num(static_cast<u32>(peer))});
         }
         return true;
+    }
+
+    // --- PathIo (Feature 6 §5, §6) -------------------------------------------
+
+    // Sealed with the plaintext's own size as the padding cap: a probe is
+    // exactly its size, and §5's validator wants no padding.
+    bool send_ctl(PeerId peer, proto::CtlMessage const& m, bool df) noexcept override
+    {
+        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
+        if (to.sin6_family == 0) {
+            return false;
+        }
+        usize const n = proto::write_ctl(std::span(ctl_buf_).subspan(proto::data_header_size), m);
+        if (n == 0) {
+            return false;
+        }
+        session::TxPacket pkt{
+            .buffer = std::span(ctl_buf_), .inner_len = static_cast<u32>(n), .wire_len = 0};
+        MonoTime const now = rt::clock_now();
+        {
+            session::RcuReadLock const lock;
+            auto const b = rt_.sessions->reserve(peer, 1, now);
+            if (b.keypair == nullptr) {
+                return false;
+            }
+            seal_block(b, std::span(&pkt, 1), static_cast<u32>(n));
+        }
+        int const fd = rt_.worker(rt_.peers->immutable(peer).owner).udp.get();
+        auto const wire = std::span<u8 const>(ctl_buf_).first(pkt.wire_len);
+        if (!(df ? os::send_df(fd, wire, to) : os::send_one(fd, wire, to))) {
+            return false;
+        }
+        // §5: a keepalive for the timers; never data.
+        store_tick(rt_.peers->activity(peer).last_tx, tick_of(now));
+        return true;
+    }
+
+    void publish_path(PeerId peer, u16 e, bool probing) noexcept override
+    {
+        u32 const word = path_word(e, probing, rt_.mtu);
+        if (rt_.peers->control(peer).path.exchange(word, std::memory_order_relaxed) != word) {
+            log_event("path", {"peer=", Num(static_cast<u32>(peer)),
+                               " e=", Num(word & (path_probing - 1))});
+        }
+    }
+
+    // The PeerControl::path word; testhooks may fix it (M2 gate).
+    [[nodiscard]] static u32 path_word(u16 e, bool probing, [[maybe_unused]] u32 tun_mtu) noexcept
+    {
+#if STYX_FAULT_POINTS
+        if (fixed_path != 0) {
+            return std::min(fixed_path, tun_mtu);
+        }
+#endif
+        return e | (probing ? path_probing : 0U);
+    }
+
+    pmtu::Observed observe_path(PeerId peer, MonoTime now) noexcept override
+    {
+        u32 const tick = rt_.peers->activity(peer).last_data_tx.load(std::memory_order_relaxed);
+        // The end of the tick: data in the same tick as a phase change counts as after it.
+        MonoTime const tx{time_of_tick(now, tick).ns + (i64{1} << rt::timer_tick_shift) - 1};
+        return {.session = keys(peer, now).usable, .tx_data = tx};
+    }
+
+    u64 random_token() noexcept override
+    {
+        std::array<u8, sizeof(u64)> b{};
+        rt_.rng->fill(b);
+        u64 t = 0;
+        std::memcpy(&t, b.data(), sizeof t);
+        return t;
+    }
+
+    // §8: one line per configured peer.
+    void log_paths() const noexcept
+    {
+        for (usize i = 0; i < slots_.size(); ++i) {
+            if (slots_[i] != SlotState::present) {
+                continue;
+            }
+            PeerId const p{static_cast<u32>(i)};
+            pmtu::State const& s = path_.state(p);
+            PathCounters const& c = path_.counters(p);
+            log_event("path-summary",
+                      {"peer=", Num(i), " phase=", pmtu::phase_name(s.phase), " e=", Num(s.e),
+                       " probes=", Num(c.probes), " losses=", Num(c.losses),
+                       " blackholes=", Num(c.blackholes), " acks_sent=", Num(c.acks_sent),
+                       " acks_limited=", Num(c.acks_limited)});
+        }
     }
 
     [[nodiscard]] LifecycleDriver const& lifecycle() const noexcept { return lifecycle_; }
@@ -448,9 +563,16 @@ private:
             break;
         case WorkerEventKind::endpoint_changed:
             log_event("endpoint-changed", {"peer=", Num(e.peer), " worker=", Num(w.id)});
+            refresh_path(PeerId{e.peer}, now, true);
             break;
         case WorkerEventKind::promoted:
             log_event("promoted", {"peer=", Num(e.peer), " worker=", Num(w.id)});
+            break;
+        case WorkerEventKind::ctl:
+            path_.on_ctl(
+                PeerId{e.peer},
+                {.kind = static_cast<proto::CtlKind>(e.detail), .size = e.size, .token = e.token},
+                now);
             break;
         case WorkerEventKind::pool_exhausted:
             log_event("pool-exhausted", {"worker=", Num(w.id)});
@@ -477,6 +599,7 @@ private:
         self.poll_tun_drops();
         self.check_liveness(now);
         self.lifecycle_.sweep(now);
+        self.refresh_paths(now); // after the sweep: netlink round trips (0072)
         self.wheel_.start(self.stats_, MonoTime{now.ns + ns_per_s});
     }
 
@@ -528,6 +651,14 @@ private:
             log_event("keepalive-rx", {"n=", Num(ka)});
         }
         keepalives_rx_ = ka;
+        // Feature 6 §8: when PTBs were written, to the second (the tests order it
+        // against the phase lines); the first few changes only.
+        u64 const ptb = sum(rt_, &WorkerCounters::ptb_sent);
+        if (ptb > ptb_seen_ && ptb_logged_ < logged_ptb) {
+            ++ptb_logged_;
+            log_event("ptb-sent", {"n=", Num(ptb)});
+        }
+        ptb_seen_ = ptb;
         for (usize i = 0; i < drop_counters.size(); ++i) {
             report_drop(drop_counters.at(i).name, sum(rt_, drop_counters.at(i).field),
                         drops_seen_.at(i), drops_logged_.at(i));
@@ -622,6 +753,84 @@ private:
             rtnl_ = os::Fd{};
         }
         return l;
+    }
+
+    // Feature 6 §1, decision 0067: HIGH for the peer's endpoint, from the FIB
+    // route's MTU metric or else its device's MTU; the TUN MTU if unknown.
+    [[nodiscard]] u32 high_of(PeerId peer) noexcept
+    {
+        sockaddr_in6 const to = rt_.peers->endpoint(peer).load();
+        if (to.sin6_family == 0 || !rtnl_.valid()) {
+            return rt_.mtu;
+        }
+        auto const reply = os::get_route(rtnl_.get(), to.sin6_addr, rt_.fwmark, route_buf_);
+        auto const r = reply ? proto::parse_route_reply(*reply) : std::nullopt;
+        if (!r) {
+            return rt_.mtu;
+        }
+        u32 link = r->mtu;
+        if (link == 0 && r->oif != 0) {
+            auto const lr = os::get_link(rtnl_.get(), r->oif, link_buf_);
+            auto const l = lr ? proto::parse_link_reply(*lr) : std::nullopt;
+            link = l ? l->mtu : 0;
+        }
+        u32 const overhead = (IN6_IS_ADDR_V4MAPPED(&to.sin6_addr) ? outer_v4 : outer_v6) +
+                             static_cast<u32>(proto::data_min_size);
+        if (link <= overhead + min_high) {
+            return link == 0 ? rt_.mtu : min_high;
+        }
+        return std::min(rt_.mtu, link - overhead);
+    }
+
+    // §6: HIGH into the path driver; a change of HIGH, or `moved` (the
+    // endpoint changed), restarts probing.
+    void refresh_path(PeerId peer, MonoTime now, bool moved = false) noexcept
+    {
+        auto const high = static_cast<u16>(high_of(peer));
+        u16& last = high_.at(static_cast<usize>(peer));
+        if (last == 0) {
+            path_.configure(peer, rt_.peers->immutable(peer).path_mtu, high, now);
+        } else if (high != last || moved) {
+            path_.restart(peer, high, now);
+        }
+        last = high;
+    }
+
+    // Feature 6 §6: every configured peer's path, at startup.
+    void start_paths(MonoTime now) noexcept
+    {
+#if STYX_FAULT_POINTS
+        if (pmtu_raise_s != 0) {
+            path_.set_raise_every(i64{pmtu_raise_s} * ns_per_s);
+        }
+#endif
+        for (usize i = 0; i < rt_.configured_peers; ++i) {
+            refresh_path(PeerId{static_cast<u32>(i)}, now);
+        }
+    }
+
+    // Feature 6 §6: a resume (the wheel saw the clock jump) restarts every path.
+    static void on_jump(void* ctx, rt::TimeJump /*jump*/) noexcept
+    {
+        auto& self = *static_cast<Control*>(ctx);
+        MonoTime const now = self.wheel_.now(); // advance() set it first
+        log_event("time-jump");
+        for (usize i = 0; i < self.slots_.size(); ++i) {
+            if (self.slots_[i] == SlotState::present) {
+                self.refresh_path(PeerId{static_cast<u32>(i)}, now, true);
+            }
+        }
+    }
+
+    // Once a second, a few peers in turn: catches link MTU changes.
+    void refresh_paths(MonoTime now) noexcept
+    {
+        for (usize k = 0; k < std::min<usize>(paths_per_second, slots_.size()); ++k) {
+            path_next_ = (path_next_ + 1) % slots_.size();
+            if (slots_[path_next_] == SlotState::present) {
+                refresh_path(PeerId{static_cast<u32>(path_next_)}, now);
+            }
+        }
     }
 
     // §6.3: each worker's data packets in the last second, for owner choice.
@@ -756,10 +965,15 @@ private:
     rt::TimerWheel wheel_;
     rt::Timer stats_;
     LifecycleDriver lifecycle_;
+    PathDriver path_;
+    std::vector<u8> ctl_buf_; // one §5 message, up to a probe of the TUN MTU
+    std::vector<u16> high_;   // per slot: the HIGH last given to path_; 0: not yet
     std::array<u8, session::SessionTable::tx_buffer_size(0)> keepalive_{};
     u64 keepalives_tx_ = 0;
     u64 keepalives_rx_ = 0;
     u64 keepalive_rx_logged_ = 0;
+    u64 ptb_seen_ = 0;
+    u64 ptb_logged_ = 0;
     u64 cookie_replies_ = 0;
     u64 handshake_drops_ = 0;
     std::array<u64, drop_counters.size()> drops_seen_{};
@@ -777,6 +991,8 @@ private:
     u32 tun_ifindex_ = 0;
     proto::LinkInfo link_base_;
     std::array<u8, 16384> link_buf_{}; // one RTM_NEWLINK reply
+    std::array<u8, 1024> route_buf_{}; // one RTM_NEWROUTE reply
+    usize path_next_ = 0;
 
     LivenessMonitor liveness_;
     std::vector<ThreadSample> samples_; // the handshake thread, then workers 0, 1, ...
@@ -835,6 +1051,7 @@ int run_control(Runtime& rt, Control& control) noexcept
     control.poll_tun_drops();
     // Feature 3 §6.3, §11.2: the netns tests require zero corrections.
     LifecycleDriver const& d = control.lifecycle();
+    control.log_paths();
     log_event("lifecycle-summary", {"lifecycle_sweep_corrections=", Num(d.sweep_corrections()),
                                     " keepalives_sent=", Num(d.keepalives_sent()), " stale_result=",
                                     Num(d.counter(lifecycle::CounterId::stale_result))});
@@ -922,6 +1139,12 @@ void log_summary(Runtime const& rt) noexcept
                                        Num(c.push_passes.get()),
                                        " stuck_takebacks=",
                                        Num(c.stuck_takebacks.get())});
+        log_event("mtu-summary",
+                  {"worker=", Num(w->id), " tx_recut_tcp=", Num(c.tx_recut_tcp.get()),
+                   " ptb_sent=", Num(c.ptb_sent.get()), " ptb_limited=", Num(c.ptb_limited.get()),
+                   " tx_over_mtu_dropped=", Num(c.tx_over_mtu_dropped.get()),
+                   " tx_over_mtu_fragmented=", Num(c.tx_over_mtu_fragmented.get()),
+                   " ctl_rx_bad=", Num(c.ctl_rx_bad.get())});
     }
     log_event("summary",
               {"rx_data=", Num(sum(rt, &WorkerCounters::rx_data)),

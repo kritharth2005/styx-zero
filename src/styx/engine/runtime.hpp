@@ -72,6 +72,7 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     std::string interface_name;
     u32 workers = 1;
     u32 mtu = default_mtu;
+    u32 fwmark = 0; // Feature 6: route lookups for the link MTU use it
     u32 pool_small = 1024;
     u32 pool_large = 256;
     IoCapabilities io;

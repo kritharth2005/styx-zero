@@ -304,6 +304,7 @@ struct LinkInfo {
     u64 rx_dropped = 0;
     u64 tx_dropped = 0;
     u32 txqlen = 0;
+    u32 mtu = 0;               // Feature 6: IFLA_MTU
     std::span<u8 const> qdisc; // NUL-terminated name in the reply; empty if absent
 };
 [[nodiscard]] std::optional<LinkInfo> parse_link_reply(std::span<u8 const> reply) noexcept;

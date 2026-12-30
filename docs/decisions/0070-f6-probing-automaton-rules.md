@@ -37,6 +37,8 @@ model follow; the differential test checks they agree step by step.
 5. `probing` (§4's second column) is true in `Hello`, and in `Search` while
    nothing is confirmed in this generation. A raise search keeps the
    confirmed size and is not "probing", so PTBs continue during it.
+   Changed by 0071: also true in `Off` and `Stock`, where E is only the
+   local link's HIGH.
 6. Published `E`: `HIGH` in `Off` and `Stock`; `LOW` in `Hello`, `Small`
    and an unconfirmed `Search`; the confirmed size otherwise.
 7. Verify: every 30 s in `Settled`, if data was sent in the last 30 s,

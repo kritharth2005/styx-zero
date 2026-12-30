@@ -38,6 +38,7 @@ struct PeerConfig {
     lifecycle::Intent intent = lifecycle::Intent::on_demand;
     u16 probe_after_s = lifecycle::default_probe_after_s; // always-on only; 0: off
     bool roam = true;
+    bool path_mtu = true; // Feature 6 §7: PathMtu = auto (Assumption)
 };
 
 inline constexpr u32 default_socket_buffer = 4U << 20; // Feature 4 A4, per worker socket

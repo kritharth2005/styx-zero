@@ -360,6 +360,7 @@ void LifecycleDriver::emit(Peer const& p, lc::Event e, lc::Reason r, MonoTime no
         .seq = 0, .at = now, .peer = static_cast<u32>(p.id), .event = e, .reason = r});
     log_event("lifecycle", {"peer=", Num(static_cast<u32>(p.id)), " event=", event_name(e),
                             " reason=", reason_name(r)});
+    io_.on_transition(p.id, e, now);
 }
 
 void LifecycleDriver::on_handshake_result(HandshakeResult const& r, MonoTime now) noexcept
@@ -446,6 +447,7 @@ void LifecycleDriver::on_worker_event(WorkerEvent const& e, MonoTime now) noexce
         break;
     case WorkerEventKind::endpoint_changed: // roaming, M4
     case WorkerEventKind::pool_exhausted:
+    case WorkerEventKind::ctl: // Feature 6: the path driver's
         break;
     }
 }

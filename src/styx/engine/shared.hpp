@@ -150,12 +150,15 @@ enum class WorkerEventKind : u8 {
     promoted,         // a responder keypair was confirmed by the peer's first data
     pool_exhausted,   // a source was paused for want of buffers
     activity,         // feature 3 §6.2: this worker took a wake bit (`detail`)
+    ctl,              // Feature 6 §5: a valid message; `detail` its CtlKind
 };
 enum class WantReason : u8 { staged, rekey_on_send, rekey_on_receive };
 struct WorkerEvent {
     WorkerEventKind kind = WorkerEventKind::handshake_wanted;
     u8 detail = 0;
+    u16 size = 0; // ctl
     u32 peer = 0;
+    u64 token = 0; // ctl
 };
 
 // --- the peer table (§7) ---------------------------------------------------
@@ -195,7 +198,18 @@ struct alignas(rt::cache_line) PeerControl {
     // request_bit(kind) set while a request of that kind is queued: set by
     // control, cleared by the handshake thread as it takes the request.
     std::atomic<u8> queued{0};
+    // Feature 6 §3.3: E | probing << 16, written by control, read by stage 1;
+    // 0 until set: the TUN MTU.
+    std::atomic<u32> path{0};
 };
+
+inline constexpr u32 path_probing = 1U << 16;
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at its calls
+[[nodiscard]] inline u32 path_e(u32 path, u32 tun_mtu) noexcept
+{
+    u32 const e = path & (path_probing - 1);
+    return e == 0 || e > tun_mtu ? tun_mtu : e;
+}
 
 // A tick that reads as "never" (older than 2^30 ticks) for the next 2^30
 // ticks (about 52 days) after `now`.
@@ -226,6 +240,7 @@ public:
         // always-on probe interval.
         lifecycle::Intent intent = lifecycle::Intent::on_demand;
         u16 probe_after_s = lifecycle::default_probe_after_s;
+        bool path_mtu = true; // Feature 6 §7: PathMtu = auto
     };
 
     // Sized once, before any thread starts.
@@ -367,6 +382,13 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter nonce_block_limit_stage; // §5.2: a counter block refused at REJECT_AFTER_MESSAGES
     Counter push_passes;             // 0064: passes under load, jobs left to helpers
     Counter stuck_takebacks;         // 0064: jobs taken back, no steal since the last pass
+    // Feature 6 §8.
+    Counter tx_recut_tcp;           // TCP super-packets re-cut to segments that fit E
+    Counter ptb_sent;               // ICMP "packet too big" written to the TUN
+    Counter ptb_limited;            // ... not written: over the rate limit
+    Counter tx_over_mtu_dropped;    // inner packets over E dropped (§4)
+    Counter tx_over_mtu_fragmented; // inner packets over E sent whole
+    Counter ctl_rx_bad;             // §5 messages the validator rejected
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.

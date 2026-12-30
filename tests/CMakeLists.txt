@@ -198,6 +198,7 @@ styx_add_test_executable(styx_engine_test
     engine/config_test.cpp
     engine/inflight_table_test.cpp
     engine/lifecycle_driver_test.cpp
+    engine/path_driver_test.cpp
     engine/liveness_test.cpp
     engine/shared_test.cpp
     engine/systemd_unit_test.cpp

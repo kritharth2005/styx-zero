@@ -50,6 +50,10 @@ public:
     [[nodiscard]] virtual lifecycle::Keys keys(PeerId peer, MonoTime now) noexcept = 0;
     // Fill from the system random source (§5; invariant 11).
     virtual void fill_random(std::span<u8> out) noexcept = 0;
+    // §10: a transition event was emitted (Feature 6 starts probing on Up).
+    virtual void on_transition(PeerId /*peer*/, lifecycle::Event /*e*/, MonoTime /*now*/) noexcept
+    {
+    }
 };
 
 // §10: the last 1,024 transition events, the oldest overwritten first.

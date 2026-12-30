@@ -101,6 +101,7 @@ enum class CommitKind : u8 {
     drop,      // see `reason`
     keepalive, // step 11: authenticated, nothing to deliver
     deliver,   // step 13: `packet` goes to the TUN device
+    control,   // Feature 6 §5: `packet` is the plaintext of a message between Styx peers
 };
 
 struct CommitResult {

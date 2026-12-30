@@ -203,7 +203,64 @@ add_test(NAME NetnsPipeline.w4.kernel.combo COMMAND bash ${CMAKE_CURRENT_SOURCE_
 set_tests_properties(NetnsPipeline.w4.kernel.combo PROPERTIES
     LABELS "netns;slow" TIMEOUT 400 RESOURCE_LOCK styx_netns_stream
     ENVIRONMENT "${_steal_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
-# Feature 6 C6: a §5 hello is authenticated, then dropped, by every receiver.
+# Feature 6 M2 (§9 tests 2, 7, 9, 10): E from the local link MTU; a fixed
+# settled E with PTBs; forged ICMP ignored; the PTB limit under a flood.
+foreach(workers 1 2 4)
+    foreach(offload auto off)
+        add_test(NAME NetnsMtu.w${workers}.${offload}.local-link
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh mtu-local kernel styx)
+        set_tests_properties(NetnsMtu.w${workers}.${offload}.local-link PROPERTIES
+            LABELS netns TIMEOUT 120
+            ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=${workers};STYX_ENGINE_OFFLOAD=${offload}")
+    endforeach()
+endforeach()
+add_test(NAME NetnsMtu.w2.fixed-path COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh mtu-fixed kernel styx)
+set_tests_properties(NetnsMtu.w2.fixed-path PROPERTIES
+    LABELS netns TIMEOUT 120
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+add_test(NAME NetnsMtu.w2.forged-icmp COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh forged-icmp kernel styx)
+set_tests_properties(NetnsMtu.w2.forged-icmp PROPERTIES
+    LABELS netns TIMEOUT 120 ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+add_test(NAME NetnsMtu.w2.ptb-flood COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh ptb-flood kernel styx)
+set_tests_properties(NetnsMtu.w2.ptb-flood PROPERTIES
+    LABELS netns TIMEOUT 180 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+# Feature 6 §9 tests 1, 4, 6 (M3): engine against engine across two routers
+# that drop ICMP; IPv4 and IPv6 outside. IPv6 has no 1340 case: a path that
+# cannot carry inner 1280 has no working IPv6 tunnel without ICMP (0072).
+foreach(workers 1 2 4)
+    foreach(case 1500-4 1492-4 1400-4 1340-4 1500-6 1492-6 1400-6)
+        add_test(NAME NetnsMtu.w${workers}.path-${case}
+            COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh pmtu-path-${case} engine styx)
+        set_tests_properties(NetnsMtu.w${workers}.path-${case} PROPERTIES
+            LABELS netns TIMEOUT 120 ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=${workers}")
+    endforeach()
+endforeach()
+add_test(NAME NetnsMtu.w2.loss COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh pmtu-loss engine styx)
+set_tests_properties(NetnsMtu.w2.loss PROPERTIES
+    LABELS netns TIMEOUT 180 ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+add_test(NAME NetnsMtu.w2.small COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh pmtu-small engine styx)
+set_tests_properties(NetnsMtu.w2.small PROPERTIES
+    LABELS netns TIMEOUT 120 ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+# §9 tests 3 and 5 (M4): the path shrinks and grows under a transfer (the
+# testhooks engine raises every 10 s); B roams from a 1500 to a 1400 path.
+foreach(fam 4 6)
+    add_test(NAME NetnsMtu.w2.shrink-${fam} COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh pmtu-shrink-${fam} engine styx)
+    set_tests_properties(NetnsMtu.w2.shrink-${fam} PROPERTIES
+        LABELS netns TIMEOUT 300
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+endforeach()
+add_test(NAME NetnsMtu.w2.roam COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh pmtu-roam engine styx)
+set_tests_properties(NetnsMtu.w2.roam PROPERTIES
+    LABELS netns TIMEOUT 180 ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+# §9 test 8: at most 3 hellos to stock WireGuard, no extra handshake.
+foreach(impl kernel wggo)
+    add_test(NAME NetnsMtu.w2.${impl}.stock COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh pmtu-stock ${impl} styx)
+    set_tests_properties(NetnsMtu.w2.${impl}.stock PROPERTIES
+        LABELS netns TIMEOUT 120 ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+endforeach()
+# Feature 6 C6: a §5 hello is authenticated, then dropped, by every stock
+# receiver; a Styx receiver acks it (M3).
 foreach(impl kernel wggo engine)
     add_test(NAME NetnsMtu.${impl}.hello COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh hello ${impl} styx)
     set_tests_properties(NetnsMtu.${impl}.hello PROPERTIES
