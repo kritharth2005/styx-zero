@@ -2,7 +2,7 @@
 
 // The workers' UDP sockets (feature 2 §3.1, §6): one per worker, all bound
 // to the listen port in one SO_REUSEPORT group, and the batched receive and
-// send calls of the interim plain I/O (§9.2; Feature 4 replaces them).
+// send calls (§9.2; Feature 4 adds GSO and GRO to them).
 //
 // Dual-stack: AF_INET6 with IPV6_V6ONLY off, so one socket serves IPv4 and
 // IPv6 peers. An IPv4 address appears as an IPv4-mapped IPv6 address

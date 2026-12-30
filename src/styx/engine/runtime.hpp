@@ -106,7 +106,7 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     // wakeup (control rings every doorbell after setting it).
     std::atomic<bool> stopping{false};
 
-    // Experiment 0064: helpers pulling jobs until the deques are empty.
+    // 0064: helpers pulling jobs until the deques are empty.
     alignas(64) std::atomic<u32> pulling{0};
 
     // Startup latch (§8.1 step 9): each thread adds 1 when it is ready (or
