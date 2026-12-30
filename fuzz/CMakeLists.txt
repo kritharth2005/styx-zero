@@ -138,3 +138,18 @@ file(MAKE_DIRECTORY "${_corpus}")
 add_test(NAME fuzz_session_trie COMMAND fuzz_session_trie -runs=200000 -max_len=1024 "${_corpus}")
 set_tests_properties(fuzz_session_trie PROPERTIES
     ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# Feature 6 §9: the §5 message validator, the route reply and the PTB builder.
+set(_styx_pmtu_targets ctl route ptb)
+foreach(_name IN LISTS _styx_pmtu_targets)
+    list(FIND _styx_pmtu_targets ${_name} _index)
+    set(_target fuzz_pmtu_${_name})
+    styx_add_fuzz_target(${_target} pmtu_fuzz.cpp)
+    target_compile_definitions(${_target} PRIVATE STYX_FUZZ_PMTU=${_index})
+    target_link_libraries(${_target} PRIVATE styx::io styx::proto)
+    set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/${_target}")
+    file(MAKE_DIRECTORY "${_corpus}")
+    add_test(NAME ${_target} COMMAND ${_target} -runs=200000 -max_len=4096 "${_corpus}")
+    set_tests_properties(${_target} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+endforeach()

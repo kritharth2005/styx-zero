@@ -257,3 +257,68 @@ typedef struct _LinkReply (UINT32 msg_len)
     UINT32 ifi_change;
     RtAttr attrs[:byte-size msg_len - 32];
 } LinkReply;
+
+/* Feature 6 §5: a message between Styx peers, the whole plaintext of a data
+   message (`plain_len` bytes; a probe is sealed with no padding beyond
+   `size`). Hello and ack are exactly 16 bytes; a hello's size is 16; a
+   probe's size is its length and its padding is zero. */
+typedef struct _ZeroByte
+{
+    UINT8 zero { zero == 0 };
+} ZeroByte;
+
+entrypoint
+typedef struct _CtlMessage (UINT32 plain_len)
+    where (plain_len >= 16 && plain_len <= 65535)
+{
+    UINT8    marker { marker == 0xF1 };
+    UINT8    kind { ((kind == 1 || kind == 3) && plain_len == 16) || kind == 2 };
+    UINT16   size { (kind == 1 && size == 16) || (kind == 2 && (UINT32) size == plain_len) ||
+                    (kind == 3 && size >= 16) };
+    UINT32   reserved { reserved == 0 };
+    UINT64   token;
+    ZeroByte padding[:byte-size plain_len - 16];
+} CtlMessage;
+
+/* Feature 6 §4.1: the first bytes of an inner ICMP or ICMPv6 message, to
+   tell an error from an informational message. `icmp_len` is the bytes
+   after the IP header. */
+entrypoint
+typedef struct _InnerIcmpHead (UINT32 icmp_len)
+    where (icmp_len >= 4)
+{
+    UINT8    icmp_type;
+    UINT8    icmp_code;
+    UINT16BE icmp_checksum;
+    UINT8    rest[icmp_len - 4];
+} InnerIcmpHead;
+
+/* Decision 0067: the kernel's RTM_NEWROUTE reply to one RTM_GETROUTE with
+   RTM_F_FIB_MATCH (nlmsghdr, rtmsg, then attributes). */
+entrypoint
+typedef struct _RouteReply (UINT32 msg_len)
+    where (msg_len >= 28)
+{
+    UINT32 nlmsg_len { nlmsg_len == msg_len };
+    UINT16 nlmsg_type { nlmsg_type == 24 };
+    UINT16 nlmsg_flags;
+    UINT32 nlmsg_seq;
+    UINT32 nlmsg_pid;
+    UINT8  rtm_family;
+    UINT8  rtm_dst_len;
+    UINT8  rtm_src_len;
+    UINT8  rtm_tos;
+    UINT8  rtm_table;
+    UINT8  rtm_protocol;
+    UINT8  rtm_scope;
+    UINT8  rtm_type;
+    UINT32 rtm_flags;
+    RtAttr attrs[:byte-size msg_len - 28];
+} RouteReply;
+
+/* Decision 0067: the attributes nested in a route's RTA_METRICS. */
+entrypoint
+typedef struct _RtAttrList (UINT32 list_len)
+{
+    RtAttr attrs[:byte-size list_len];
+} RtAttrList;

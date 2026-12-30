@@ -543,3 +543,151 @@ BOOLEAN WireCheckCompleteLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len
 	}
 	return TRUE;
 }
+
+BOOLEAN WireCheckCtlMessage(uint32_t plain_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateCtlMessage(plain_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteCtlMessage(uint32_t plain_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateCtlMessage(plain_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_CtlMessage", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckInnerIcmpHead(uint32_t icmp_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInnerIcmpHead(icmp_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteInnerIcmpHead(uint32_t icmp_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateInnerIcmpHead(icmp_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_InnerIcmpHead", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckRouteReply(uint32_t msg_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateRouteReply(msg_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteRouteReply(uint32_t msg_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateRouteReply(msg_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_RouteReply", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckRtAttrList(uint32_t list_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateRtAttrList(list_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOLEAN WireCheckCompleteRtAttrList(uint32_t list_len, uint8_t *base, uint32_t len) {
+	EVERPARSE_ERROR_FRAME frame;
+	frame.filled = FALSE;
+	uint64_t ep_status = WireValidateRtAttrList(list_len,  (uint8_t*)&frame, &DefaultErrorHandler, base, len, 0);
+
+	if (EverParseIsError(ep_status))
+	{
+		if (frame.filled)
+		{
+			WireEverParseError(frame.typename_s, frame.fieldname, frame.reason);
+		}
+		return FALSE;
+	}
+	if (EverParseGetValidatorErrorPos(ep_status) != (uint64_t)len)
+	{
+		WireEverParseError("_RtAttrList", "", "unexpected trailing bytes");
+		return FALSE;
+	}
+	return TRUE;
+}

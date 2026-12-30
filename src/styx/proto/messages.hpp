@@ -308,4 +308,31 @@ struct LinkInfo {
 };
 [[nodiscard]] std::optional<LinkInfo> parse_link_reply(std::span<u8 const> reply) noexcept;
 
+// Feature 6 §5: a message between Styx peers, carried as a data plaintext.
+enum class CtlKind : u8 { hello = 1, probe = 2, ack = 3 };
+inline constexpr u8 ctl_marker = 0xF1;
+inline constexpr usize ctl_header_size = 16;
+struct CtlMessage {
+    CtlKind kind = CtlKind::hello;
+    u16 size = 0;
+    u64 token = 0;
+};
+// The whole plaintext, through CtlMessage (Wire.3d); nullopt if invalid.
+[[nodiscard]] std::optional<CtlMessage> parse_ctl(std::span<u8 const> plaintext) noexcept;
+// Writes `m` into out[0, n): n is 16, or m.size for a probe (zero padded).
+// Returns n, or 0 if `out` is too small.
+[[nodiscard]] usize write_ctl(std::span<u8> out, CtlMessage const& m) noexcept;
+
+// Feature 6 §4.1: an inner ICMP or ICMPv6 message's first 4 bytes, by
+// InnerIcmpHead. `icmp` is everything after the IP header.
+[[nodiscard]] bool check_inner_icmp_head(std::span<u8 const> icmp) noexcept;
+
+// Decision 0067: the output interface and the route's MTU metric (0 if
+// none) from an RTM_NEWROUTE reply.
+struct RouteInfo {
+    u32 oif = 0;
+    u32 mtu = 0;
+};
+[[nodiscard]] std::optional<RouteInfo> parse_route_reply(std::span<u8 const> reply) noexcept;
+
 } // namespace styx::proto

@@ -113,6 +113,20 @@ add_test(NAME LifecycleDifferential
     COMMAND sh -c "$<TARGET_FILE:styx_lifecycle_trace_dump> 1 300 lifecycle-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/lifecycle-model/replay.py lifecycle-traces.txt"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+# Feature 6 §9: the path MTU automaton, scripted and on simulated paths, and
+# its differential test against tools/pmtu-model.
+styx_add_test_executable(styx_pmtu_test pmtu/automaton_test.cpp pmtu/vectors_test.cpp)
+target_link_libraries(styx_pmtu_test PRIVATE styx::pmtu styx::io)
+target_include_directories(styx_pmtu_test SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/tests/vectors/pmtu/generated")
+add_test(NAME PmtuModel.VectorFreshness
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/pmtu-model/gen_vectors.py --check)
+add_executable(styx_pmtu_trace_dump pmtu/trace_dump.cpp)
+styx_target_defaults(styx_pmtu_trace_dump)
+target_link_libraries(styx_pmtu_trace_dump PRIVATE styx::pmtu)
+add_test(NAME PmtuDifferential
+    COMMAND sh -c "$<TARGET_FILE:styx_pmtu_trace_dump> 1 2000 pmtu-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/pmtu-model/replay.py pmtu-traces.txt"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
 # §11.1's full runs, 10^6 randomized traces and the explorer at depth 40
 # (decision 0034 Part E). Release: both carry the label "slow" (left out by
 # the test presets) and run by hand with

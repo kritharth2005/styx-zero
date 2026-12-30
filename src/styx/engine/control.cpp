@@ -696,13 +696,11 @@ private:
             if (to.sin6_family == 0) {
                 continue;
             }
-            hello_.fill(0);
-            auto inner = std::span(hello_).subspan(proto::data_header_size, 16);
-            inner[0] = 0xF1;
-            inner[1] = 1;
-            inner[2] = 16;
-            inner[8] = static_cast<u8>(++hellos_tx_);
-            session::TxPacket pkt{.buffer = std::span(hello_), .inner_len = 16, .wire_len = 0};
+            usize const n = proto::write_ctl(
+                std::span(hello_).subspan(proto::data_header_size),
+                {.kind = proto::CtlKind::hello, .size = 16, .token = ++hellos_tx_});
+            session::TxPacket pkt{
+                .buffer = std::span(hello_), .inner_len = static_cast<u32>(n), .wire_len = 0};
             {
                 session::RcuReadLock const lock;
                 auto const b = rt_.sessions->reserve(p, 1, now);

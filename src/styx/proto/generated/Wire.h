@@ -27,6 +27,10 @@ uint64_t WireValidateInnerUdp(uint32_t segment_len, uint8_t *ctxt, EVERPARSE_ERR
 uint64_t WireValidateInnerIpv4tcpRun(uint8_t vihl, uint8_t doff, uint32_t packet_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 uint64_t WireValidateInnerIpv6tcpRun(uint8_t doff, uint32_t packet_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 uint64_t WireValidateLinkReply(uint32_t msg_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateCtlMessage(uint32_t plain_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateInnerIcmpHead(uint32_t icmp_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateRouteReply(uint32_t msg_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
+uint64_t WireValidateRtAttrList(uint32_t list_len, uint8_t *ctxt, EVERPARSE_ERROR_HANDLER handler, uint8_t *input, uint64_t length, uint64_t start);
 
 
 #ifdef __cplusplus
