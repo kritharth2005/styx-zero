@@ -8,7 +8,7 @@
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops |
-#             stall | nonce | rekey-load | ofo | churn | combo;
+#             stall | nonce | rekey-load | ofo | churn | combo | hello;
 #             by hand only:
 #             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
@@ -1576,6 +1576,49 @@ combo() {
     ((rc == 0)) || fail "a counter was sealed twice, or the log missed packets"
 }
 
+# Feature 6 check C6: the testhooks engine sends a §5 hello (plaintext 0xF1)
+# each second while pings run. The receiver (kernel, wggo, or a second engine)
+# must drop it after authentication: counted, no handshake, endpoint kept.
+hello() {
+    [[ -n $engine ]] || fail "hello runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    if [[ $impl == engine ]]; then start_engine_b; fi
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-send-hello --extra 1
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    local hs0 err0=0 hs1 err1=0 sent n=0 own0
+    hs0=$(hello_peer_state)
+    own0=$(count_of ' (established|initiation-sent|endpoint-changed)')
+    if [[ $impl == kernel ]]; then err0=$(inB cat "/sys/class/net/$wgif/statistics/rx_frame_errors"); fi
+    inA ping -q -n -c 40 -i 0.25 -W 2 10.77.0.2 >"$work/hello-ping.out" 2>&1 || fail "pings lost: $(cat "$work/hello-ping.out")"
+    hs1=$(hello_peer_state)
+    sent=$(count_of ' test-hello-tx peer=1$')
+    ((sent >= 8)) || fail "only $sent hellos sent"
+    case $impl in
+    kernel)
+        err1=$(inB cat "/sys/class/net/$wgif/statistics/rx_frame_errors")
+        n=$((err1 - err0))
+        ;;
+    wggo) n=$(grep -c 'Packet with invalid IP version' "$work/wggo.log" || true) ;;
+    engine) n=$(grep -o ' drop what=rx_drop_bad_inner_packet n=[0-9]*' "$work/styxB.log" | tail -1 | sed 's/.*n=//') ;;
+    esac
+    log "hello: sent $sent, receiver dropped ${n:-0} as not IP; peer state [$hs0] -> [$hs1]"
+    local want=$((sent - 2))
+    if [[ $impl == engine ]]; then want=3; fi # the engine logs the first 3 drops of a kind
+    ((${n:-0} >= want)) || fail "the receiver did not count the hellos as dropped"
+    [[ $hs0 == "$hs1" ]] || fail "the receiver's handshake or endpoint changed"
+    (($(count_of ' (established|initiation-sent|endpoint-changed)') == own0)) ||
+        fail "Styx handshook again or saw an endpoint change"
+}
+hello_peer_state() { # the receiver's handshake count or time, and its endpoint for A
+    if [[ $impl == engine ]]; then
+        printf 'hs=%s' "$(grep -c -E ' established| responded' "$work/styxB.log" || true)"
+    else
+        printf 'hs=%s ep=%s' "$(inB wg show "$wgif" latest-handshakes | awk '{print $2}')" \
+            "$(inB wg show "$wgif" endpoints | awk '{print $2}')"
+    fi
+}
+
 # Run-time peers under traffic (Feature 5 §6.3, §11.2): the testhooks engine
 # removes the stock peer every 2 s and adds it back (into the least busy
 # owner's free slot), 7 times each, while pings run both ways. The engine must
@@ -1693,6 +1736,7 @@ rekey-load) rekey_load ;;
 ofo) ofo ;;
 churn) churn ;;
 combo) combo ;;
+hello) hello ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
 ceiling) ceiling ;;

@@ -65,6 +65,10 @@ bool apply_hook(std::string_view a, Value const& value, Number const& number, Ho
         h.churn_count = static_cast<u32>(number("a count"));
         return true;
     }
+    if (a == "--test-send-hello") {
+        h.hello_every_s = static_cast<u32>(number("seconds"));
+        return true;
+    }
     if (a == "--test-flow-order") {
         h.flow_order = true;
         return true;

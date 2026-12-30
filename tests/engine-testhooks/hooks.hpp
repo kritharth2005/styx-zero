@@ -54,6 +54,8 @@ struct HookOptions {
     // configured peer, or adds it back (Feature 5 §6.3).
     u32 churn_every_s = 0;
     u32 churn_count = 0; // --test-churn-count N: stop after N (0: never)
+    // --test-send-hello S: every S seconds a Feature 6 §5 hello to each peer (C6).
+    u32 hello_every_s = 0;
 };
 
 struct SplitArgs {

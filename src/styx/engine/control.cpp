@@ -58,6 +58,7 @@ namespace styx::engine {
 #if STYX_FAULT_POINTS
 u32 churn_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
 u32 churn_count = 0;   // NOLINT(*-avoid-non-const-global-variables): 0: no end
+u32 hello_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
 #endif
 
 namespace {
@@ -469,6 +470,7 @@ private:
         self.reclaim_slots();
 #if STYX_FAULT_POINTS
         self.churn(now);
+        self.send_hellos(now);
 #endif
         self.poll_counters();
         self.poll_socket_drops();
@@ -678,6 +680,44 @@ private:
     }
 
 #if STYX_FAULT_POINTS
+    // Testhooks (--test-send-hello S): every S seconds, a Feature 6 §5 hello
+    // to each peer with a session, as data plaintext (check C6).
+    void send_hellos(MonoTime now) noexcept
+    {
+        if (hello_every_s == 0 || ++hello_ticks_ % hello_every_s != 0) {
+            return;
+        }
+        for (usize i = 0; i < slots_.size(); ++i) {
+            PeerId const p{static_cast<u32>(i)};
+            if (slots_[i] != SlotState::present) {
+                continue;
+            }
+            sockaddr_in6 const to = rt_.peers->endpoint(p).load();
+            if (to.sin6_family == 0) {
+                continue;
+            }
+            hello_.fill(0);
+            auto inner = std::span(hello_).subspan(proto::data_header_size, 16);
+            inner[0] = 0xF1;
+            inner[1] = 1;
+            inner[2] = 16;
+            inner[8] = static_cast<u8>(++hellos_tx_);
+            session::TxPacket pkt{.buffer = std::span(hello_), .inner_len = 16, .wire_len = 0};
+            {
+                session::RcuReadLock const lock;
+                auto const b = rt_.sessions->reserve(p, 1, now);
+                if (b.keypair == nullptr) {
+                    continue;
+                }
+                seal_block(b, std::span(&pkt, 1), rt_.mtu);
+            }
+            u32 const owner = rt_.peers->immutable(p).owner;
+            bool const ok = os::send_one(rt_.worker(owner).udp.get(),
+                                         std::span(hello_).first(pkt.wire_len), to);
+            log_event("test-hello-tx", {"peer=", Num(static_cast<u32>(i)), ok ? "" : " failed"});
+        }
+    }
+
     // Testhooks (--test-churn-every S): every S seconds, the last configured
     // peer is removed, or added back from its saved configuration.
     void churn(MonoTime now) noexcept
@@ -760,6 +800,9 @@ private:
 #if STYX_FAULT_POINTS
     u64 churn_ticks_ = 0;
     u32 churn_done_ = 0;
+    u64 hello_ticks_ = 0;
+    u64 hellos_tx_ = 0;
+    std::array<u8, session::SessionTable::tx_buffer_size(16)> hello_{};
 #endif
 };
 

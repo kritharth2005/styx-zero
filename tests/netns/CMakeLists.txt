@@ -203,6 +203,13 @@ add_test(NAME NetnsPipeline.w4.kernel.combo COMMAND bash ${CMAKE_CURRENT_SOURCE_
 set_tests_properties(NetnsPipeline.w4.kernel.combo PROPERTIES
     LABELS "netns;slow" TIMEOUT 400 RESOURCE_LOCK styx_netns_stream
     ENVIRONMENT "${_steal_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+# Feature 6 C6: a §5 hello is authenticated, then dropped, by every receiver.
+foreach(impl kernel wggo engine)
+    add_test(NAME NetnsMtu.${impl}.hello COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh hello ${impl} styx)
+    set_tests_properties(NetnsMtu.${impl}.hello PROPERTIES
+        LABELS netns TIMEOUT 120
+        ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+endforeach()
 foreach(impl kernel wggo)
     add_test(NAME NetnsPipeline.w4.${impl}.rekey-load
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh rekey-load ${impl} styx)

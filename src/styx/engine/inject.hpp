@@ -48,6 +48,8 @@ void nonce_fault_point(u32 index, u64 first, u32 count) noexcept;
 // peer, or adds it back (0 off). Set before the threads start.
 extern u32 churn_every_s; // NOLINT(*-avoid-non-const-global-variables): test switch
 extern u32 churn_count;   // NOLINT(*-avoid-non-const-global-variables): then it stops
+// Feature 6 check C6: every this many seconds, a §5 hello to each peer (0 off).
+extern u32 hello_every_s; // NOLINT(*-avoid-non-const-global-variables): test switch
 // Feature 5 §11.2 (0060): one packet written to the TUN, in pieces (one GSO write).
 void tun_fault_point(std::span<std::span<u8 const> const> pieces) noexcept;
 #endif
