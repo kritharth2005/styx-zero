@@ -24,7 +24,7 @@ void check(bool ok)
     }
 }
 
-void ctl(std::span<u8 const> in)
+[[maybe_unused]] void ctl(std::span<u8 const> in)
 {
     auto const m = proto::parse_ctl(in);
     if (!m) {
@@ -35,7 +35,7 @@ void ctl(std::span<u8 const> in)
     check(std::ranges::equal(std::span(out).first(in.size()), in));
 }
 
-void ptb(std::span<u8 const> in)
+[[maybe_unused]] void ptb(std::span<u8 const> in)
 {
     if (in.size() < 2) {
         return;
