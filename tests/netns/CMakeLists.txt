@@ -198,6 +198,11 @@ add_test(NAME NetnsPipeline.w4.kernel.nonce COMMAND bash ${CMAKE_CURRENT_SOURCE_
 set_tests_properties(NetnsPipeline.w4.kernel.nonce PROPERTIES
     LABELS netns TIMEOUT 300 RESOURCE_LOCK styx_netns_stream
     ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
+# Features 1 to 5 together: roaming and a rekey under bulk TCP, nonce and order checks on.
+add_test(NAME NetnsPipeline.w4.kernel.combo COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh combo kernel styx)
+set_tests_properties(NetnsPipeline.w4.kernel.combo PROPERTIES
+    LABELS "netns;slow" TIMEOUT 400 RESOURCE_LOCK styx_netns_stream
+    ENVIRONMENT "${_steal_env};STYX_ENGINE_WORKERS=4;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 foreach(impl kernel wggo)
     add_test(NAME NetnsPipeline.w4.${impl}.rekey-load
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh rekey-load ${impl} styx)

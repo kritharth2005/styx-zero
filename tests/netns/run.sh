@@ -8,7 +8,7 @@
 #   SCENARIO  basic | simultaneous | cookie | clock-back | rekey | transcript;
 #             engine mode only: roam | crashloop | sigterm | wedge |
 #             backpressure | socket-drops | lost-handshake | gro | tcp-drops |
-#             stall | nonce | rekey-load | ofo | churn;
+#             stall | nonce | rekey-load | ofo | churn | combo;
 #             by hand only:
 #             baseline, m5-gro, ceiling (IMPL engine)
 #   IMPL      kernel | wggo; engine (side B runs a second engine; gro only)
@@ -1522,6 +1522,60 @@ rekey_load() {
     fi
 }
 
+# Features 1 to 5 together: TCP both ways for 150 s at W = 4 while the peer
+# roams twice and a rekey runs at 120 s, with the nonce log and the TUN
+# flow-order check on. Nothing may drop for a keypair reason.
+combo() {
+    [[ -n $engine ]] || fail "combo runs in engine mode"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    local owner=$((1 % workers)) secs=${STYX_COMBO_SECONDS:-150}
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-nonce-log --extra "$work/nonces.bin" \
+        --extra --test-flow-order
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    inB iperf3 -s -1 -p 5305 -B 10.77.0.2 >/dev/null 2>&1 &
+    pids+=($!)
+    inA iperf3 -s -1 -p 5306 -B 10.77.0.1 >/dev/null 2>&1 &
+    pids+=($!)
+    sleep 0.5
+    inA iperf3 -c 10.77.0.2 -p 5305 -t "$secs" -J >"$work/combo-ab.json" 2>&1 &
+    local ab=$!
+    inB iperf3 -c 10.77.0.1 -p 5306 -t "$secs" -J >"$work/combo-ba.json" 2>&1 &
+    local ba=$!
+    inB sysctl -q -w "net.ipv4.conf.$vB.promote_secondaries=1"
+    local n0
+    n0=$(count_of " endpoint-changed peer=1 worker=$owner")
+    sleep 40
+    inB ip addr add 192.0.2.4/24 dev "$vB"
+    inB ip addr del 192.0.2.2/24 dev "$vB"
+    wait_for " endpoint-changed peer=1 worker=$owner" 10 $((n0 + 1))
+    sleep 30
+    inB ip addr add 192.0.2.2/24 dev "$vB"
+    inB ip addr del 192.0.2.4/24 dev "$vB"
+    wait_for " endpoint-changed peer=1 worker=$owner" 10 $((n0 + 2))
+    log "combo: roamed 192.0.2.2 -> .4 -> .2"
+    wait "$ab" || fail "iperf3 A->B failed"
+    wait "$ba" || fail "iperf3 B->A failed"
+    kill -TERM "$styx_pid"
+    wait "$styx_pid" || fail "the engine exited $? (the nonce log is incomplete or unwritten)"
+    log "combo: A->B $(report iperf "$work/combo-ab.json"); B->A $(report iperf "$work/combo-ba.json")"
+    (($(count_of ' established') >= 2)) || fail "no rekey during the transfer"
+    if grep -E ' drop what=(rx_drop_(unknown_index|expired|auth_failed)|queue_full_drop|staged_dropped)' "$work/styx.log" >&2; then
+        fail "Styx dropped data for a keypair reason"
+    fi
+    local order out rc=0
+    order=$(grep -o 'flow-order .*' "$work/styx.log" || true)
+    log "combo: $order"
+    [[ $order =~ segments=([0-9]+)\ backwards=([0-9]+)\ refills=[0-9]+\ resends=[0-9]+\ untracked=([0-9]+) ]] ||
+        fail "no flow-order line from the engine"
+    ((BASH_REMATCH[1] > 0 && BASH_REMATCH[3] == 0)) || fail "the flow-order check saw no segments or lost flows"
+    ((BASH_REMATCH[2] == 0)) || fail "an inner TCP segment went backwards at the TUN"
+    out=$("${STYX_PYTHON:-python3}" -B "$(dirname "$0")/check_nonces.py" "$work/nonces.bin" \
+        --sent "$(sum_field "$work/styx.log" tx_data)") || rc=$?
+    log "$out"
+    ((rc == 0)) || fail "a counter was sealed twice, or the log missed packets"
+}
+
 # Run-time peers under traffic (Feature 5 §6.3, §11.2): the testhooks engine
 # removes the stock peer every 2 s and adds it back (into the least busy
 # owner's free slot), 7 times each, while pings run both ways. The engine must
@@ -1638,6 +1692,7 @@ nonce) nonce ;;
 rekey-load) rekey_load ;;
 ofo) ofo ;;
 churn) churn ;;
+combo) combo ;;
 baseline) baseline ;;
 m5-gro) m5_gro ;;
 ceiling) ceiling ;;
