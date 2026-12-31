@@ -79,6 +79,16 @@ afterwards.
 ## 4. CF-4 send at W = 1 (0074)
 
 The path word is now read with the per-wakeup endpoint cache, not once
-per super-packet. This is on branch `f6-exp-path-cache` (c1718df). It is
-not landed until a clean alternating measurement shows a gain; that waits
-for the idle window.
+per super-packet. Measured 2026-12-31 on an idle laptop on mains, F5
+(8bce4fa), the F6 tip (ad4c946) and the tip with this change, alternating.
+CF-4 median of 7 runs, cycles per packet, send / receive:
+
+| W | F5 | F6 tip | F6 + cache |
+|---|---|---|---|
+| 1 | 74.6 / 123.7 | 77.8 / 116.3 | 74.5 / 119.4 |
+| 2 | 113.1 / 167.5 | 113.4 / 169.0 | 111.9 / 168.2 |
+| 4 | 128.4 / 184.5 | 126.1 / 184.1 | 126.4 / 183.6 |
+
+Send at W = 1 is back within 2 of F5, so the change landed (7523a06).
+Speed (5 runs each way) and syscalls per packet are the same for all
+three. The W = 4 caps (115 / 175) are still missed by every build (0074).
