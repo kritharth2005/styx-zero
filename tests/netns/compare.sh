@@ -8,7 +8,10 @@
 # Usage: compare.sh IMPL...   IMPL: styx | kernel | wggo | boringtun
 # Env: STYX_NETNS_ENGINE, WIREGUARD_GO, BORINGTUN, W (styx workers, default 5),
 #      RUNS (default 3), RATES (default "1 2 3"; "none" for unpaced only),
-#      SECS (default 10), OUT (dir), TCP_BUF (bytes: raise the TCP buffer limits).
+#      SECS (default 10), OUT (dir), TCP_BUF (bytes: raise the TCP buffer limits),
+#      PATH_MTU (route through two routers whose link has this MTU and that drop ICMP),
+#      FLOWS (parallel TCP flows, default 1), STYX_ARGS (extra engine arguments),
+#      PROFILE (1: per-thread CPU and a perf profile of A's engine in each unpaced flow).
 set -euo pipefail
 
 runs=${RUNS:-3} rates=${RATES:-1 2 3}
@@ -17,7 +20,8 @@ secs=${SECS:-10} workers=${W:-5}
 out=${OUT:-/tmp/styx-compare}
 mkdir -p "$out"
 id=$(printf '%04x' $(($$ % 65536)))
-nsA=cmpA$id nsB=cmpB$id vA=cA$id vB=cB$id ifA=tA$id ifB=tB$id
+nsA=cmpA$id nsB=cmpB$id nsR1=cmpR1$id nsR2=cmpR2$id vA=cA$id vB=cB$id ifA=tA$id ifB=tB$id
+ipA=192.0.2.1 ipB=192.0.2.2
 mtu=1420
 pids=()
 work=$(mktemp -d /tmp/styx-compare.XXXXXX)
@@ -30,24 +34,68 @@ cleanup() {
     wait 2>/dev/null || true
     ip netns del "$nsA" 2>/dev/null || true
     ip netns del "$nsB" 2>/dev/null || true
+    ip netns del "$nsR1" 2>/dev/null || true
+    ip netns del "$nsR2" 2>/dev/null || true
     rm -rf "$work"
 }
 trap cleanup EXIT
 
+# A - R1 == R2 - B, the R1-R2 link at PATH_MTU; both routers drop ICMP (as run.sh's router).
+routers() {
+    local n
+    for n in "$nsR1" "$nsR2"; do
+        ip netns add "$n"
+        ip netns exec "$n" ip link set lo up
+        ip netns exec "$n" sysctl -q -w net.ipv4.ip_forward=1
+    done
+    ip link add "$vA" netns "$nsA" type veth peer name r1a netns "$nsR1"
+    ip link add r1r2 netns "$nsR1" type veth peer name r2r1 netns "$nsR2"
+    ip link add r2b netns "$nsR2" type veth peer name "$vB" netns "$nsB"
+    ipB=198.51.100.2
+    inA ip addr add 192.0.2.1/24 dev "$vA"
+    inB ip addr add 198.51.100.2/24 dev "$vB"
+    ip netns exec "$nsR1" ip addr add 192.0.2.254/24 dev r1a
+    ip netns exec "$nsR1" ip addr add 203.0.113.1/30 dev r1r2
+    ip netns exec "$nsR2" ip addr add 203.0.113.2/30 dev r2r1
+    ip netns exec "$nsR2" ip addr add 198.51.100.254/24 dev r2b
+    ip netns exec "$nsR1" ip link set r1a up
+    ip netns exec "$nsR2" ip link set r2b up
+    ip netns exec "$nsR1" ip link set r1r2 mtu "$PATH_MTU" up
+    ip netns exec "$nsR2" ip link set r2r1 mtu "$PATH_MTU" up
+    ip netns exec "$nsR1" ip route add 198.51.100.0/24 via 203.0.113.2
+    ip netns exec "$nsR2" ip route add 192.0.2.0/24 via 203.0.113.1
+    for n in "$nsR1" "$nsR2"; do
+        ip netns exec "$n" nft -f - <<'NFT'
+table inet noicmp {
+    chain fw { type filter hook forward priority 0; meta l4proto icmp drop; }
+    chain out { type filter hook output priority 0; meta l4proto icmp drop; }
+}
+NFT
+    done
+}
+
 topology() {
     ip netns add "$nsA"
     ip netns add "$nsB"
-    ip link add "$vA" netns "$nsA" type veth peer name "$vB" netns "$nsB"
     inA ip link set lo up
     inB ip link set lo up
-    inA ip addr add 192.0.2.1/24 dev "$vA"
-    inB ip addr add 192.0.2.2/24 dev "$vB"
+    if [[ -n ${PATH_MTU:-} ]]; then
+        routers
+    else
+        ip link add "$vA" netns "$nsA" type veth peer name "$vB" netns "$nsB"
+        inA ip addr add 192.0.2.1/24 dev "$vA"
+        inB ip addr add 192.0.2.2/24 dev "$vB"
+    fi
     inA ip link set "$vA" up
     inB ip link set "$vB" up
     inA ethtool -K "$vA" gro on >/dev/null
     inB ethtool -K "$vB" gro on >/dev/null
     inA sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
     inB sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+    if [[ -n ${PATH_MTU:-} ]]; then
+        inA ip route add default via 192.0.2.254
+        inB ip route add default via 198.51.100.254
+    fi
     if [[ -n ${TCP_BUF:-} ]]; then # a larger TCP window limit in both namespaces
         local ns
         for ns in "$nsA" "$nsB"; do
@@ -113,20 +161,22 @@ up() { # IMPL
     styx)
         inA ip tuntap add dev "$ifA" mode tun multi_queue
         inB ip tuntap add dev "$ifB" mode tun multi_queue
-        styx_conf "$keyA" "$pubB" 192.0.2.2:51820 10.77.0.2/32 "$ifA" "$work/a.conf"
-        styx_conf "$keyB" "$pubA" 192.0.2.1:51820 10.77.0.1/32 "$ifB" "$work/b.conf"
+        styx_conf "$keyA" "$pubB" "$ipB:51820" 10.77.0.2/32 "$ifA" "$work/a.conf"
+        styx_conf "$keyB" "$pubA" "$ipA:51820" 10.77.0.1/32 "$ifB" "$work/b.conf"
         ;;
     esac
     if [[ $1 == styx ]]; then
         addr_up "$nsA" "$ifA" 10.77.0.1
         addr_up "$nsB" "$ifB" 10.77.0.2
-        inA env RUNTIME_DIRECTORY="$work/runA" "${STYX_NETNS_ENGINE:?}" --config "$work/a.conf" >"$work/styx-a.log" 2>&1 &
+        # shellcheck disable=SC2086 # STYX_ARGS is a list
+        inA env RUNTIME_DIRECTORY="$work/runA" "${STYX_NETNS_ENGINE:?}" --config "$work/a.conf" ${STYX_ARGS:-} >"$work/styx-a.log" 2>&1 &
         pids+=($!)
-        inB env RUNTIME_DIRECTORY="$work/runB" "$STYX_NETNS_ENGINE" --config "$work/b.conf" >"$work/styx-b.log" 2>&1 &
+        # shellcheck disable=SC2086
+        inB env RUNTIME_DIRECTORY="$work/runB" "$STYX_NETNS_ENGINE" --config "$work/b.conf" ${STYX_ARGS:-} >"$work/styx-b.log" 2>&1 &
         pids+=($!)
     else
-        wg_conf A "$nsA" "$ifA" "$work/a.key" "$pubB" 192.0.2.2:51820 10.77.0.2/32
-        wg_conf B "$nsB" "$ifB" "$work/b.key" "$pubA" 192.0.2.1:51820 10.77.0.1/32
+        wg_conf A "$nsA" "$ifA" "$work/a.key" "$pubB" "$ipB:51820" 10.77.0.2/32
+        wg_conf B "$nsB" "$ifB" "$work/b.key" "$pubA" "$ipA:51820" 10.77.0.1/32
         addr_up "$nsA" "$ifA" 10.77.0.1
         addr_up "$nsB" "$ifB" 10.77.0.2
     fi
@@ -163,16 +213,46 @@ idle_rate() { # cycles per second with the tunnel up and idle
     echo $((c / secs))
 }
 
-# LABEL DIR RATE: one flow, A the client (-R for B->A); RATE in Gbit/s or 0.
+# Per-thread CPU ticks of A's engine, "comm/tid ticks" per line.
+thread_ticks() {
+    local t
+    for t in /proc/"$eng_pid"/task/*; do
+        printf '%s/%s %s\n' "$(cat "$t/comm")" "${t##*/}" "$(awk '{print $14 + $15}' "$t/stat")"
+    done 2>/dev/null | sort
+}
+
+# Starts a profile of A's engine; profile_end LABEL logs per-thread CPU and the top symbols per thread.
+profile_start() {
+    eng_pid=$(pgrep -f -- "--config $work/a.conf" | head -1)
+    thread_ticks >"$work/ticks0"
+    perf record -q -e cycles:u -F 4999 -p "$eng_pid" -o "$work/prof.data" 2>/dev/null &
+    prof_pid=$!
+}
+profile_end() {
+    kill -INT "$prof_pid" 2>/dev/null
+    wait "$prof_pid" 2>/dev/null || true
+    thread_ticks >"$work/ticks1"
+    log "$impl $1 thread-cpu%: $(join "$work/ticks0" "$work/ticks1" | awk -v s="$secs" -v hz="$(getconf CLK_TCK)" '{printf "%s=%.0f ", $1, ($3 - $2) * 100 / hz / s}')"
+    local c
+    for c in $(perf report -i "$work/prof.data" --no-children --sort comm --stdio 2>/dev/null | awk '$1 ~ /%$/ {print $2}'); do
+        log "$impl $1 top $c: $(perf report -i "$work/prof.data" --no-children --comm "$c" --sort sym --stdio 2>/dev/null |
+            awk '$1 ~ /%$/ {$2 = ""; print}' | head -6 | cut -c1-60 | tr '\n' ';')"
+    done
+}
+
+# LABEL DIR RATE: FLOWS flows, A the client (-R for B->A); RATE in Gbit/s or 0.
 flow() {
-    local label=$1 dir=$2 rate=$3 f="$work/flow.json" args=() c bytes dur
+    local label=$1 dir=$2 rate=$3 f="$work/flow.json" args=(-P "${FLOWS:-1}") c bytes dur prof=0
     [[ $dir == rx ]] && args+=(-R)
     [[ $rate != 0 ]] && args+=(-b "${rate}G")
+    [[ ${PROFILE:-0} == 1 && $impl == styx && $rate == 0 ]] && prof=1
     rm -f "$f" # --logfile appends
     inB iperf3 -s -1 -p 5201 >/dev/null 2>&1 &
     local srv=$!
     sleep 0.5
+    ((prof)) && profile_start
     c=$(cycles_of "$work/flow.perf" ip netns exec "$nsA" iperf3 -c 10.77.0.2 -p 5201 -t "$secs" -J "${args[@]}" --logfile "$f")
+    ((prof)) && profile_end "$label dir=$dir"
     wait "$srv" 2>/dev/null || true
     read -r bytes dur < <(python3 -c 'import json, sys
 e = json.load(open(sys.argv[1]))["end"]["sum_received"]; print(e["bytes"], e["seconds"])' "$f" 2>/dev/null || echo "0 1")
@@ -209,7 +289,7 @@ print(f"{sys.argv[2]} {sys.argv[3]} replies={len(v)} p50_us={q[49]:.0f} p99_us={
 }
 
 topology
-log "compare $(date -u +%FT%TZ) kernel=$(uname -r) cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs) governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo n/a) styx_workers=$workers secs=$secs runs=$runs tcp_buf=${TCP_BUF:-default} tcp_rmem=$(inA sysctl -n net.ipv4.tcp_rmem | tr '\t' ' ')"
+log "compare $(date -u +%FT%TZ) kernel=$(uname -r) cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs) governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo n/a) styx_workers=$workers secs=$secs runs=$runs tcp_buf=${TCP_BUF:-default} path_mtu=${PATH_MTU:-none} flows=${FLOWS:-1} styx_args=${STYX_ARGS:-none} tcp_rmem=$(inA sysctl -n net.ipv4.tcp_rmem | tr '\t' ' ')"
 for impl in "$@"; do
     up "$impl"
     case $impl in
