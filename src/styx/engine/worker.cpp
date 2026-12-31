@@ -1411,7 +1411,7 @@ private:
             }
             return;
         }
-        u32 const path = peers().control(peer).path.load(std::memory_order_relaxed);
+        u32 const path = cached_path(peer);
         u32 const e = path_e(path, rt_.mtu);
         if (e < rt_.mtu) {
             count = fit_path(count, e, (path & path_probing) != 0);
@@ -1628,14 +1628,22 @@ private:
     }
 
     // The peer's endpoint as of this wakeup: one seqlock read per peer per
-    // wakeup (§7.1), shared by sending and the roaming check.
+    // wakeup (§7.1), shared by sending and the roaming check. Its Feature 6
+    // path word comes with it (path_cache_).
     [[nodiscard]] sockaddr_in6 const& cached_endpoint(PeerId peer) noexcept
     {
         if (endpoint_cache_peer_ != static_cast<u32>(peer)) {
             endpoint_cache_ = peers().endpoint(peer).load();
+            path_cache_ = peers().control(peer).path.load(std::memory_order_relaxed);
             endpoint_cache_peer_ = static_cast<u32>(peer);
         }
         return endpoint_cache_;
+    }
+
+    [[nodiscard]] u32 cached_path(PeerId peer) noexcept
+    {
+        (void)cached_endpoint(peer);
+        return path_cache_;
     }
 
     void stage(PeerId peer, BufId b, u32 len) noexcept
@@ -1689,8 +1697,7 @@ private:
                 tx_pkt_.at(k) = tx_packet(pool_.bytes(e.buf), e.length);
                 staged_buf_.at(k) = e.buf;
             }
-            u32 const cap =
-                path_e(peers().control(peer).path.load(std::memory_order_relaxed), rt_.mtu);
+            u32 const cap = path_e(cached_path(peer), rt_.mtu);
             if (!encrypt_and_queue(peer, *to, count, cap,
                                    [&](usize k) { return staged_buf_.at(k); })) {
                 return;
@@ -1946,7 +1953,7 @@ private:
             counters().no_endpoint.add(count);
             return;
         }
-        u32 const path = peers().control(*peer).path.load(std::memory_order_relaxed);
+        u32 const path = cached_path(*peer);
         u32 const e = path_e(path, rt_.mtu);
         auto const fit = fit_superpacket(vh, sp, pkt, path);
         if (!fit) {
@@ -2303,6 +2310,7 @@ private:
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
+    u32 path_cache_ = 0; // the cached peer's path word
     io::InnerRun rx_run_{}; // the last inner run seen; any value is safe (0057)
     u32 rx_peer_ = no_peer; // commit_one's last peer, this wakeup
     PeerActivity* rx_act_ = nullptr;
