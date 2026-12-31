@@ -1,6 +1,6 @@
 # Feature 6: MTU and Path MTU
 
-**Status:** designed 2026-12-30. M0 to M4 built 2026-12-31 (decisions 0066 to 0073); M5 not started. Branch `feature-06-path-mtu`, created from the tip of `feature-05-crypto-pipeline`. Commit locally only. Do not push.
+**Status:** designed 2026-12-30. M0 to M4 built 2026-12-31 (decisions 0066 to 0073); M5 measured 2026-12-31 (0074): three §11 targets missed, for the owner. Branch `feature-06-path-mtu`, created from the tip of `feature-05-crypto-pipeline`. Commit locally only. Do not push.
 **Read first:** `CLAUDE.md`, then Feature 1 (message format, padding), Feature 3 §4 to §7 (automaton style, epochs, roaming), Feature 4 §2 to §4 (vnet header, segmenter, GSO fallback), Feature 5 §2 and §5, and decisions 0048 and 0058 to 0064.
 **Delivers:** a per-peer effective MTU; ICMP "packet too big" into the TUN for inner packets that cannot fit; path MTU probing between two Styx peers (the RFC 8899 method, over authenticated messages inside the tunnel); recovery when the path shrinks.
 **Does not deliver:** changes to the four WireGuard messages; probing toward stock WireGuard peers; changing the interface MTU at run time; routes or addresses (Feature 7); padding as a traffic-analysis defence.
