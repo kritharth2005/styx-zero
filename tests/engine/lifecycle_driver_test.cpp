@@ -167,6 +167,42 @@ TEST(LifecycleDriver, ActivityWithinOneTickReadsTheSameAtEveryEvaluation)
     EXPECT_EQ(r.driver.sweep_corrections(), 0U);
 }
 
+// A worker stores a tick, then takes the wake bit and raises its event. A
+// sweep that runs between the two sees the new tick while the bit is still
+// set: the edge is on its way, not missed (0075; the roam test hit this).
+TEST(LifecycleDriver, SweepLeavesAnEdgeOnItsWay)
+{
+    MonoTime const t0{1'000 * ns_per_s};
+    Rig r(t0);
+    r.io.key = lc::Keys{.usable = true, .created = t0, .we_initiated = true};
+    r.driver.start(1, t0);
+    r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                 .peer = 0,
+                                                 .epoch = r.driver.state(peer0).epoch},
+                                 t0);
+    MonoTime const t1{t0.ns + ns_per_s};
+    r.receive(t1);
+    r.control(t1);
+    ASSERT_NE(r.driver.state(peer0).wake_wanted & lc::wake_tx, 0);
+
+    // A send at t2: the ticks are stored, the bit not yet taken.
+    MonoTime const t2{t1.ns + ns_per_s};
+    PeerActivity& a = r.peers.activity(peer0);
+    a.tx_first_since_rx.store(tick_of(t2), std::memory_order_relaxed);
+    a.last_data_tx.store(tick_of(t2), std::memory_order_seq_cst);
+    r.driver.sweep(MonoTime{t2.ns + (10 * ms)});
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
+
+    // The worker takes the bit and its event arrives.
+    ASSERT_NE(a.wake.fetch_and(static_cast<u8>(~lc::wake_tx)) & lc::wake_tx, 0);
+    r.pending.push_back(
+        WorkerEvent{.kind = WorkerEventKind::activity, .detail = lc::wake_tx, .peer = 0});
+    MonoTime const t3{t2.ns + (20 * ms)};
+    r.control(t3);
+    r.driver.sweep(t3);
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
+}
+
 // Feature 2's rule, kept: one handshake request event per attempt. While
 // the peer is Rekeying the automaton ignores the workers' rekey requests,
 // so the request flag stays set and workers raise no more; it is cleared

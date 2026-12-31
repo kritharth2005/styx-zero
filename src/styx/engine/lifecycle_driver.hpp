@@ -135,6 +135,7 @@ private:
         PeerId id{};
         lifecycle::State s{};
         MonoTime armed = lifecycle::never;
+        WakeSeen seen{}; // the ticks the last evaluation read
         rt::Timer timer{&LifecycleDriver::on_timer, this};
     };
     [[nodiscard]] Peer& peer_(PeerId p) noexcept;

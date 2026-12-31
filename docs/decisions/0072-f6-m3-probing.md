@@ -86,7 +86,8 @@ writing activity ticks, so anything that delays the sweep makes it more
 likely to read a tick after `now`. M2 put the once-a-second route lookups
 (netlink round trips) just before the sweep in `on_stats`; they now run
 after it. The window itself predates Feature 6 (Feature 3 §6.3) and is left
-for the owner.
+for the owner. **Found and fixed later, in 0075:** a sweep that reads a tick
+a worker stored before taking its wake bit.
 
 ## Open for M5
 

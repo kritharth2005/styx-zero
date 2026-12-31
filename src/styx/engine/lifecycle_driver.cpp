@@ -67,6 +67,14 @@ constexpr i64 tick_ns = i64{1} << rt::timer_tick_shift;
     return tick_age(now, tick, age) ? time_of_tick(now, tick) : never;
 }
 
+[[nodiscard]] bool edge_moved(u8 wanted, WakeSeen const& was, WakeSeen const& now) noexcept
+{
+    bool const rx =
+        (wanted & lc::wake_rx) != 0 && (now.rx_any != was.rx_any || now.rx_data != was.rx_data);
+    bool const tx = (wanted & lc::wake_tx) != 0 && now.tx_data != was.tx_data;
+    return rx || tx;
+}
+
 [[nodiscard]] std::string_view event_name(lc::Event e) noexcept
 {
     switch (e) {
@@ -234,6 +242,7 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
             peers_.control(p.id).epoch.store(p.s.epoch, std::memory_order_release);
         }
         u8 const passed = execute(p, before, r, now, seen, src);
+        p.seen = seen;
         arm(p, r.deadline);
 #ifndef NDEBUG
         // §4.1, in builds with assertions on: a keyed phase has a usable
@@ -475,6 +484,11 @@ void LifecycleDriver::sweep(MonoTime now) noexcept
         lc::Entropy draws = entropy_;
         WakeSeen seen;
         lc::Observed const o = observe(p.id, now, seen);
+        // 0075: a wanted tick that moved is an edge whose worker has not
+        // taken the bit yet; its event will report it.
+        if (edge_moved(p.s.wake_wanted, p.seen, seen)) {
+            continue;
+        }
         lc::StepResult const r = lc::step(copy, Input{.kind = InputKind::deadline}, now, o, draws);
         // Due, but its timer has not run yet in this advance().
         bool const firing = known(p.armed) && p.armed <= now;
