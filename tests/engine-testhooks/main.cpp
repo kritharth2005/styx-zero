@@ -47,6 +47,7 @@ int main(int argc, char** argv)
         styx::engine::hello_every_s = split.hooks.hello_every_s;
         styx::engine::fixed_path = split.hooks.fixed_path;
         styx::engine::pmtu_raise_s = split.hooks.pmtu_raise_s;
+        styx::engine::path_change_on_hup = split.hooks.path_change_on_hup;
         styx::testhooks::EphemeralRandom rng;
         if (split.hooks.ephemeral_file) {
             rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));

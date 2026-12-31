@@ -111,6 +111,9 @@ public:
     lifecycle::PeerStatus set_intent(PeerId peer, lifecycle::Intent intent, MonoTime now) noexcept;
     [[nodiscard]] lifecycle::PeerStatus status(PeerId peer, MonoTime now) noexcept;
     void kick(PeerId peer, lifecycle::KickReason why, MonoTime now) noexcept;
+    // Feature 3 §8.1, §8.2: a resume or a path change for every enabled
+    // peer, sweep_batch now and the same per wheel tick after.
+    void fan_out(bool path_changed, MonoTime now) noexcept;
 
     [[nodiscard]] TransitionLog const& transitions() const noexcept { return log_; }
     [[nodiscard]] u64 counter(lifecycle::CounterId c) const noexcept
@@ -149,6 +152,8 @@ private:
     void queue(Peer& p, RequestKind kind) noexcept;
     void emit(Peer const& p, lifecycle::Event e, lifecycle::Reason r, MonoTime now) noexcept;
     static void on_timer(void* ctx, MonoTime now) noexcept;
+    static void on_fan_out(void* ctx, MonoTime now) noexcept;
+    void fan_out_batch(MonoTime now) noexcept;
     void refill() noexcept;
 
     PeerTable& peers_;
@@ -163,6 +168,9 @@ private:
     std::array<u64, lifecycle_counter_kinds> counters_{};
     u64 sweep_corrections_ = 0;
     u64 keepalives_sent_ = 0;
+    rt::Timer fan_timer_{&LifecycleDriver::on_fan_out, this};
+    usize fan_next_ = 0; // the next peer of a fan-out in progress
+    bool fan_path_ = false;
 };
 
 } // namespace styx::engine

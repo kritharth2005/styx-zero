@@ -144,6 +144,7 @@ LifecycleDriver::LifecycleDriver(PeerTable& peers, rt::TimerWheel& wheel, Driver
 
 LifecycleDriver::~LifecycleDriver()
 {
+    wheel_.cancel(fan_timer_);
     for (usize i = 0; i < peers_.size(); ++i) {
         wheel_.cancel(state_[i].timer);
     }
@@ -524,6 +525,35 @@ void LifecycleDriver::kick(PeerId peer, lc::KickReason why, MonoTime now) noexce
         evaluate(peer_(peer), Input{.kind = InputKind::path_changed}, now);
         break;
     }
+}
+
+void LifecycleDriver::fan_out(bool path_changed, MonoTime now) noexcept
+{
+    // A new fan-out restarts one in progress; a path change covers a jump too.
+    fan_path_ = path_changed || (fan_timer_.armed() && fan_path_);
+    wheel_.cancel(fan_timer_);
+    fan_next_ = 0;
+    fan_out_batch(now);
+}
+
+void LifecycleDriver::fan_out_batch(MonoTime now) noexcept
+{
+    Input const in{.kind = fan_path_ ? InputKind::path_changed : InputKind::time_jump};
+    usize const end = std::min(fan_next_ + sweep_batch, configured_);
+    for (; fan_next_ < end; ++fan_next_) {
+        Peer& p = state_[fan_next_];
+        if (p.s.phase != lc::Phase::disabled) {
+            evaluate(p, in, now);
+        }
+    }
+    if (fan_next_ < configured_) {
+        wheel_.start(fan_timer_, now + tick_ns);
+    }
+}
+
+void LifecycleDriver::on_fan_out(void* ctx, MonoTime now) noexcept
+{
+    static_cast<LifecycleDriver*>(ctx)->fan_out_batch(now);
 }
 
 } // namespace styx::engine

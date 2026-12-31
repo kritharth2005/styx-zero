@@ -95,5 +95,20 @@ TEST(LivenessTest, LateSamplesUseRealTime)
     EXPECT_EQ(m.check(at_s(5), stalled), usize{0});
 }
 
+// A resume: the 7 s gap before the next sample is not a stall.
+TEST(LivenessTest, RestartIgnoresTheGap)
+{
+    std::array<ThreadSample, 1> const stalled{{{.beats = 1, .pending = true}}};
+    LivenessMonitor plain(1);
+    EXPECT_EQ(plain.check(at_s(0), stalled), std::nullopt);
+    EXPECT_EQ(plain.check(at_s(7), stalled), usize{0});
+    LivenessMonitor m(1);
+    EXPECT_EQ(m.check(at_s(0), stalled), std::nullopt);
+    m.restart();
+    EXPECT_EQ(m.check(at_s(7), stalled), std::nullopt);
+    EXPECT_EQ(m.check(at_s(11), stalled), std::nullopt); // stalled since 7
+    EXPECT_EQ(m.check(at_s(12), stalled), usize{0});
+}
+
 } // namespace
 } // namespace styx::engine

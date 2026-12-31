@@ -77,6 +77,10 @@ bool apply_hook(std::string_view a, Value const& value, Number const& number, Ho
         h.pmtu_raise_s = static_cast<u32>(number("seconds"));
         return true;
     }
+    if (a == "--test-path-change-on-hup") {
+        h.path_change_on_hup = true;
+        return true;
+    }
     if (a == "--test-flow-order") {
         h.flow_order = true;
         return true;

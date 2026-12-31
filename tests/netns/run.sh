@@ -204,6 +204,7 @@ start_engine() {
         # Feature 4 §11.2: the matrix runs with offloads on (the default)
         # and again with STYX_ENGINE_OFFLOAD=off.
         if [[ -n ${STYX_ENGINE_OFFLOAD:-} ]]; then printf 'Offload = %s\n' "$STYX_ENGINE_OFFLOAD"; fi
+        if [[ -n ${styx_peer_a:-} ]]; then printf '\n[StyxPeer]\nPublicKey = %s\n%s\n' "$stock_pub" "$styx_peer_a"; fi
     } >"$work/engine.conf"
     chmod 600 "$work/engine.conf"
     if ((under_load)); then
@@ -1618,6 +1619,45 @@ hello() {
     (($(count_of ' (established|initiation-sent|endpoint-changed)') == own0)) ||
         fail "Styx handshook again or saw an endpoint change"
 }
+# Feature 3 §8.1: after a resume (the engine stopped for 7 s, so its clock
+# jumps) and after a path change (testhook SIGHUP), an idle peer with a
+# usable key gets a keepalive within 1 s. PathMtu = off keeps Feature 6's
+# hellos out of B's receive count.
+resume() {
+    [[ -n $engine && $impl == kernel ]] || fail "resume runs in engine mode, kernel"
+    engine=${STYX_NETNS_TESTHOOKS:?}
+    styx_peer_a='PathMtu = off'
+    start_styx --endpoint 192.0.2.2:51820 --initiate --extra --test-path-change-on-hup
+    wait_for ' established'
+    ping_ok "$nsA" 10.77.0.2
+    sleep 12 # both passive keepalives (10 s) are done; the tunnel is idle
+    local rx0 ms
+    rx0=$(b_rx)
+    sleep 2
+    [[ $(b_rx) == "$rx0" ]] || fail "the tunnel was not idle before the test"
+    kill -STOP "$styx_pid"
+    sleep 7
+    kill -CONT "$styx_pid"
+    ms=$(rx_within "$rx0" 1000) || fail "no keepalive within 1 s of resuming"
+    wait_for ' time-jump' 2
+    log "resume: keepalive ${ms} ms after SIGCONT"
+    sleep 2
+    rx0=$(b_rx)
+    kill -HUP "$styx_pid"
+    ms=$(rx_within "$rx0" 1000) || fail "no keepalive within 1 s of a path change"
+    log "path change: keepalive ${ms} ms after SIGHUP"
+    ping_ok "$nsA" 10.77.0.2
+}
+b_rx() { inB wg show "$wgif" transfer | awk '{print $2}'; }
+rx_within() { # RX0 MS: milliseconds until B's receive count passes RX0
+    local i
+    for ((i = 0; i < $2 / 20; i++)); do
+        if [[ $(b_rx) != "$1" ]]; then echo $((i * 20)); return 0; fi
+        sleep 0.02
+    done
+    return 1
+}
+
 hello_peer_state() { # the receiver's handshake count or time, and its endpoint for A
     if [[ $impl == engine ]]; then
         printf 'hs=%s' "$(grep -c -E ' established| responded' "$work/styxB.log" || true)"
@@ -2181,6 +2221,7 @@ ofo) ofo ;;
 churn) churn ;;
 combo) combo ;;
 hello) hello ;;
+resume) resume ;;
 mtu-local) mtu_local ;;
 mtu-fixed) mtu_fixed ;;
 forged-icmp) forged_icmp ;;

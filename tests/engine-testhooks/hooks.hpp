@@ -60,6 +60,8 @@ struct HookOptions {
     u32 fixed_path = 0;
     // --test-pmtu-raise S: §6's raise interval is S seconds (Feature 6 M4).
     u32 pmtu_raise_s = 0;
+    // --test-path-change-on-hup: SIGHUP raises Feature 3 PathChanged for every peer.
+    bool path_change_on_hup = false;
 };
 
 struct SplitArgs {

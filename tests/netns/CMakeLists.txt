@@ -267,6 +267,11 @@ foreach(impl kernel wggo engine)
         LABELS netns TIMEOUT 120
         ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 endforeach()
+# Feature 3 §8.1: a keepalive within 1 s of a resume and of a path change.
+add_test(NAME NetnsLifecycle.w2.kernel.resume COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh resume kernel styx)
+set_tests_properties(NetnsLifecycle.w2.kernel.resume PROPERTIES
+    LABELS netns TIMEOUT 120
+    ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2;STYX_NETNS_TESTHOOKS=$<TARGET_FILE:styx-engine-testhooks>")
 foreach(impl kernel wggo)
     add_test(NAME NetnsPipeline.w4.${impl}.rekey-load
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/run.sh rekey-load ${impl} styx)

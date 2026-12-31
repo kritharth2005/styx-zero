@@ -56,6 +56,7 @@ The lifecycle automaton handles `time_jump` and `path_changed` (Feature 3
 So suspend/resume and network-change handling in Feature 3 exist only in
 the pure automaton. Feeding the lifecycle from the same `on_jump` is one
 line, but it changes Feature 3's behaviour, so it is left for review.
+**Fixed later, in 0075:** the driver now fans both inputs out.
 Network-change detection (a route or address netlink subscription) has no
 source in the engine yet; Feature 7 owns routes and addresses.
 

@@ -40,6 +40,9 @@ public:
     // plus however late the samples run.
     [[nodiscard]] std::optional<usize> check(MonoTime now,
                                              std::span<ThreadSample const> samples) noexcept;
+    // After a time jump: the next check only takes samples, so a suspend
+    // does not count as a stall.
+    void restart() noexcept { previous_ns_.reset(); }
 
 private:
     struct State {

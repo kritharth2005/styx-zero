@@ -54,6 +54,8 @@ extern u32 hello_every_s; // NOLINT(*-avoid-non-const-global-variables): test sw
 extern u32 fixed_path; // NOLINT(*-avoid-non-const-global-variables): test switch
 // Feature 6 M4: §6's raise interval in seconds instead of 600 (0 off).
 extern u32 pmtu_raise_s; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 3 §8.1: SIGHUP raises PathChanged for every peer.
+extern bool path_change_on_hup; // NOLINT(*-avoid-non-const-global-variables): test switch
 // Feature 5 §11.2 (0060): one packet written to the TUN, in pieces (one GSO write).
 void tun_fault_point(std::span<std::span<u8 const> const> pieces) noexcept;
 #endif

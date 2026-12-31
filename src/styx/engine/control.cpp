@@ -58,11 +58,12 @@
 namespace styx::engine {
 
 #if STYX_FAULT_POINTS
-u32 churn_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
-u32 churn_count = 0;   // NOLINT(*-avoid-non-const-global-variables): 0: no end
-u32 hello_every_s = 0; // NOLINT(*-avoid-non-const-global-variables): test switch
-u32 fixed_path = 0;    // NOLINT(*-avoid-non-const-global-variables): test switch
-u32 pmtu_raise_s = 0;  // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 churn_every_s = 0;           // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 churn_count = 0;             // NOLINT(*-avoid-non-const-global-variables): 0: no end
+u32 hello_every_s = 0;           // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 fixed_path = 0;              // NOLINT(*-avoid-non-const-global-variables): test switch
+u32 pmtu_raise_s = 0;            // NOLINT(*-avoid-non-const-global-variables): test switch
+bool path_change_on_hup = false; // NOLINT(*-avoid-non-const-global-variables): test switch
 #endif
 
 namespace {
@@ -470,6 +471,13 @@ private:
         auto const signo = signals_.wait();
         STYX_ASSERT(signo.has_value());
         if (*signo == SIGHUP) {
+#if STYX_FAULT_POINTS
+            if (path_change_on_hup) {
+                log_event("path-change");
+                on_path_change(wheel_.now());
+                return std::nullopt;
+            }
+#endif
             log({"SIGHUP ignored"}); // reload belongs to a later feature (§8.2)
             return std::nullopt;
         }
@@ -809,15 +817,30 @@ private:
         }
     }
 
-    // Feature 6 §6: a resume (the wheel saw the clock jump) restarts every path.
+    // A resume (the wheel saw the clock jump): Feature 3 §8.1, and Feature 6
+    // §6 restarts every path.
     static void on_jump(void* ctx, rt::TimeJump /*jump*/) noexcept
     {
         auto& self = *static_cast<Control*>(ctx);
         MonoTime const now = self.wheel_.now(); // advance() set it first
         log_event("time-jump");
-        for (usize i = 0; i < self.slots_.size(); ++i) {
-            if (self.slots_[i] == SlotState::present) {
-                self.refresh_path(PeerId{static_cast<u32>(i)}, now, true);
+        self.liveness_.restart();
+        self.lifecycle_.fan_out(false, now);
+        self.restart_paths(now);
+    }
+
+    // Feature 3 §8.1 PathChanged; only a testhook raises it until Feature 7.
+    void on_path_change(MonoTime now) noexcept
+    {
+        lifecycle_.fan_out(true, now);
+        restart_paths(now);
+    }
+
+    void restart_paths(MonoTime now) noexcept
+    {
+        for (usize i = 0; i < slots_.size(); ++i) {
+            if (slots_[i] == SlotState::present) {
+                refresh_path(PeerId{static_cast<u32>(i)}, now, true);
             }
         }
     }
