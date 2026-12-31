@@ -39,10 +39,11 @@ struct End final : public PathIo {
     }
     pm::Observed observe_path(PeerId /*peer*/, MonoTime now) noexcept override
     {
-        return {.session = true, .tx_data = now};
+        return {.session = true, .tx_data = now >= data_from ? now : pm::never};
     }
     u64 random_token() noexcept override { return ++token_; }
 
+    MonoTime data_from{}; // no data is sent before this
     u16 e = 0;
     bool probing = false;
     int probes = 0;
@@ -162,6 +163,19 @@ TEST(PathDriverTest, CleanPathSettlesInTwoRoundTrips)
     n.run_until(at((4 * one_way) + (2 * ms)));
     EXPECT_EQ(n.a.driver.state(peer0).phase, pm::Phase::settled);
     EXPECT_EQ(n.a.e, 1420);
+}
+
+// §11: data that starts just after the session is seen within a short
+// poll, not the 1 s one (0075).
+TEST(PathDriverTest, DataSoonAfterConnectSettlesSoon)
+{
+    Net n;
+    n.a.data_from = at(3 * ms);
+    n.a.driver.configure(peer0, true, 1420, at(0));
+    n.b.driver.configure(peer0, true, 1420, at(0));
+    n.a.driver.connected(peer0, at(0));
+    n.run_until(at((20 * ms) + (4 * one_way)));
+    EXPECT_EQ(n.a.driver.state(peer0).phase, pm::Phase::settled);
 }
 
 TEST(PathDriverTest, StockPeerGetsThreeHellos)

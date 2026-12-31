@@ -18,8 +18,9 @@ namespace styx::pmtu {
 inline constexpr MonoTime never{std::numeric_limits<i64>::min()};
 
 // §6 timers and limits (Assumptions).
-inline constexpr i64 min_probe_timeout_ns = ns_per_s; // RFC 8899
-inline constexpr i64 wait_poll_ns = ns_per_s;         // waiting for data to start
+inline constexpr i64 min_probe_timeout_ns = ns_per_s;   // RFC 8899
+inline constexpr i64 wait_poll_ns = ns_per_s;           // waiting for data to start, at most
+inline constexpr i64 wait_poll_min_ns = 10 * ns_per_ms; // and at first (0075)
 inline constexpr i64 verify_every_ns = 30 * ns_per_s;
 inline constexpr i64 raise_every_ns = 600 * ns_per_s;
 inline constexpr i64 small_retry_ns = 600 * ns_per_s;

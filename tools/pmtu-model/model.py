@@ -13,6 +13,7 @@ from dataclasses import dataclass
 S = 1_000_000_000
 MIN_TIMEOUT = 1 * S
 WAIT_POLL = 1 * S
+WAIT_POLL_MIN = 10_000_000  # 10 ms: the wait poll grows with the wait (0075)
 VERIFY = 30 * S
 RAISE = 600 * S
 SMALL_RETRY = 600 * S
@@ -195,7 +196,7 @@ class Evaluation:
         s = self.s
         armed = []
         if s.waiting:
-            armed.append(self.now + WAIT_POLL)
+            armed.append(self.now + max(WAIT_POLL_MIN, min(WAIT_POLL, self.now - s.since)))
         if s.size:
             armed.append(s.timeout_at)
         if not s.size and s.phase in ("settled", "small"):

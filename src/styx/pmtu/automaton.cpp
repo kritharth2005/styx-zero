@@ -60,8 +60,8 @@ public:
                 r.deadline = t;
             }
         };
-        if (s_->waiting) {
-            arm(now_ + wait_poll_ns);
+        if (s_->waiting) { // 0075: the poll grows with the wait, so early data is seen soon
+            arm(now_ + std::clamp(now_ - s_->since, wait_poll_min_ns, wait_poll_ns));
         }
         if (s_->size != 0) {
             arm(s_->timeout_at);
