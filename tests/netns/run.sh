@@ -83,8 +83,16 @@ fail() {
 }
 
 cleanup() {
-    local rc=$?
+    local rc=$? j
+    # A silent set -e exit: name the command, as fail() would.
+    if ((rc)) && [[ -n ${err_at:-} ]] && ! grep -q 'FAIL:' "$work/run.log"; then log "FAIL: exited at line $err_at"; fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+    # Background jobs outside pids (bulk_tcp's receiver, a flow subshell)
+    # would block the wait below forever.
+    for j in $(jobs -p); do
+        pkill -P "$j" 2>/dev/null || true
+        kill "$j" 2>/dev/null || true
+    done
     wait 2>/dev/null || true
     ip netns del "$nsA" 2>/dev/null || true
     ip netns del "$nsB" 2>/dev/null || true
@@ -99,6 +107,8 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
+set -E
+trap 'err_at="$LINENO: $BASH_COMMAND (exit $?)"' ERR
 
 inA() { ip netns exec "$nsA" "$@"; }
 inB() { ip netns exec "$nsB" "$@"; }
@@ -2014,7 +2024,11 @@ pmtu_stock() {
 
 mono() { python3 -c 'import time; print(time.monotonic())'; }
 # LOG PATTERN T0: seconds from T0 to the first matching line after T0, or "".
-after() { grep -E -- "$2" "$1" | sed 's/^\(styx-engine: \)\{0,1\}t=\([0-9.]*\).*/\2/' | awk -v t0="$3" '$1 > t0 {printf "%.1f\n", $1 - t0; exit}'; }
+# One awk: no match yet is "", not a pipefail exit that ends the script.
+after() {
+    awk -v p="$2" -v t0="$3" '$0 ~ p {t = $0; sub(/^(styx-engine: )?t=/, "", t); sub(/[^0-9.].*/, "", t)
+        if (t != "" && t + 0 > t0 + 0) {printf "%.1f\n", t - t0; exit}}' "$1"
+}
 wait_after() { # LOG PATTERN T0 TIMEOUT: seconds to the first matching line after T0
     local i d
     for ((i = 0; i < $4 * 10; i++)); do
