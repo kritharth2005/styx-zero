@@ -92,12 +92,38 @@ GenMC (push_wake with E2's wake threshold, RC11): no error in 100 minutes,
 but the run did not finish (timeout), so it proves nothing either way. The
 looser threshold lets the owner ring more often, which grows the state space.
 
-## 5. What this says
+## 5. Why E2 did not lift one flow (profiled 2027-01-01)
 
-Handing the owner's queued crypto to helpers does not lift one flow:
-the owner is not waiting on crypto it could hand off; its receive, commit
-and TUN work, plus the copies, are what keep it busy. Leaving all the work to
-helpers helps a little when several owners are saturated and a spare worker
-exists (4 peers at W = 5, 2-vCPU guests) and hurts where helpers are already
-busy (W = 2, 4-vCPU guests). Pinning loses: the scheduler's own placement
-is better than one hardware thread per core here.
+Base and E2 profiled twice each, alternating, one flow, W = 5 at both ends.
+The laptop was on battery for this run (AC 0; speeds about 7.5 Gbit/s, not
+9), so compare only base against E2 here.
+
+| | Base | E2 |
+|---|---|---|
+| Receiving owner busy | 85-87% | 84-86% |
+| Its time in AEAD | 53% | 51-52% |
+| Its time in kernel copies | 17-18% | 19% |
+| Receive jobs inline / offloaded | 167k / 147k | 163k / 147k |
+| Sending owner busy | 68-70% | 62-64% |
+| Its time in AEAD | 45-47% | 35-37% |
+| Send jobs offloaded; take-backs | 126k; 30k | 146k; 18k |
+| Owner time in retire / take / steal | 0-1% | 0-1% |
+| iperf3 | about 23% | about 23% |
+
+E2 did move send crypto off the sending owner, but the flow is limited by
+the receiving owner, and there nothing changed: about half of the receive
+jobs run inline on the owner in both builds, and its AEAD share stays near
+half its time. The owner does not wait on helpers (retire, take and steal
+are under 1%). So E1 and E2 changed the queued share, which is not where
+the receiving owner's crypto comes from. Which rule sends those receive jobs
+inline (job size, the moment a job closes) was not measured; that is the
+next thing to look at, not a trim policy.
+
+## 6. What this says
+
+Leaving all the work to helpers helps a little when several owners are
+saturated and a spare worker exists (4 peers at W = 5, 2-vCPU guests) and
+hurts where helpers are already busy (W = 2, 4-vCPU guests). For one flow
+it cannot help as built, because the receive crypto it would move is run
+inline (§5). Pinning loses: the scheduler's own placement is better than
+one hardware thread per core here.
