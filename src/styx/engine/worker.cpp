@@ -2310,7 +2310,7 @@ private:
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
-    u32 path_cache_ = 0; // the cached peer's path word
+    u32 path_cache_ = 0;    // the cached peer's path word
     io::InnerRun rx_run_{}; // the last inner run seen; any value is safe (0057)
     u32 rx_peer_ = no_peer; // commit_one's last peer, this wakeup
     PeerActivity* rx_act_ = nullptr;
