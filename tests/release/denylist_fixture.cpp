@@ -24,7 +24,8 @@ int main(int argc, char** /*argv*/)
         "test-ephemeral",      "test_ephemeral", "fix_next_ephemeral", "STYX_NETNS_TEST_HOOKS",
         "TestRandom",          "testhooks",      "styx_test_hooks",    "EphemeralRandom",
         "DeterministicRandom", "styx_testing",   "fault_point",        "STYX_FAULT_POINTS",
-        "arm_faults",          "test-fail-call", "test-wedge",
+        "arm_faults",          "test-fail-call", "test-wedge",         "null_aead",
+        "test-null-aead",
     };
     // Print only when asked (never, in the test), so every entry is used.
     if (argc > 5) {

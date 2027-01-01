@@ -50,7 +50,9 @@ styx_add_test_executable(styx_session_test
     session/memlock_test.cpp
     session/pipeline_test.cpp
     session/install_gate_test.cpp
+    session/prefix_trie_test.cpp
     session/rate_limiter_test.cpp
+    session/runtime_peers_test.cpp
     session/reconnect_test.cpp
     session/replay_test.cpp
     session/sessions_test.cpp
@@ -109,6 +111,20 @@ styx_target_defaults(styx_lifecycle_trace_dump)
 target_link_libraries(styx_lifecycle_trace_dump PRIVATE styx::lifecycle)
 add_test(NAME LifecycleDifferential
     COMMAND sh -c "$<TARGET_FILE:styx_lifecycle_trace_dump> 1 300 lifecycle-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/lifecycle-model/replay.py lifecycle-traces.txt"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Feature 6 §9: the path MTU automaton, scripted and on simulated paths, and
+# its differential test against tools/pmtu-model.
+styx_add_test_executable(styx_pmtu_test pmtu/automaton_test.cpp pmtu/vectors_test.cpp)
+target_link_libraries(styx_pmtu_test PRIVATE styx::pmtu styx::io)
+target_include_directories(styx_pmtu_test SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/tests/vectors/pmtu/generated")
+add_test(NAME PmtuModel.VectorFreshness
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/pmtu-model/gen_vectors.py --check)
+add_executable(styx_pmtu_trace_dump pmtu/trace_dump.cpp)
+styx_target_defaults(styx_pmtu_trace_dump)
+target_link_libraries(styx_pmtu_trace_dump PRIVATE styx::pmtu)
+add_test(NAME PmtuDifferential
+    COMMAND sh -c "$<TARGET_FILE:styx_pmtu_trace_dump> 1 2000 pmtu-traces.txt && ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/pmtu-model/replay.py pmtu-traces.txt"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # §11.1's full runs, 10^6 randomized traces and the explorer at depth 40
@@ -180,11 +196,14 @@ target_include_directories(styx_io_test SYSTEM PRIVATE
 styx_add_test_executable(styx_engine_test
     engine/args_test.cpp
     engine/config_test.cpp
+    engine/inflight_table_test.cpp
     engine/lifecycle_driver_test.cpp
+    engine/path_driver_test.cpp
     engine/liveness_test.cpp
     engine/shared_test.cpp
     engine/systemd_unit_test.cpp
-    engine/wake_test.cpp)
+    engine/wake_test.cpp
+    engine/ws_deque_test.cpp)
 target_link_libraries(styx_engine_test PRIVATE styx::engine styx::testing)
 target_compile_definitions(styx_engine_test PRIVATE STYX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
@@ -251,6 +270,9 @@ add_subdirectory(release)
 if(TARGET styx_engine_faults)
     styx_add_test_executable(styx_engine_faults_test engine/epoch_cancel_test.cpp)
     target_link_libraries(styx_engine_faults_test PRIVATE styx_engine_faults)
+    # Feature 5 E1: the null AEAD exists only in the fault-point copy of styx::session.
+    styx_add_test_executable(styx_session_faults_test session/null_aead_test.cpp)
+    target_link_libraries(styx_session_faults_test PRIVATE styx_session_faults styx::urcu_memb)
 endif()
 
 # Feature 1 M5: netns interop tools; the tests themselves only with

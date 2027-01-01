@@ -13,6 +13,8 @@
 
 #include "styx/core/types.hpp"
 
+#include <span>
+
 namespace styx::engine {
 
 // The handshake thread's steps, in the order one handshake meets them.
@@ -35,6 +37,27 @@ void worker_fault_point(u32 worker) noexcept;
 // `epoch` is the one the step acts under (the request's, the initiation's,
 // the result's), or 0 where there is none.
 void handshake_fault_point(HandshakeStep step, u32 peer, u32 epoch) noexcept;
+// Feature 5 §4: StealAlways (J_min = 1, T = 0). Set before the workers start.
+extern bool steal_always; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 5 §11.3: a helper is about to run `peer`'s job, stolen from `owner`. May sleep.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): an owner and a peer
+void steal_fault_point(u32 owner, u32 peer) noexcept;
+// Feature 5 §11.2: `count` packets sealed under keypair `index` from counter `first`.
+void nonce_fault_point(u32 index, u64 first, u32 count) noexcept;
+// Feature 5 §6.3: every this many seconds control removes the last configured
+// peer, or adds it back (0 off). Set before the threads start.
+extern u32 churn_every_s; // NOLINT(*-avoid-non-const-global-variables): test switch
+extern u32 churn_count;   // NOLINT(*-avoid-non-const-global-variables): then it stops
+// Feature 6 check C6: every this many seconds, a §5 hello to each peer (0 off).
+extern u32 hello_every_s; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 6 M2: a fixed, settled E for every peer instead of HIGH (0 off).
+extern u32 fixed_path; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 6 M4: §6's raise interval in seconds instead of 600 (0 off).
+extern u32 pmtu_raise_s; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 3 §8.1: SIGHUP raises PathChanged for every peer.
+extern bool path_change_on_hup; // NOLINT(*-avoid-non-const-global-variables): test switch
+// Feature 5 §11.2 (0060): one packet written to the TUN, in pieces (one GSO write).
+void tun_fault_point(std::span<std::span<u8 const> const> pieces) noexcept;
 #endif
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)

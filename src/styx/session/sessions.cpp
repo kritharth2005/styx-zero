@@ -16,6 +16,10 @@
 #include "styx/session/peer_id.hpp"
 #include "styx/session/rcu.hpp"
 
+#if STYX_FAULT_POINTS
+#include "styx/session/inject.hpp"
+#endif
+
 #include <urcu/urcu-memb.h>
 
 #include <algorithm>
@@ -28,6 +32,11 @@
 #include <vector>
 
 namespace styx::session {
+
+#if STYX_FAULT_POINTS
+bool null_aead = false; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): test switch
+#endif
+
 namespace {
 
 constexpr i64 reject_after_ns = proto::reject_after_time_s * ns_per_s;
@@ -132,8 +141,14 @@ bool SessionTable::set_allowed_ips(PeerId peer, std::span<IpPrefix const> prefix
     if (i >= peers_.size()) {
         return false;
     }
-    peers_[i].allowed.assign(prefixes);
-    return true;
+    allowed_.remove_peer(peer);
+    return std::ranges::all_of(
+        prefixes, [&](IpPrefix const& prefix) { return allowed_.insert(prefix, peer); });
+}
+
+void SessionTable::remove_allowed_ips(PeerId peer)
+{
+    allowed_.remove_peer(peer);
 }
 
 namespace {
@@ -268,30 +283,55 @@ SessionTable::Slots SessionTable::slots(PeerId peer) const noexcept
 SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 mtu,
                                  MonoTime now) noexcept
 {
+    TxBlock const b = reserve(peer, packets.size(), now);
+    if (b.keypair == nullptr) {
+        return SendResult{};
+    }
+    seal(b, packets, mtu);
+    return SendResult{.status = SendStatus::ok, .rekey_wanted = b.rekey_wanted};
+}
+
+TxBlock SessionTable::reserve(PeerId peer, u64 n, MonoTime now) noexcept
+{
     STYX_ASSERT(in_rcu_read_section());
     auto const p = static_cast<usize>(peer);
     STYX_ASSERT(p < peers_.size());
-    SendResult r;
+    TxBlock b;
     u64 const w = peers_[p].slots.load(std::memory_order_acquire);
     Keypair* const k = keypair_of(unpack(w, slot_bits, empty).current);
     if (k == nullptr) {
-        return r; // §4.2: the responder never sends under next
+        return b; // §4.2: the responder never sends under next
     }
     i64 const age = now - k->created;
     if (age >= reject_after_ns) {
-        return r;
+        return b;
     }
-    u64 const n = packets.size();
     // §5: one atomic per batch. This can only overshoot the limit by the
     // batches of threads racing at the limit; reaching it takes 2^64 - 2^13
     // packets, which a keypair that dies at 180 s cannot send (decision 0015).
     u64 const first = k->send_counter.fetch_add(n, std::memory_order_relaxed);
     if (first >= proto::reject_after_messages || n > proto::reject_after_messages - first) {
-        return r; // the whole block must be below REJECT_AFTER_MESSAGES
+        b.at_limit = true; // the whole block must be below REJECT_AFTER_MESSAGES
+        return b;
     }
+    b.keypair = k;
+    b.first = first;
+    // WireGuard's keep_key_fresh (send.c): either side once the next
+    // counter is past REKEY_AFTER_MESSAGES, the initiator once the keypair
+    // is older than REKEY_AFTER_TIME. Both strict (decision 0031).
+    b.rekey_wanted =
+        first + n > proto::rekey_after_messages || (k->we_initiated && age > rekey_after_ns);
+    return b;
+}
+
+void SessionTable::seal(TxBlock const& block, std::span<TxPacket> packets, u32 mtu) noexcept
+{
+    STYX_ASSERT(in_rcu_read_section());
+    Keypair const* const k = block.keypair;
+    STYX_ASSERT(k != nullptr);
     for (usize i = 0; i < packets.size(); ++i) {
         auto& pkt = packets[i];
-        u64 const counter = first + i;
+        u64 const counter = block.first + i;
         usize const len = pkt.inner_len;
         usize const plen = padded_length(len, mtu);
         // The caller's buffer contract (§5); a violation is a bug, not input.
@@ -302,20 +342,20 @@ SendResult SessionTable::encrypt(PeerId peer, std::span<TxPacket> packets, u32 m
         store_le(buf, 0, static_cast<u8>(proto::MessageType::data), 4);
         store_le(buf, 4, k->remote_index, 4);
         store_le(buf, 8, counter, 8);
-        crypto::aead_encrypt(k->send_key, counter, {}, buf.subspan(header, plen),
-                             buf.subspan(header + plen).first<tag_size>());
+#if STYX_FAULT_POINTS
+        if (null_aead) {
+            std::ranges::fill(buf.subspan(header + plen).first<tag_size>(), u8{0});
+        } else
+#endif
+        {
+            crypto::aead_encrypt(k->send_key, counter, {}, buf.subspan(header, plen),
+                                 buf.subspan(header + plen).first<tag_size>());
+        }
         pkt.wire_len = static_cast<u32>(header + plen + tag_size);
     }
-    r.status = SendStatus::ok;
-    // WireGuard's keep_key_fresh (send.c): either side once the next
-    // counter is past REKEY_AFTER_MESSAGES, the initiator once the keypair
-    // is older than REKEY_AFTER_TIME. Both strict (decision 0031).
-    r.rekey_wanted =
-        first + n > proto::rekey_after_messages || (k->we_initiated && age > rekey_after_ns);
-    return r;
 }
 
-std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, MonoTime now) noexcept
+std::expected<RxPacket, RxDrop> SessionTable::prepare(std::span<u8> datagram, MonoTime now) noexcept
 {
     STYX_ASSERT(in_rcu_read_section());
     // Step 2: a type-4 message of at least 32 bytes (the generated validator).
@@ -342,12 +382,33 @@ std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, Mo
     if (!k->replay.may_accept(counter)) {
         return std::unexpected(RxDrop::replay);
     }
+    return RxPacket{.keypair = k,
+                    .counter = counter,
+                    .plaintext = datagram.subspan(header, datagram.size() - header - tag_size)};
+}
+
+bool SessionTable::open(RxPacket const& packet) noexcept
+{
+    STYX_ASSERT(in_rcu_read_section());
     // Step 6: in place; a failure leaves the buffer unchanged (decision 0010).
-    auto const body = datagram.subspan(header, datagram.size() - header - tag_size);
-    if (!crypto::aead_decrypt(k->recv_key, counter, {}, body, datagram.last<tag_size>())) {
+    auto const body = packet.plaintext;
+    auto const tag = std::span<u8>(body.data(), body.size() + tag_size).last<tag_size>();
+#if STYX_FAULT_POINTS
+    if (null_aead) {
+        return std::ranges::all_of(tag, [](u8 b) { return b == 0; });
+    }
+#endif
+    return crypto::aead_decrypt(packet.keypair->recv_key, packet.counter, {}, body, tag)
+        .has_value();
+}
+
+std::expected<RxPacket, RxDrop> SessionTable::decrypt(std::span<u8> datagram, MonoTime now) noexcept
+{
+    auto rx = prepare(datagram, now);
+    if (rx && !open(*rx)) {
         return std::unexpected(RxDrop::auth_failed);
     }
-    return RxPacket{.keypair = k, .counter = counter, .plaintext = body};
+    return rx;
 }
 
 CommitResult SessionTable::commit(RxPacket const& packet, MonoTime now) noexcept
@@ -375,14 +436,20 @@ CommitResult SessionTable::commit(RxPacket const& packet, MonoTime now) noexcept
         r.kind = CommitKind::keepalive;
         return r;
     }
+    // Feature 6 §5: no source address, so no allowed-IPs check.
+    if (packet.plaintext[0] == proto::ctl_marker) {
+        r.kind = CommitKind::control;
+        r.packet = packet.plaintext;
+        return r;
+    }
     // §1.5: the inner packet's own length; the padding is dropped.
     auto const inner = proto::InnerPacketView::parse(packet.plaintext);
     if (!inner) {
         r.reason = RxDrop::bad_inner_packet;
         return r;
     }
-    // Step 12: cryptokey routing checks the inner *source*.
-    if (!peers_[static_cast<usize>(k->peer)].allowed.contains(inner->family(), inner->source())) {
+    // Step 12: cryptokey routing checks the inner *source* (§6.2: its best match is this peer).
+    if (allowed_.lookup(inner->family(), inner->source()) != k->peer) {
         r.reason = RxDrop::not_allowed;
         return r;
     }

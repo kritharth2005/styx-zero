@@ -32,6 +32,20 @@ u16 partial_pseudo(std::span<u8 const> ip, InnerHeaders const& h, usize l4_len) 
     return static_cast<u16>(~csum_fold(pseudo_header_sum(csum_scalar(), ip, h, l4_len)));
 }
 
+// Whether two runs of whole 32-bit words (TCP options) are equal.
+bool same_words(std::span<u8 const> a, std::span<u8 const> b) noexcept
+{
+    u32 diff = 0;
+    for (usize i = 0; i + 4 <= a.size(); i += 4) {
+        u32 x = 0;
+        u32 y = 0;
+        std::memcpy(&x, a.subspan(i, 4).data(), 4);
+        std::memcpy(&y, b.subspan(i, 4).data(), 4);
+        diff |= x ^ y;
+    }
+    return diff == 0;
+}
+
 u8 gso_type_of(InnerHeaders const& h) noexcept
 {
     if (h.l4 == ip_proto::udp) {
@@ -62,7 +76,8 @@ Coalescer::FlowKey Coalescer::key_of(std::span<u8 const> p, InnerHeaders const& 
     return k;
 }
 
-bool Coalescer::candidate(std::span<u8 const> p, InnerHeaders const& h) const noexcept
+[[gnu::always_inline]] inline bool Coalescer::candidate(std::span<u8 const> p,
+                                                        InnerHeaders const& h) const noexcept
 {
     if (h.payload_len() == 0) {
         return false;
@@ -80,8 +95,8 @@ bool Coalescer::candidate(std::span<u8 const> p, InnerHeaders const& h) const no
     return false;
 }
 
-bool Coalescer::can_merge(Entry const& e, std::span<u8 const> p,
-                          InnerHeaders const& h) const noexcept
+[[gnu::always_inline]] inline bool Coalescer::can_merge(Entry const& e, std::span<u8 const> p,
+                                                        InnerHeaders const& h) const noexcept
 {
     usize const pl = h.payload_len();
     if (e.closed || e.count >= cfg_.max_segments || e.ip_len + pl > cfg_.max_bytes ||
@@ -111,7 +126,7 @@ bool Coalescer::can_merge(Entry const& e, std::span<u8 const> p,
             p.subspan(h.l4_offset() + tcp_min_header, h.l4_header_len - tcp_min_header);
         auto const eopts =
             q.subspan(e.h.l4_offset() + tcp_min_header, e.h.l4_header_len - tcp_min_header);
-        if (!std::ranges::equal(opts, eopts)) {
+        if (!same_words(opts, eopts)) {
             return false;
         }
         if (load_be32(p, h.l4_offset() + off::tcp_acknowledgement) != e.ack ||
@@ -173,7 +188,8 @@ Coalescer::Entry* Coalescer::insert(FlowKey const& k, u64 hash, CoalescerSink& s
 }
 
 // Whether `p` is in the flow whose head `e` holds (addresses, ports).
-bool Coalescer::same_flow(Entry const& e, std::span<u8 const> p, InnerHeaders const& h) noexcept
+[[gnu::always_inline]] inline bool Coalescer::same_flow(Entry const& e, std::span<u8 const> p,
+                                                        InnerHeaders const& h) noexcept
 {
     if (e.h.family != h.family || e.h.l4 != h.l4 || e.h.ip_header_len != h.ip_header_len) {
         return false;
@@ -238,7 +254,8 @@ void Coalescer::offer(std::span<u8> packet, InnerHeaders const& h, CoalescerSink
     offer_slow(packet, h, sink);
 }
 
-void Coalescer::append(Entry& e, std::span<u8> packet, InnerHeaders const& h) noexcept
+[[gnu::always_inline]] inline void Coalescer::append(Entry& e, std::span<u8> packet,
+                                                     InnerHeaders const& h) noexcept
 {
     usize const pl = h.payload_len();
     e.tails.at(e.count - 1) = std::span<u8 const>(packet).subspan(h.payload_offset(), pl);
@@ -336,6 +353,9 @@ void Coalescer::write_entry(Entry& e, CoalescerSink& sink) noexcept
 
 void Coalescer::flush(CoalescerSink& sink) noexcept
 {
+    if (used_ == 0) {
+        return; // no entry since the last flush: a helper's wakeups flush often (0059)
+    }
     std::array<Entry*, table_size> order{};
     usize n = 0;
     for (Entry& e : table_) {

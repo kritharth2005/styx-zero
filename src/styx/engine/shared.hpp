@@ -1,8 +1,8 @@
 #pragma once
 
 // State the engine's threads share (feature 2 §1, §2, §7): the messages on
-// the rings between threads, the peer table, each thread's counters and
-// heartbeat, and the allowed-IPs lookup of the send path.
+// the rings between threads, the peer table, and each thread's counters and
+// heartbeat.
 //
 // Every mutable field names its writer. Fields written by more than one
 // thread, or read by others while one writes, sit on cache lines of their
@@ -101,6 +101,7 @@ enum class HandshakeEvent : u8 {
     cookie_stored,     // the peer answered us with a cookie
     seen,              // an authenticated handshake message that completed nothing
     dropped,           // a handshake message failed a check (`detail`: DropReason)
+    peer_added,        // Feature 5 §6.3: add_peer done; `detail` 1 if the key was refused
 };
 enum class InitiationFailure : u8 {
     no_endpoint, // feature 3 HandshakeFailed(no_endpoint)
@@ -127,8 +128,10 @@ enum class RequestKind : u8 {
     zero_slots,   // ZeroKeys{slots}: retire every keypair slot
     zero_pending, // ZeroKeys{pending}: destroy the pending initiation
     disable,      // both
+    add_peer,     // Feature 5 §6.3: add the peer staged at its slot
+    remove_peer,  // remove it: wipe its handshake secrets, retire its keypairs
 };
-inline constexpr usize request_kinds = 4;
+inline constexpr usize request_kinds = 6;
 struct HandshakeRequest {
     RequestKind kind = RequestKind::initiate;
     u32 peer = 0;
@@ -147,12 +150,15 @@ enum class WorkerEventKind : u8 {
     promoted,         // a responder keypair was confirmed by the peer's first data
     pool_exhausted,   // a source was paused for want of buffers
     activity,         // feature 3 §6.2: this worker took a wake bit (`detail`)
+    ctl,              // Feature 6 §5: a valid message; `detail` its CtlKind
 };
 enum class WantReason : u8 { staged, rekey_on_send, rekey_on_receive };
 struct WorkerEvent {
     WorkerEventKind kind = WorkerEventKind::handshake_wanted;
     u8 detail = 0;
+    u16 size = 0; // ctl
     u32 peer = 0;
+    u64 token = 0; // ctl
 };
 
 // --- the peer table (§7) ---------------------------------------------------
@@ -188,10 +194,22 @@ struct alignas(rt::cache_line) PeerControl {
     std::atomic<u32> initiate_epoch{0}; // the epoch of the latest initiate wanted
     std::atomic<u32> staged_gen{0};     // bumped to purge staged packets (§6.5)
     std::atomic<u8> enabled{0};         // 0: workers drop, the handshake thread refuses
+    std::atomic<u8> removed{0};         // Feature 5 §6.3: purged staged packets count as removed
     // request_bit(kind) set while a request of that kind is queued: set by
     // control, cleared by the handshake thread as it takes the request.
     std::atomic<u8> queued{0};
+    // Feature 6 §3.3: E | probing << 16, written by control, read by stage 1;
+    // 0 until set: the TUN MTU.
+    std::atomic<u32> path{0};
 };
+
+inline constexpr u32 path_probing = 1U << 16;
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at its calls
+[[nodiscard]] inline u32 path_e(u32 path, u32 tun_mtu) noexcept
+{
+    u32 const e = path & (path_probing - 1);
+    return e == 0 || e > tun_mtu ? tun_mtu : e;
+}
 
 // A tick that reads as "never" (older than 2^30 ticks) for the next 2^30
 // ticks (about 52 days) after `now`.
@@ -222,6 +240,7 @@ public:
         // always-on probe interval.
         lifecycle::Intent intent = lifecycle::Intent::on_demand;
         u16 probe_after_s = lifecycle::default_probe_after_s;
+        bool path_mtu = true; // Feature 6 §7: PathMtu = auto
     };
 
     // Sized once, before any thread starts.
@@ -235,7 +254,8 @@ public:
     {
         return immutable_[index(p)];
     }
-    // Control only, before the peer is published (before threads start).
+    // Control only, before the peer is published (before threads start, or
+    // a run-time slot no thread can reach, Feature 5 §6.3).
     [[nodiscard]] Immutable& configure(PeerId p) noexcept { return immutable_[index(p)]; }
 
     // Writer: the owner worker (roaming rule, §6.1 step 10); control only
@@ -246,6 +266,8 @@ public:
     [[nodiscard]] PeerControl& control(PeerId p) const noexcept { return control_[index(p)]; }
     // Sets every activity tick to never_tick(now). Before threads start.
     void clear_activity(MonoTime now) noexcept;
+    // The same for one peer slot no thread can reach (Feature 5 §6.3).
+    void clear_activity(PeerId p, MonoTime now) noexcept;
 
     // §3.3: the owner worker of a peer, and whether a local index steers to
     // it. The BPF program sends index i to member (i & 0xff) % W.
@@ -326,7 +348,8 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter no_endpoint;
     Counter staged;
     Counter staged_dropped;
-    Counter disabled_drop; // feature 3 §6.6: a packet for a disabled peer
+    Counter staged_dropped_removed; // Feature 5 §6.3: staged for a peer since removed
+    Counter disabled_drop;          // feature 3 §6.6: a packet for a disabled peer
     Counter udp_send_error;
     Counter tun_write_drop;
     Counter pool_exhausted;
@@ -345,6 +368,27 @@ struct alignas(rt::cache_line) WorkerCounters {
     Counter tun_writes;           // TUN writes with the virtio-net header
     Counter tun_coalesced;        // of those, writes that carried merged packets
     Counter pool_large_exhausted; // a pause or drop for want of Large buffers
+    // Feature 5 §9.
+    Counter jobs_inline;             // receive jobs this worker ran for its own peers
+    Counter jobs_offloaded;          // its receive jobs that a helper ran
+    Counter jobs_stolen;             // jobs this worker ran for another owner
+    Counter steal_attempts_empty;    // a steal pass that found every deque empty
+    Counter inflight_full;           // stage 1 waited for a free slot (backpressure)
+    Counter inflight_peer_full;      // a packet dropped: its peer held its share of slots (0058)
+    Counter tx_inflight_peer_full;   // the same on send (0060)
+    Counter doorbells_rung;          // helpers woken for a backlog
+    Counter tx_jobs_inline;          // send jobs this worker sealed itself (M3)
+    Counter tx_jobs_offloaded;       // its send jobs that a helper sealed
+    Counter nonce_block_limit_stage; // §5.2: a counter block refused at REJECT_AFTER_MESSAGES
+    Counter push_passes;             // 0064: passes under load, jobs left to helpers
+    Counter stuck_takebacks;         // 0064: jobs taken back, no steal since the last pass
+    // Feature 6 §8.
+    Counter tx_recut_tcp;           // TCP super-packets re-cut to segments that fit E
+    Counter ptb_sent;               // ICMP "packet too big" written to the TUN
+    Counter ptb_limited;            // ... not written: over the rate limit
+    Counter tx_over_mtu_dropped;    // inner packets over E dropped (§4)
+    Counter tx_over_mtu_fragmented; // inner packets over E sent whole
+    Counter ctl_rx_bad;             // §5 messages the validator rejected
 };
 
 // One thread's liveness (§8.2, §8.3), written by that thread only.
@@ -366,28 +410,6 @@ struct alignas(rt::cache_line) Heartbeat {
 // from the worker's counters.
 struct alignas(rt::cache_line) SocketDrops {
     Counter total; // since the socket was opened
-};
-
-// --- the send path's allowed-IPs lookup -------------------------------------
-
-// Longest-prefix match of a destination over every peer's allowed IPs.
-// Interim (§9): a linear scan of prefixes sorted longest first, which is
-// cheap for the few peers of this feature; Feature 5's peer index replaces
-// it. Immutable after startup, read by every worker.
-class RouteTable {
-public:
-    void add(session::IpPrefix const& prefix, PeerId peer);
-    void finish(); // sorts; call once, before threads start
-
-    [[nodiscard]] std::optional<PeerId> lookup(proto::IpFamily family,
-                                               std::span<u8 const> destination) const noexcept;
-
-private:
-    struct Route {
-        session::IpPrefix prefix;
-        PeerId peer{};
-    };
-    std::vector<Route> routes_;
 };
 
 } // namespace styx::engine

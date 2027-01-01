@@ -1,21 +1,15 @@
 #pragma once
 
-// Allowed IPs (feature 1 §6.1 step 12): per peer, the inner source addresses
-// it may send from. In this feature a per-peer list of prefixes with a
-// linear match, behind this interface; a later feature replaces it with a
-// shared trie (§6.1).
-//
-// Fixed after configuration: the data path only reads it.
+// An allowed-IPs prefix (feature 1 §6.1 step 12). Feature 5 §6.2 keeps every
+// peer's prefixes in one PrefixTrie (prefix_trie.hpp).
 
 #include "styx/core/types.hpp"
 #include "styx/proto/messages.hpp"
 
-#include <algorithm>
 #include <array>
 #include <optional>
 #include <span>
 #include <string_view>
-#include <vector>
 
 namespace styx::session {
 
@@ -30,23 +24,6 @@ struct IpPrefix {
     [[nodiscard]] static std::optional<IpPrefix> parse(std::string_view text) noexcept;
 
     [[nodiscard]] bool contains(proto::IpFamily f, std::span<u8 const> addr) const noexcept;
-};
-
-class AllowedIps {
-public:
-    void assign(std::span<IpPrefix const> prefixes)
-    {
-        prefixes_.assign(prefixes.begin(), prefixes.end());
-    }
-
-    [[nodiscard]] bool contains(proto::IpFamily f, std::span<u8 const> addr) const noexcept
-    {
-        return std::ranges::any_of(prefixes_,
-                                   [&](IpPrefix const& p) { return p.contains(f, addr); });
-    }
-
-private:
-    std::vector<IpPrefix> prefixes_; // set at configuration, never on the data path
 };
 
 } // namespace styx::session

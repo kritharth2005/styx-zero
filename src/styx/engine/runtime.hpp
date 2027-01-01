@@ -6,7 +6,9 @@
 
 #include "styx/core/types.hpp"
 #include "styx/engine/config.hpp"
+#include "styx/engine/rx_pipeline.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/tx_pipeline.hpp"
 #include "styx/os/fd.hpp"
 #include "styx/os/udp.hpp"
 #include "styx/rt/doorbell.hpp"
@@ -51,6 +53,8 @@ struct WorkerSlot {
     WorkerCounters counters;          // written by the worker
     Heartbeat heartbeat;              // written by the worker
     SocketDrops socket_drops;         // written by control (decision 0028)
+    RxPipe rx;                        // Feature 5: the owner's receive jobs, shared with helpers
+    TxPipe tx;                        // and its send jobs
 };
 
 // Feature 4 §2.3: what the kernel accepted at startup. Set before the
@@ -68,8 +72,9 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     std::string interface_name;
     u32 workers = 1;
     u32 mtu = default_mtu;
+    u32 fwmark = 0; // Feature 6: route lookups for the link MTU use it
     u32 pool_small = 1024;
-    u32 pool_large = 128;
+    u32 pool_large = 256;
     IoCapabilities io;
 
     // Feature 1's state. sessions and handshake refer to indices and rng.
@@ -81,7 +86,9 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
 
     std::unique_ptr<PeerTable> peers;
     usize configured_peers = 0; // the first configured_peers of `peers`
-    RouteTable routes;
+#if STYX_FAULT_POINTS
+    std::optional<PeerConfig> churn_peer; // the last peer's config, for churn_every_s
+#endif
     // Feature 3 §6.4: the handshake engine's install gate. Its
     // initiated_epoch array is the handshake thread's.
     InstallGateState gate;
@@ -99,6 +106,9 @@ struct Runtime { // NOLINT(clang-analyzer-optin.performance.Padding): one per pr
     // Set by control on SIGTERM/SIGINT; every thread checks it after each
     // wakeup (control rings every doorbell after setting it).
     std::atomic<bool> stopping{false};
+
+    // 0064: helpers pulling jobs until the deques are empty.
+    alignas(64) std::atomic<u32> pulling{0};
 
     // Startup latch (§8.1 step 9): each thread adds 1 when it is ready (or
     // sets `start_failed`), then rings the control doorbell.

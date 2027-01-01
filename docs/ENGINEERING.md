@@ -28,7 +28,7 @@ and later features are not built ahead of the current one.
 | 2 | Engine runtime skeleton: threads, timer wheel, buffer pool, receive steering, crash-only startup, release audit | done ([spec](features/02-engine-runtime-skeleton.md)) |
 | 3 | Peer lifecycle and timers: connect, rekey, retry, keepalive, dead-peer detection, cancellation, roaming | done ([spec](features/03-peer-lifecycle-and-timers.md)) |
 | 4 | Data-plane I/O: TUN offloads, UDP GSO/GRO, segmenter and coalescer, socket buffers, drop accounting | done ([spec](features/04-data-plane-io.md)) |
-| 5 | Parallel crypto pipeline and peer index | not designed yet |
+| 5 | Parallel crypto pipeline and peer index: work stealing, per-peer ordered completion, index table, allowed-IPs trie, run-time peers | current ([spec](features/05-crypto-pipeline-and-peer-index.md)) |
 | 6 | MTU and path MTU discovery | not designed yet |
 | 7 | Kill switch, routing and DNS | not designed yet |
 | 8 | Desired state, persistence and recovery | not designed yet |
@@ -144,6 +144,10 @@ cost it removes.
   tests.
 - Allowed for features 3 and 4: nothing new. Their reference models use the
   Python 3 standard library only.
+- Allowed for feature 5: nothing new in engine code. Tests and benchmarks
+  may use GenMC (model checking of the new lock-free structures), and the
+  benchmark may build wireguard-go and BoringTun at pinned versions; none
+  of these link into `styx-engine`.
 
 ## Testing
 

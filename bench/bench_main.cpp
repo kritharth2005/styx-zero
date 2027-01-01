@@ -30,6 +30,8 @@
 #include "styx/core/types.hpp"
 #include "styx/crypto/aead.hpp"
 #include "styx/crypto/secret.hpp"
+#include "styx/engine/inflight_table.hpp"
+#include "styx/engine/ws_deque.hpp"
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
@@ -741,6 +743,32 @@ void bench_io_segment_coalesce(Cycles const& cyc)
             asm volatile("" : : "r"(sink.writes) : "memory");
         },
         cyc));
+    // The receive path's inner parse: in full per packet, and once per run (0057).
+    g_rows.push_back(measure(
+        "io/parse_inner/tcp4_47", rounds * segments, double{mss},
+        [&] {
+            usize ok = 0;
+            for (usize r = 0; r < rounds; ++r) {
+                for (usize i = 0; i < segments; ++i) {
+                    ok += io::parse_inner(pkts[i]).has_value() ? 1U : 0U;
+                }
+            }
+            asm volatile("" : : "r"(ok) : "memory");
+        },
+        cyc));
+    io::InnerRun const run = io::run_of(pkts[0], hs[0]);
+    g_rows.push_back(measure(
+        "io/parse_in_run/tcp4_47", rounds * segments, double{mss},
+        [&] {
+            usize ok = 0;
+            for (usize r = 0; r < rounds; ++r) {
+                for (usize i = 0; i < segments; ++i) {
+                    ok += io::parse_in_run(pkts[i], run).has_value() ? 1U : 0U;
+                }
+            }
+            asm volatile("" : : "r"(ok) : "memory");
+        },
+        cyc));
 }
 
 void bench_tx(Cycles const& cyc)
@@ -937,6 +965,61 @@ void bench_handshake(Cycles const& cyc)
 // --- feature 2 runtime primitives (§14) -------------------------------------
 
 // A HandshakeJob-sized element (§2: 256 bytes), for the MPSC cases.
+// Feature 5 M1: the pipeline structures on one thread, all lines in L1: the
+// floor under a hand-off. Contended numbers come with the pipeline (M2).
+void bench_engine_pipeline(Cycles const& cyc)
+{
+    constexpr usize ops = 4096;
+    auto dq = must(engine::WsDeque<u32>::create(64));
+    g_rows.push_back(measure(
+        "engine/deque-push-take", ops, 0,
+        [&] {
+            u32 v = 0;
+            for (usize i = 0; i < ops; ++i) {
+                (void)dq.push(static_cast<u32>(i));
+                v += dq.take().value_or(0);
+            }
+            asm volatile("" : : "r"(v) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "owner push + take (seq_cst store)";
+    g_rows.push_back(measure(
+        "engine/deque-push-steal", ops, 0,
+        [&] {
+            u32 v = 0;
+            for (usize i = 0; i < ops; ++i) {
+                u32 out = 0;
+                (void)dq.push(static_cast<u32>(i));
+                (void)dq.steal(out);
+                v += out;
+            }
+            asm volatile("" : : "r"(v) : "memory");
+        },
+        cyc));
+    g_rows.back().note = "push + uncontended steal (CAS)";
+    // 16 jobs over 4 peers: open, complete, retire; per job.
+    engine::InflightTable<u64> table;
+    constexpr usize slots = engine::InflightTable<u64>::capacity;
+    std::array<engine::InflightTable<u64>::SlotId, slots> ids{};
+    g_rows.push_back(measure(
+        "engine/inflight-open-retire", ops, 0,
+        [&] {
+            u64 sum = 0;
+            for (usize r = 0; r < ops / slots; ++r) {
+                for (usize i = 0; i < slots; ++i) {
+                    ids.at(i) = must(table.open(static_cast<u32>(i % 4), u64{i}));
+                }
+                for (usize i = slots; i > 0; --i) {
+                    table.complete(ids.at(i - 1));
+                }
+                (void)table.retire([&](auto, u64 job) { sum += job; });
+            }
+            asm volatile("" : : "r"(sum) : "memory");
+        },
+        cyc));
+    g_rows.back().note = std::format("open + complete + retire, {} slots, 4 peers", slots);
+}
+
 struct alignas(64) Job256 {
     std::array<u8, 256> bytes;
 };
@@ -1553,6 +1636,7 @@ namespace {
 int run(std::span<char* const> args)
 {
     bool csv = false;
+    std::string_view only;
     int cpu = sched_getcpu();
     for (usize i = 1; i < args.size(); ++i) {
         std::string_view const a = args[i];
@@ -1561,6 +1645,8 @@ int run(std::span<char* const> args)
             g_reps = 3;
         } else if (a == "--csv") {
             csv = true;
+        } else if (a == "--only" && i + 1 < args.size()) {
+            only = args[++i];
         } else if (a == "--cpu" && i + 1 < args.size()) {
             std::string_view const v = args[++i];
             if (std::from_chars(std::to_address(v.begin()), std::to_address(v.end()), cpu).ec !=
@@ -1569,7 +1655,8 @@ int run(std::span<char* const> args)
                 return 2;
             }
         } else {
-            out(stderr, std::format("usage: {} [--quick] [--cpu N] [--csv]\n", args[0]));
+            out(stderr,
+                std::format("usage: {} [--quick] [--cpu N] [--csv] [--only GROUP]\n", args[0]));
             return 2;
         }
     }
@@ -1611,23 +1698,46 @@ int run(std::span<char* const> args)
     RcuThread const rcu;
     Cycles const cyc;
     print_header(cpu, cyc);
-    bench_aead(cyc);
-    bench_io_csum(cyc);
-    bench_io_segment_coalesce(cyc);
-    bench_rx(cyc);
-    bench_tx(cyc);
-    bench_handshake(cyc);
-    bench_rt_spsc(cyc);
-    bench_rt_mpsc(cyc);
-    bench_rt_pool(cyc);
-    bench_rt_seqlock(cyc);
-    bench_rt_clock(cyc);
-    bench_rt_timer(cyc);
-    bench_lifecycle_step(cyc);
-    bench_tx_mt(); // from here on: cases that start other threads
-    bench_rt_spsc_mt();
-    bench_rt_mpsc_mt();
-    bench_rt_shared_counter_mt();
+    // --only GROUP runs one group (aead, io, rx, tx, handshake, rt, engine, lifecycle, mt).
+    auto const on = [&](std::string_view g) {
+        return only.empty() || only == g;
+    };
+    if (on("aead")) {
+        bench_aead(cyc);
+    }
+    if (on("io")) {
+        bench_io_csum(cyc);
+        bench_io_segment_coalesce(cyc);
+    }
+    if (on("rx")) {
+        bench_rx(cyc);
+    }
+    if (on("tx")) {
+        bench_tx(cyc);
+    }
+    if (on("handshake")) {
+        bench_handshake(cyc);
+    }
+    if (on("rt")) {
+        bench_rt_spsc(cyc);
+        bench_rt_mpsc(cyc);
+        bench_rt_pool(cyc);
+        bench_rt_seqlock(cyc);
+        bench_rt_clock(cyc);
+        bench_rt_timer(cyc);
+    }
+    if (on("engine")) {
+        bench_engine_pipeline(cyc);
+    }
+    if (on("lifecycle")) {
+        bench_lifecycle_step(cyc);
+    }
+    if (on("mt")) {
+        bench_tx_mt(); // from here on: cases that start other threads
+        bench_rt_spsc_mt();
+        bench_rt_mpsc_mt();
+        bench_rt_shared_counter_mt();
+    }
     print_rows(csv);
 
     // The single-thread hot-path rows must not allocate (invariant 9).

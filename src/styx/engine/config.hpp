@@ -38,6 +38,7 @@ struct PeerConfig {
     lifecycle::Intent intent = lifecycle::Intent::on_demand;
     u16 probe_after_s = lifecycle::default_probe_after_s; // always-on only; 0: off
     bool roam = true;
+    bool path_mtu = true; // Feature 6 §7: PathMtu = auto (Assumption)
 };
 
 inline constexpr u32 default_socket_buffer = 4U << 20; // Feature 4 A4, per worker socket
@@ -53,7 +54,7 @@ struct EngineConfig {
     u32 mtu = default_mtu;
     u32 workers = 1;      // A3: 1 to 64
     u32 max_peers = 64;   // peer arrays are sized from it (§7)
-    u32 pool_large = 128; // Feature 4 A5
+    u32 pool_large = 256; // Feature 5 §8 (was 128, Feature 4 A5)
     u32 pool_small = 1024;
     u32 socket_recv_buffer = default_socket_buffer;
     u32 socket_send_buffer = default_socket_buffer;

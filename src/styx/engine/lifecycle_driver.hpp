@@ -50,6 +50,10 @@ public:
     [[nodiscard]] virtual lifecycle::Keys keys(PeerId peer, MonoTime now) noexcept = 0;
     // Fill from the system random source (§5; invariant 11).
     virtual void fill_random(std::span<u8> out) noexcept = 0;
+    // §10: a transition event was emitted (Feature 6 starts probing on Up).
+    virtual void on_transition(PeerId /*peer*/, lifecycle::Event /*e*/, MonoTime /*now*/) noexcept
+    {
+    }
 };
 
 // §10: the last 1,024 transition events, the oldest overwritten first.
@@ -89,6 +93,10 @@ public:
     // §8.3: every configured peer (the first `count`) gets its configured
     // intent. Before this, every peer is Disabled.
     void start(usize count, MonoTime now) noexcept;
+    // Feature 5 §6.3: a peer added at run time takes its slot's configuration
+    // and intent. Its state (and so its epoch) carries on from any earlier
+    // peer in the slot, so a stale result for that one stays stale.
+    void configure(PeerId peer, MonoTime now) noexcept;
 
     void on_handshake_result(HandshakeResult const& r, MonoTime now) noexcept;
     void on_worker_event(WorkerEvent const& e, MonoTime now) noexcept;
@@ -103,6 +111,9 @@ public:
     lifecycle::PeerStatus set_intent(PeerId peer, lifecycle::Intent intent, MonoTime now) noexcept;
     [[nodiscard]] lifecycle::PeerStatus status(PeerId peer, MonoTime now) noexcept;
     void kick(PeerId peer, lifecycle::KickReason why, MonoTime now) noexcept;
+    // Feature 3 §8.1, §8.2: a resume or a path change for every enabled
+    // peer, sweep_batch now and the same per wheel tick after.
+    void fan_out(bool path_changed, MonoTime now) noexcept;
 
     [[nodiscard]] TransitionLog const& transitions() const noexcept { return log_; }
     [[nodiscard]] u64 counter(lifecycle::CounterId c) const noexcept
@@ -124,6 +135,9 @@ private:
         PeerId id{};
         lifecycle::State s{};
         MonoTime armed = lifecycle::never;
+        WakeSeen seen{}; // the ticks the last evaluation read
+        WakeSeen held{}; // the ticks a sweep last skipped for (0075)
+        bool holding = false;
         rt::Timer timer{&LifecycleDriver::on_timer, this};
     };
     [[nodiscard]] Peer& peer_(PeerId p) noexcept;
@@ -141,6 +155,8 @@ private:
     void queue(Peer& p, RequestKind kind) noexcept;
     void emit(Peer const& p, lifecycle::Event e, lifecycle::Reason r, MonoTime now) noexcept;
     static void on_timer(void* ctx, MonoTime now) noexcept;
+    static void on_fan_out(void* ctx, MonoTime now) noexcept;
+    void fan_out_batch(MonoTime now) noexcept;
     void refill() noexcept;
 
     PeerTable& peers_;
@@ -155,6 +171,9 @@ private:
     std::array<u64, lifecycle_counter_kinds> counters_{};
     u64 sweep_corrections_ = 0;
     u64 keepalives_sent_ = 0;
+    rt::Timer fan_timer_{&LifecycleDriver::on_fan_out, this};
+    usize fan_next_ = 0; // the next peer of a fan-out in progress
+    bool fan_path_ = false;
 };
 
 } // namespace styx::engine

@@ -6,6 +6,8 @@
 #include "styx/os/error.hpp"
 #include "styx/os/fd.hpp"
 
+#include <netinet/in.h>
+
 #include <expected>
 #include <span>
 #include <string_view>
@@ -21,5 +23,11 @@ namespace styx::os {
 // blocking (the kernel queues a single-link reply before send returns).
 [[nodiscard]] std::expected<std::span<u8 const>, Error> get_link(int fd, u32 ifindex,
                                                                  std::span<u8> buf) noexcept;
+
+// Decision 0067: RTM_GETROUTE with RTM_F_FIB_MATCH for `dst` (an IPv6 or
+// v4-mapped address), with `mark` as RTA_MARK (0 is no mark); the reply into
+// `buf`, without blocking.
+[[nodiscard]] std::expected<std::span<u8 const>, Error>
+get_route(int fd, in6_addr const& dst, u32 mark, std::span<u8> buf) noexcept;
 
 } // namespace styx::os

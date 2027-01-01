@@ -67,6 +67,16 @@ constexpr i64 tick_ns = i64{1} << rt::timer_tick_shift;
     return tick_age(now, tick, age) ? time_of_tick(now, tick) : never;
 }
 
+[[nodiscard]] bool edge_moved(u8 wanted, WakeSeen const& was, WakeSeen const& now) noexcept
+{
+    bool const rx =
+        (wanted & lc::wake_rx) != 0 && (now.rx_any != was.rx_any || now.rx_data != was.rx_data);
+    // tx_first alone moved: a send half stored, its tx_data still to come.
+    bool const tx =
+        (wanted & lc::wake_tx) != 0 && (now.tx_data != was.tx_data || now.tx_first != was.tx_first);
+    return rx || tx;
+}
+
 [[nodiscard]] std::string_view event_name(lc::Event e) noexcept
 {
     switch (e) {
@@ -144,6 +154,7 @@ LifecycleDriver::LifecycleDriver(PeerTable& peers, rt::TimerWheel& wheel, Driver
 
 LifecycleDriver::~LifecycleDriver()
 {
+    wheel_.cancel(fan_timer_);
     for (usize i = 0; i < peers_.size(); ++i) {
         wheel_.cancel(state_[i].timer);
     }
@@ -176,14 +187,23 @@ void LifecycleDriver::start(usize count, MonoTime now) noexcept
     STYX_ASSERT(count <= peers_.size());
     configured_ = count;
     for (usize i = 0; i < count; ++i) {
-        PeerId const id{static_cast<u32>(i)};
-        PeerTable::Immutable const& im = peers_.immutable(id);
-        Peer& p = peer_(id);
-        p.s.config = lc::Config{.persistent_keepalive_s = im.persistent_keepalive_s,
-                                .probe_after_s = im.probe_after_s};
         // §8.3; spreading the first initiations (§8.2) is M3's.
-        (void)set_intent(id, im.intent, now);
+        configure(PeerId{static_cast<u32>(i)}, now);
     }
+}
+
+void LifecycleDriver::configure(PeerId peer, MonoTime now) noexcept
+{
+    configured_ = std::max(configured_, static_cast<usize>(peer) + 1);
+    PeerTable::Immutable const& im = peers_.immutable(peer);
+    Peer& p = peer_(peer);
+    // A re-used slot starts fresh: no backoff or timers from its last peer (§6.3).
+    wheel_.cancel(p.timer);
+    p.s = lc::State{};
+    p.armed = lc::never;
+    p.s.config = lc::Config{.persistent_keepalive_s = im.persistent_keepalive_s,
+                            .probe_after_s = im.probe_after_s};
+    (void)set_intent(peer, im.intent, now);
 }
 
 lc::Observed LifecycleDriver::observe(PeerId peer, MonoTime now, WakeSeen& seen) noexcept
@@ -191,15 +211,13 @@ lc::Observed LifecycleDriver::observe(PeerId peer, MonoTime now, WakeSeen& seen)
     PeerActivity const& a = peers_.activity(peer);
     // seq_cst: the SetWake re-check compares with these (§6.2).
     seen = read_wake_ticks(a);
-    // Stored before tx_data by the worker, which publishes it.
-    u32 const tx_first = a.tx_first_since_rx.load(std::memory_order_relaxed);
     return lc::Observed{
         .endpoint = peers_.endpoint(peer).load().sin6_family != 0,
         .key = io_.keys(peer, now),
         .rx_any = rx_time(now, seen.rx_any),
         .rx_data = rx_time(now, seen.rx_data),
         .tx_data = tx_time(now, seen.tx_data),
-        .tx_first_since_rx = tx_time(now, tx_first),
+        .tx_first_since_rx = tx_time(now, seen.tx_first),
     };
 }
 
@@ -224,13 +242,16 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
             peers_.control(p.id).epoch.store(p.s.epoch, std::memory_order_release);
         }
         u8 const passed = execute(p, before, r, now, seen, src);
+        p.seen = seen;
+        p.holding = false;
         arm(p, r.deadline);
 #ifndef NDEBUG
         // §4.1, in builds with assertions on: a keyed phase has a usable
         // key. (The converse can lag: a keypair installed or promoted by
         // another thread is seen here before its result arrives.)
-        STYX_ASSERT(!(p.s.phase == lc::Phase::established || p.s.phase == lc::Phase::rekeying) ||
-                    o.key.usable);
+        if (p.s.phase == lc::Phase::established || p.s.phase == lc::Phase::rekeying) {
+            STYX_ASSERT(o.key.usable);
+        }
 #endif
         if (passed == 0) {
             return;
@@ -350,6 +371,7 @@ void LifecycleDriver::emit(Peer const& p, lc::Event e, lc::Reason r, MonoTime no
         .seq = 0, .at = now, .peer = static_cast<u32>(p.id), .event = e, .reason = r});
     log_event("lifecycle", {"peer=", Num(static_cast<u32>(p.id)), " event=", event_name(e),
                             " reason=", reason_name(r)});
+    io_.on_transition(p.id, e, now);
 }
 
 void LifecycleDriver::on_handshake_result(HandshakeResult const& r, MonoTime now) noexcept
@@ -393,6 +415,7 @@ void LifecycleDriver::on_handshake_result(HandshakeResult const& r, MonoTime now
     case HandshakeEvent::cookie_reply_sent:
     case HandshakeEvent::cookie_stored:
     case HandshakeEvent::dropped:
+    case HandshakeEvent::peer_added:
         return; // not lifecycle inputs (an initiation counts when requested)
     }
     if (r.peer >= configured_) {
@@ -435,6 +458,7 @@ void LifecycleDriver::on_worker_event(WorkerEvent const& e, MonoTime now) noexce
         break;
     case WorkerEventKind::endpoint_changed: // roaming, M4
     case WorkerEventKind::pool_exhausted:
+    case WorkerEventKind::ctl: // Feature 6: the path driver's
         break;
     }
 }
@@ -461,6 +485,14 @@ void LifecycleDriver::sweep(MonoTime now) noexcept
         lc::Entropy draws = entropy_;
         WakeSeen seen;
         lc::Observed const o = observe(p.id, now, seen);
+        // 0075: a wanted tick that moved is an edge whose worker has not
+        // taken the bit yet; its event will report it. Unchanged at the
+        // next visit, the event was dropped (ring full): correct it then.
+        if (edge_moved(p.s.wake_wanted, p.seen, seen) && (!p.holding || p.held != seen)) {
+            p.held = seen;
+            p.holding = true;
+            continue;
+        }
         lc::StepResult const r = lc::step(copy, Input{.kind = InputKind::deadline}, now, o, draws);
         // Due, but its timer has not run yet in this advance().
         bool const firing = known(p.armed) && p.armed <= now;
@@ -511,6 +543,35 @@ void LifecycleDriver::kick(PeerId peer, lc::KickReason why, MonoTime now) noexce
         evaluate(peer_(peer), Input{.kind = InputKind::path_changed}, now);
         break;
     }
+}
+
+void LifecycleDriver::fan_out(bool path_changed, MonoTime now) noexcept
+{
+    // A new fan-out restarts one in progress; a path change covers a jump too.
+    fan_path_ = path_changed || (fan_timer_.armed() && fan_path_);
+    wheel_.cancel(fan_timer_);
+    fan_next_ = 0;
+    fan_out_batch(now);
+}
+
+void LifecycleDriver::fan_out_batch(MonoTime now) noexcept
+{
+    Input const in{.kind = fan_path_ ? InputKind::path_changed : InputKind::time_jump};
+    usize const end = std::min(fan_next_ + sweep_batch, configured_);
+    for (; fan_next_ < end; ++fan_next_) {
+        Peer& p = state_[fan_next_];
+        if (p.s.phase != lc::Phase::disabled) {
+            evaluate(p, in, now);
+        }
+    }
+    if (fan_next_ < configured_) {
+        wheel_.start(fan_timer_, now + tick_ns);
+    }
+}
+
+void LifecycleDriver::on_fan_out(void* ctx, MonoTime now) noexcept
+{
+    static_cast<LifecycleDriver*>(ctx)->fan_out_batch(now);
 }
 
 } // namespace styx::engine

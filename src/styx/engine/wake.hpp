@@ -69,13 +69,16 @@ struct WakeSeen {
     u32 rx_any = 0;
     u32 rx_data = 0;
     u32 tx_data = 0;
+    u32 tx_first = 0; // stored before tx_data: may be ahead of it
+    [[nodiscard]] bool operator==(WakeSeen const&) const noexcept = default;
 };
 
 [[nodiscard]] inline WakeSeen read_wake_ticks(PeerActivity const& a) noexcept
 {
     return WakeSeen{.rx_any = a.last_rx.load(std::memory_order_seq_cst),
                     .rx_data = a.last_data_rx.load(std::memory_order_seq_cst),
-                    .tx_data = a.last_data_tx.load(std::memory_order_seq_cst)};
+                    .tx_data = a.last_data_tx.load(std::memory_order_seq_cst),
+                    .tx_first = a.tx_first_since_rx.load(std::memory_order_seq_cst)};
 }
 
 // Control side, for SetWake(bits): sets the bits, then re-reads the ticks

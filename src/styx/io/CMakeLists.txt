@@ -6,7 +6,8 @@ add_library(styx_io STATIC
     csum_avx2.cpp
     headers.cpp
     segmenter.cpp
-    coalescer.cpp)
+    coalescer.cpp
+    ptb.cpp)
 add_library(styx::io ALIAS styx_io)
 styx_engine_target(styx_io)
 target_include_directories(styx_io PUBLIC "${PROJECT_SOURCE_DIR}/src")

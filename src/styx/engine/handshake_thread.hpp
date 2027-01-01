@@ -41,6 +41,7 @@ public:
 private:
     [[nodiscard]] bool stopping() const noexcept;
     void initiate(PeerId peer, PeerControl const& c) noexcept;
+    void add_peer(PeerId peer) noexcept;
     void serve(HandshakeJob const& job, bool under_load) noexcept;
     void report(HandshakeResult const& res) noexcept;
 

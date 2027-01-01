@@ -167,7 +167,7 @@ TEST_F(InterimConfig, StyxSectionIsOptionalWithDefaults)
     EXPECT_EQ(r->mtu, 1420U);
     EXPECT_EQ(r->workers, 1U);
     EXPECT_EQ(r->max_peers, 64U);
-    EXPECT_EQ(r->pool_large, 128U);
+    EXPECT_EQ(r->pool_large, 256U);
     EXPECT_EQ(r->pool_small, 1024U);
     EXPECT_EQ(r->socket_recv_buffer, 4U << 20);
     EXPECT_EQ(r->socket_send_buffer, 4U << 20);
@@ -254,7 +254,7 @@ TEST_F(InterimConfig, StyxPeerSetsModeRoamAndProbe)
 {
     std::string const text = minimal() + "[Peer]\nPublicKey = " + pub2 +
                              "\n[Peer]\nPublicKey = " + pub3 + "\n[StyxPeer]\nPublicKey = " + pub3 +
-                             "\nMode = always-on\nRoam = off\nProbeAfter = 0\n"
+                             "\nMode = always-on\nRoam = off\nProbeAfter = 0\nPathMtu = off\n"
                              "[styxpeer] ; any case, as wg(8)\npublickey = " +
                              pub2 + "\nmode = Disabled\n";
     auto const r = parse_config(text);
@@ -266,6 +266,8 @@ TEST_F(InterimConfig, StyxPeerSetsModeRoamAndProbe)
     EXPECT_EQ(r->peers[1].intent, lifecycle::Intent::always_on);
     EXPECT_FALSE(r->peers[1].roam);
     EXPECT_EQ(r->peers[1].probe_after_s, 0);
+    EXPECT_FALSE(r->peers[1].path_mtu);
+    EXPECT_TRUE(r->peers[0].path_mtu);
 
     auto const plain = parse_config(minimal() + "[Peer]\nPublicKey = " + pub2 + "\n");
     ASSERT_TRUE(plain.has_value());
@@ -306,6 +308,7 @@ TEST_F(InterimConfig, StyxPeerErrors)
         {minimal() + peer + sp + "Mode = sometimes\n", 8,
          "Mode must be on-demand, always-on or disabled"},
         {minimal() + peer + sp + "Roam = maybe\n", 8, "Roam must be on or off"},
+        {minimal() + peer + sp + "PathMtu = on\n", 8, "PathMtu must be auto or off"},
         {minimal() + peer + sp + "ProbeAfter = 70000\n", 8, "ProbeAfter must be"},
         {minimal() + peer + sp + "Mode = always-on\nMode = disabled\n", 9, "Mode given twice"},
         {minimal() + peer + "[StyxPeer]\nMode = always-on\n", 6, "[StyxPeer] has no PublicKey"},

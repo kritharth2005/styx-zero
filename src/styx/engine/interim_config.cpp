@@ -56,6 +56,7 @@ enum Key : u32 {
     k_offload = 1U << 16,
     k_socket_recv_buffer = 1U << 17,
     k_socket_send_buffer = 1U << 18,
+    k_path_mtu = 1U << 19,
 };
 
 constexpr std::string_view whitespace = " \t\r";
@@ -523,14 +524,26 @@ private:
         }
     }
 
-    void styx_peer_roam(std::string_view value, bool& out)
+    void on_off(std::string_view value, bool& out, char const* error)
     {
         if (iequals(value, "on")) {
             out = true;
         } else if (iequals(value, "off")) {
             out = false;
         } else {
-            fail("Roam must be on or off");
+            fail(error);
+        }
+    }
+
+    // Feature 6 §7.
+    void path_mtu(std::string_view value, bool& out)
+    {
+        if (iequals(value, "auto")) {
+            out = true;
+        } else if (iequals(value, "off")) {
+            out = false;
+        } else {
+            fail("PathMtu must be auto or off");
         }
     }
 
@@ -552,7 +565,11 @@ private:
             }
         } else if (iequals(key, "Roam")) {
             if (once(k_roam, "Roam")) {
-                styx_peer_roam(value, sp.roam);
+                on_off(value, sp.roam, "Roam must be on or off");
+            }
+        } else if (iequals(key, "PathMtu")) {
+            if (once(k_path_mtu, "PathMtu")) {
+                path_mtu(value, sp.path_mtu);
             }
         } else if (iequals(key, "ProbeAfter")) {
             if (once(k_probe_after, "ProbeAfter")) {
@@ -590,6 +607,7 @@ private:
             cfg_.peers[i].intent = sp.intent;
             cfg_.peers[i].roam = sp.roam;
             cfg_.peers[i].probe_after_s = sp.probe_after_s;
+            cfg_.peers[i].path_mtu = sp.path_mtu;
         }
     }
 
@@ -648,6 +666,7 @@ private:
         lifecycle::Intent intent = lifecycle::Intent::on_demand;
         bool roam = true;
         u16 probe_after_s = lifecycle::default_probe_after_s;
+        bool path_mtu = true;
     };
     std::vector<StyxPeer> styx_peers_;
     bool has_interface_ = false;

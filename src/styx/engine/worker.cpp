@@ -7,11 +7,15 @@
 #include "styx/engine/config.hpp"
 #include "styx/engine/inject.hpp" // IWYU pragma: keep (empty unless STYX_FAULT_POINTS)
 #include "styx/engine/runtime.hpp"
+#include "styx/engine/rx_pipeline.hpp"
 #include "styx/engine/shared.hpp"
+#include "styx/engine/tx_pipeline.hpp"
 #include "styx/engine/wake.hpp"
+#include "styx/engine/ws_deque.hpp"
 #include "styx/io/coalescer.hpp"
 #include "styx/io/csum.hpp"
 #include "styx/io/headers.hpp"
+#include "styx/io/ptb.hpp"
 #include "styx/io/segmenter.hpp"
 #include "styx/lifecycle/automaton.hpp"
 #include "styx/os/epoll.hpp"
@@ -43,16 +47,21 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace styx::engine {
+
+#if STYX_FAULT_POINTS
+bool steal_always = false; // NOLINT(*-avoid-non-const-global-variables): test switch
+#endif
+
 namespace {
 
 using rt::BufId;
 using rt::SizeClass;
 using session::CommitKind;
-using session::SendStatus;
 using session::TxPacket;
 
 constexpr usize batch = worker_batch;
@@ -61,6 +70,43 @@ constexpr u64 tag_tun = 1;
 constexpr u64 tag_bell = 2;
 constexpr u32 no_peer = ~u32{0};
 constexpr u32 none = ~u32{0}; // end of a staged list
+constexpr u32 no_slot = ~u32{0};
+constexpr i64 peer_wait_ns = 50'000; // a peer at its slot share waits this long (0058)
+constexpr usize steal_burst_max = 8; // jobs a helper takes before serving its own sources
+// Feature 6 §4: the DF bit in byte 6 of an IPv4 header; PTBs per worker,
+// one per 10 ms with a burst of 20.
+constexpr u8 ipv4_df_byte = 0x40;
+constexpr usize ipv6_min_mtu = 1280;
+constexpr i64 ptb_interval_ns = 10 * ns_per_ms;
+constexpr u32 ptb_burst = 20;
+
+// Feature 5 §3, §4: J_min and T, or StealAlways's 1 and 0 (testhooks).
+[[nodiscard]] usize job_min() noexcept
+{
+#if STYX_FAULT_POINTS
+    if (steal_always) {
+        return 1;
+    }
+#endif
+    return rx_job_min;
+}
+[[nodiscard]] usize waiting_max() noexcept
+{
+#if STYX_FAULT_POINTS
+    if (steal_always) {
+        return 0;
+    }
+#endif
+    return rx_waiting_max;
+}
+[[nodiscard]] bool forced_pipeline() noexcept
+{
+#if STYX_FAULT_POINTS
+    return steal_always;
+#else
+    return false;
+#endif
+}
 
 // One datagram waiting in the send batch: 12 bytes, written once per
 // packet. Every datagram starts at tx_offset in its buffer, and its
@@ -89,6 +135,8 @@ constexpr u32 no_dest = ~u32{0};
 // Feature 4: the largest UDP_SEGMENT message and segment count (0038 D4).
 constexpr usize gso_max_bytes = 65507;
 constexpr usize gso_max_segments = 64;
+static_assert(gso_max_segments <= tx_job_max && batch <= tx_job_max, "a send job holds either");
+static_assert(tx_slots == rx_slots, "one per-peer slot share for both tables (0060)");
 // Where a TUN read with the virtio-net header starts in a Large buffer: the
 // inner packet then sits at the headroom, like a Small buffer's.
 constexpr usize vnet_read_at = rt::headroom - io::vnet::size;
@@ -126,6 +174,9 @@ public:
             return;
         }
         c_.tun_writes.add();
+#if STYX_FAULT_POINTS
+        tun_fault_point(pieces);
+#endif
         if (pieces.size() > 1) {
             c_.tun_coalesced.add();
         }
@@ -246,6 +297,7 @@ private:
     u32 free_ = none;
 };
 
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): one per worker; grouped by use
 class Worker {
 public:
     ~Worker() = default;
@@ -260,6 +312,7 @@ public:
         , pool_(std::move(pool))
         , epoll_(std::move(epoll))
         , staging_(r.peers->size(), std::max<usize>(1, r.pool_small / 4))
+        , refs_(static_cast<usize>(r.pool_small) + r.pool_large, 0)
     {
         // The batch headers' fixed fields, set once (decision 0027): per
         // packet only the buffer address, and on receive the name length
@@ -307,7 +360,12 @@ public:
     {
         std::array<epoll_event, 4> ev{};
         while (!rt_.stopping.load(std::memory_order_acquire)) {
-            auto const n = epoll_.wait(ev, wait_timeout_ms());
+            // Feature 5 §4: announce the sleep, then look for jobs helpers
+            // finished; a helper that finishes later sees the flag and rings.
+            rxp_.sleeping.store(true, std::memory_order_seq_cst);
+            auto const n = epoll_.wait(ev, busy() ? 0 : wait_timeout_ms());
+            rxp_.sleeping.store(false, std::memory_order_relaxed);
+            take_token();
             STYX_ASSERT(n.has_value());
             bool udp_in = false;
             bool udp_out = false;
@@ -332,25 +390,59 @@ public:
                 session::RcuReadLock const lock;
                 endpoint_cache_peer_ = no_peer;
                 rx_peer_ = no_peer;
+                in_peer_ = no_peer;
                 if (udp_out) {
                     flush_sends();
                 }
                 serve(udp_in && !udp_paused_, tun_in && !tun_paused_ && tx_n_ == 0);
+                retire_rx();
                 flush_tun();
+                end_tx_drain();
                 flush_sends();
                 if (bell) {
                     (void)slot_.doorbell.drain();
                     retry_staged();
+                    end_tx_drain();
                     flush_sends();
                 }
+                stole_ = offload_ && steal_burst();
+                if (std::exchange(take_back_, false)) {
+                    take_back_all();
+                }
+                note_load();
+                hold_for_open_jobs();
             }
             update_interest();
             slot_.heartbeat.beats.add();
         }
+        stop_rx();
     }
 
 private:
     WorkerCounters& counters() noexcept { return slot_.counters; }
+
+    // Work to do without waiting. 0064: own jobs with nobody pulling run before sleeping.
+    [[nodiscard]] bool busy() noexcept
+    {
+        if (stole_ || rxp_.table.any_retirable() || txp_.table.any_retirable()) {
+            return true;
+        }
+        if (own_waiting() && rt_.pulling.load(std::memory_order_seq_cst) == 0) {
+            take_back_ = true;
+            return true;
+        }
+        return false;
+    }
+
+    // 0064: a waker counted this worker as pulling.
+    void take_token() noexcept
+    {
+        if (rxp_.pull_token.load(std::memory_order_relaxed) &&
+            rxp_.pull_token.exchange(false, std::memory_order_acquire) &&
+            std::exchange(pulling_, true)) {
+            rt_.pulling.fetch_sub(1, std::memory_order_seq_cst); // counted twice
+        }
+    }
     [[nodiscard]] PeerTable& peers() const noexcept { return *rt_.peers; }
     [[nodiscard]] session::SessionTable& sessions() const noexcept { return *rt_.sessions; }
 
@@ -414,6 +506,7 @@ private:
         for (usize i = 0; i < got; ++i) {
             on_datagram(i);
         }
+        end_drain();
         for (usize i = got; i < k; ++i) {
             pool_.free(rx_buf_.at(i));
         }
@@ -432,7 +525,7 @@ private:
             pool_.free(b);
             return;
         }
-        on_single(b, std::span<u8>(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len),
+        on_buffer(b, std::span<u8>(static_cast<u8*>(rx_iov_.at(i).iov_base), m.msg_len), m.msg_len,
                   rx_addr_.at(i));
     }
 
@@ -479,6 +572,7 @@ private:
         for (usize i = 0; i < got; ++i) {
             taken += on_gro_message(i);
         }
+        end_drain();
         for (usize i = got; i < k; ++i) {
             pool_.free(rx_buf_.at(i));
             pool_.free(gro_large_.at(i));
@@ -507,78 +601,75 @@ private:
         if (g == 0 || g >= len) {
             g = len;
         }
-        BufId b = small;
         auto* at = static_cast<u8*>(gro_iov_.at(i).at(0).iov_base);
         if (len <= rx_room) {
             pool_.free(large);
             if (g == len) {
                 // The common case without GRO merging: as before.
-                std::span<u8> const d(at, len);
-                on_single(b, d, rx_addr_.at(i));
+                on_buffer(small, std::span<u8>(at, len), len, rx_addr_.at(i));
                 return 1;
             }
-        } else {
-            u8* const whole = pool_.bytes(large).subspan(rt::headroom, gro_room).data();
-            std::memcpy(whole, at, rx_room);
-            pool_.free(small);
-            b = large;
-            at = whole;
         }
-        std::span<u8> const all(at, len);
         usize const segs = (len + g - 1) / g;
         if (segs > 1) {
             counters().rx_gro_messages.add();
             counters().rx_gro_segments.add(segs);
         }
-        bool kept = false;
-        for (usize off = 0; off < len; off += g) {
-            std::span<u8> const d = all.subspan(off, std::min(g, len - off));
-            auto const type = proto::classify(d);
-            if (!type) {
-                counters().malformed.add();
-                continue;
-            }
-            if (*type != proto::MessageType::data) {
-                to_handshake(d, rx_addr_.at(i));
-                continue;
-            }
-            kept = on_data(b, d, rx_addr_.at(i)) || kept;
+        if (len <= rx_room) {
+            on_buffer(small, std::span<u8>(at, len), g, rx_addr_.at(i));
+            return segs;
         }
-        if (kept) {
-            hold(b);
+        // Datagrams wholly in the Small part are served there; only the one that
+        // straddles into the Large part is made contiguous (0054, 0057).
+        u8* const whole = pool_.bytes(large).subspan(rt::headroom, gro_room).data();
+        usize const in_small = rx_room / g * g;
+        std::ranges::copy(std::span<u8 const>(at, rx_room).subspan(in_small),
+                          std::span<u8>(whole, rx_room).subspan(in_small).begin());
+        if (in_small != 0) {
+            on_buffer(small, std::span<u8>(at, in_small), g, rx_addr_.at(i));
         } else {
-            pool_.free(b);
+            pool_.free(small);
         }
+        on_buffer(large, std::span<u8>(whole, len).subspan(in_small), g, rx_addr_.at(i));
         return segs;
     }
 
-    // One datagram alone in buffer `b`.
-    void on_single(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
+    // The `g`-byte datagrams of `all`, in buffer `b`. Jobs and the TUN flush
+    // take references to `b`; it is freed when the last one goes.
+    void on_buffer(BufId b, std::span<u8> all, usize g, sockaddr_in6 const& from) noexcept
     {
-        auto const type = proto::classify(d);
-        if (!type) {
+        ref(b) = 1;
+        if (all.empty()) {
             counters().malformed.add();
-            pool_.free(b);
-            return;
         }
-        if (*type != proto::MessageType::data) {
-            to_handshake(d, from);
-            pool_.free(b);
-            return;
+        for (usize off = 0; off < all.size(); off += g) {
+            std::span<u8> const d = all.subspan(off, std::min(g, all.size() - off));
+            auto const type = proto::classify(d);
+            if (!type) {
+                counters().malformed.add();
+            } else if (*type != proto::MessageType::data) {
+                to_handshake(d, from);
+            } else {
+                on_data(b, d, from);
+            }
         }
-        if (!on_data(b, d, from)) {
-            pool_.free(b);
-        } else if (vnet_) {
-            hold(b); // without vnet_ the buffer went to deliver_
-        }
+        release(b);
     }
 
-    // A buffer holding packets offered to the coalescer, freed after the
-    // TUN flush.
-    void hold(BufId b) noexcept
+    [[nodiscard]] u16& ref(BufId b) noexcept
     {
-        STYX_ASSERT(held_n_ < held_.size()); // at most one per datagram or receive in a wakeup
-        held_.at(held_n_++) = b;
+        usize const i = b.size_class() == SizeClass::small ? b.slot() : rt_.pool_small + b.slot();
+        STYX_ASSERT(i < refs_.size());
+        return refs_[i]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): checked
+    }
+
+    void release(BufId b) noexcept
+    {
+        u16& r = ref(b);
+        STYX_ASSERT(r > 0);
+        if (--r == 0) {
+            pool_.free(b);
+        }
     }
 
     void to_handshake(std::span<u8 const> d, sockaddr_in6 const& from) noexcept
@@ -604,29 +695,481 @@ private:
         }
     }
 
-    // One data message in buffer `b`. True if a packet waits for the TUN
-    // flush (deliver_ or the caller then keeps `b`); false: free `b`.
-    [[nodiscard]] bool on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
+    // --- the receive pipeline (Feature 5 §2 to §5) -------------------------
+
+    // Stage 1 for one data message in buffer `b`: steps 2 to 5, then into its
+    // peer's open job. A known replay or a forged index costs no AEAD.
+    void on_data(BufId b, std::span<u8> d, sockaddr_in6 const& from) noexcept
     {
-        auto const rx = sessions().decrypt(d, now_);
+        auto const rx = sessions().prepare(d, now_);
         if (!rx) {
             counters().rx_drop.at(static_cast<usize>(rx.error())).add();
-            return false;
+            return;
         }
-        PeerId const peer = rx->keypair->peer;
-        // A GRO batch is nearly always one peer: look it up once (0046).
-        if (rx_peer_ != static_cast<u32>(peer)) {
-            rx_peer_ = static_cast<u32>(peer);
-            rx_owned_ = peers().immutable(peer).owner == slot_.id;
-            rx_act_ = &peers().activity(peer);
+        auto const peer = static_cast<u32>(rx->keypair->peer);
+        if (in_peer_ != peer) {
+            in_peer_ = peer;
+            in_owned_ = peers().immutable(rx->keypair->peer).owner == slot_.id;
         }
         // §3: commit() runs only on the peer's owner. Steering makes this
         // hold; a packet that arrives elsewhere is dropped, never committed.
-        if (!rx_owned_) {
+        if (!in_owned_) {
             counters().misrouted.add();
+            return;
+        }
+        // No helper to hand work to: open and commit now, as Feature 4 did (§1 rule 3).
+        if (!offload_) {
+            if (!session::SessionTable::open(*rx)) {
+                counters().rx_drop.at(static_cast<usize>(session::RxDrop::auth_failed)).add();
+            } else if (commit_one(b, *rx, from)) {
+                ++ref(b);
+            }
+            return;
+        }
+        if (rx_open_ != no_slot && rx_open_peer_ != peer) {
+            close_job();
+        }
+        if (rx_open_ == no_slot && !open_job(peer)) {
+            return;
+        }
+        RxJob& j = rxp_.table.job(rx_open_);
+        u32 const i = j.count++;
+        rxp_.items.at(rx_open_).at(i) = RxItem{.rx = *rx};
+        item_buf_.at(rx_open_).at(i) = b;
+        // A GRO batch's datagrams share one source: store it once per job.
+        if (&from != last_from_) {
+            last_from_ = &from;
+            slot_src_.at(rx_open_).at(src_n_++) = from;
+        }
+        item_src_.at(rx_open_).at(i) = static_cast<u8>(src_n_ - 1);
+        ++ref(b);
+        if (j.count == job_min()) {
+            close_job();
+        }
+    }
+
+    // §5.1, either direction: room in `table` for `peer`'s next job; when
+    // all slots are busy, stage 1 waits. A peer at its share waits briefly for
+    // its helpers, then loses the packets, so a stalled helper delays only its
+    // own peer (0058). drain(take): run own queued jobs if `take`, then retire.
+    template <typename Table, typename Drain>
+    [[nodiscard]] bool make_room(Table const& table, u32 peer, u32& stalled, usize packets,
+                                 Counter& dropped, Drain const& drain) noexcept
+    {
+        // 0060: a share in packets, and at most 3/4 of the slots, so others keep some.
+        auto const at_share = [&] {
+            return table.open_packets_for(peer) >= packets || table.open_for(peer) >= peer_slots_;
+        };
+        if (at_share()) {
+            drain(true);
+            // Waited once already: drop until its helper catches up.
+            i64 const until = peer == stalled ? 0 : rt::clock_now().ns + peer_wait_ns;
+            while (at_share()) {
+                if (rt::clock_now().ns > until) {
+                    stalled = peer;
+                    dropped.add();
+                    return false;
+                }
+                drain(false);
+            }
+        }
+        if (peer == stalled) {
+            stalled = no_peer;
+        }
+        if (table.full()) {
+            counters().inflight_full.add();
+            drain(true);
+            while (table.full()) {
+                drain(false); // a helper holds the rest; it never blocks (§4)
+            }
+        }
+        return true;
+    }
+
+    // §5.1: a slot for `peer`'s next receive job.
+    [[nodiscard]] bool open_job(u32 peer) noexcept
+    {
+        auto const drain = [this](bool take) noexcept {
+            if (take) {
+                take_own();
+            }
+            retire_rx();
+        };
+        if (!make_room(rxp_.table, peer, stalled_peer_, rx_peer_packets_,
+                       counters().inflight_peer_full, drain)) {
             return false;
         }
-        auto const c = sessions().commit(*rx, now_);
+        auto const s = rxp_.table.open(peer, RxJob{});
+        STYX_ASSERT(s.has_value());
+        rx_open_ = *s;
+        rx_open_peer_ = peer;
+        prefetch_items(rxp_.items.at(*s), true);
+        last_from_ = nullptr;
+        src_n_ = 0;
+        return true;
+    }
+
+    // §3: small jobs, and every job when no helper exists, run inline now;
+    // others wait on this worker's deque, and a backlog rings one helper.
+    void close_job() noexcept
+    {
+        u32 const s = std::exchange(rx_open_, no_slot);
+        if (!offload_ || rxp_.table.job(s).count < job_min() || !rxp_.jobs().push(s)) {
+            run_rx_job(rxp_, s, false);
+            retire_rx();
+            return;
+        }
+        ++rx_queued_;
+        pass_queued_ += rxp_.table.job(s).count >= rx_job_min ? 1 : 0; // full jobs mean load
+        maybe_wake(rxp_.jobs().approx_size());
+    }
+
+    // The drain ended: close the open job, then run what no helper took.
+    void end_drain() noexcept
+    {
+        if (rx_open_ != no_slot) {
+            close_job();
+        }
+        if (!push_mode_) {
+            take_own();
+        } else {
+            trim_own(rxp_, rx_top_); // 0064: keep the owner's share of the work bounded
+        }
+        retire_rx();
+    }
+
+    void take_own() noexcept
+    {
+        if (rx_queued_ == 0) {
+            return; // only this worker pushes: nothing since the last take
+        }
+        while (auto const s = rxp_.jobs().take()) {
+            run_rx_job(rxp_, *s, false);
+        }
+        rx_queued_ = 0;
+    }
+
+    // 0064: under load, a helper per two waiting jobs; else one past T, as
+    // before. The token counts the woken one as pulling (tests/genmc/push_wake.c).
+    void maybe_wake(usize depth) noexcept
+    {
+        // An RMW, not a fence (GCC's TSan has none): it orders the push before the read.
+        u32 p = rt_.pulling.fetch_add(0, std::memory_order_seq_cst);
+        if (push_mode_ ? depth <= 2 * usize{p} : (p != 0 || depth <= waiting_max())) {
+            return;
+        }
+        u32 const n = rt_.workers;
+        for (u32 k = 1; k < n; ++k) {
+            WorkerSlot& w = rt_.worker((slot_.id + k) % n);
+            if (!w.rx.sleeping.load(std::memory_order_seq_cst)) {
+                continue;
+            }
+            if (rt_.pulling.compare_exchange_strong(p, p + 1, std::memory_order_seq_cst,
+                                                    std::memory_order_relaxed)) {
+                if (w.rx.pull_token.exchange(true, std::memory_order_acq_rel)) {
+                    rt_.pulling.fetch_sub(1, std::memory_order_seq_cst); // rung, not yet awake
+                    return;
+                }
+                w.doorbell.ring();
+                counters().doorbells_rung.add();
+            }
+            return;
+        }
+    }
+
+    // Under load, leave two jobs per pulling helper; run the newest of the rest.
+    // No steal since the last pass (helpers stalled or busy): run them all.
+    template <typename Pipe>
+    void trim_own(Pipe& pipe, i64& last_top) noexcept
+    {
+        i64 const top = pipe.jobs().top_snapshot();
+        bool const stuck = top == last_top;
+        last_top = top;
+        usize const cap =
+            stuck ? 0 : 2 * usize{std::max(rt_.pulling.load(std::memory_order_relaxed), 1U)};
+        while (pipe.jobs().approx_size() > cap) {
+            auto const s = pipe.jobs().take();
+            if (!s) {
+                return;
+            }
+            if (stuck) {
+                counters().stuck_takebacks.add();
+            }
+            if constexpr (std::is_same_v<Pipe, RxPipe>) {
+                run_rx_job(pipe, *s, false);
+            } else {
+                run_tx_job(pipe, *s, false);
+            }
+        }
+    }
+
+    [[nodiscard]] bool own_waiting() noexcept
+    {
+        return !rxp_.jobs().looks_empty() || !txp_.jobs().looks_empty();
+    }
+
+    // Before sleeping with nobody pulling: run what is left, then retire.
+    void take_back_all() noexcept
+    {
+        take_own();
+        retire_rx();
+        flush_tun();
+        take_own_tx();
+        retire_tx();
+        flush_sends();
+    }
+
+    // 0064: load means jobs queued in two passes running; a pass without ends it.
+    void note_load() noexcept
+    {
+        load_passes_ = pass_queued_ != 0 ? load_passes_ + 1 : 0;
+        pass_queued_ = 0;
+        push_mode_ = load_passes_ >= 2;
+        if (push_mode_) {
+            counters().push_passes.add();
+        }
+    }
+
+    // A job in any other worker's deque.
+    [[nodiscard]] bool others_waiting() noexcept
+    {
+        for (u32 v = 0; v < rt_.workers; ++v) {
+            WorkerSlot& w = rt_.worker(v);
+            if (v != slot_.id && (!w.rx.jobs().empty_seq_cst() || !w.tx.jobs().empty_seq_cst())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // §4: one job from another worker's deque, starting at a rotating victim.
+    [[nodiscard]] bool steal_one() noexcept
+    {
+        u32 const n = rt_.workers;
+        for (u32 k = 0; k < n; ++k) {
+            u32 const v = (victim_ + k) % n;
+            if (v == slot_.id) {
+                continue;
+            }
+            WorkerSlot& w = rt_.worker(v);
+            u32 s = 0;
+            if (w.rx.jobs().steal(s) == WsDeque<u32>::Steal::taken) {
+#if STYX_FAULT_POINTS
+                steal_fault_point(v, static_cast<u32>(w.rx.items.at(s).at(0).rx.keypair->peer));
+#endif
+                run_rx_job(w.rx, s, true);
+            } else if (w.tx.jobs().steal(s) == WsDeque<u32>::Steal::taken) {
+#if STYX_FAULT_POINTS
+                steal_fault_point(v, w.tx.table.job(s).peer);
+#endif
+                run_tx_job(w.tx, s, true);
+            } else {
+                continue;
+            }
+            // One ring per backlog, not per job: the last job taken wakes the owner (0058).
+            if (w.rx.jobs().empty_seq_cst() && w.tx.jobs().empty_seq_cst() &&
+                w.rx.sleeping.load(std::memory_order_seq_cst)) {
+                w.doorbell.ring();
+            }
+            counters().jobs_stolen.add();
+            slot_.heartbeat.beats.add();
+            victim_ = v;
+            return true;
+        }
+        victim_ = (victim_ + 1) % n;
+        counters().steal_attempts_empty.add();
+        return false;
+    }
+
+    // Several jobs per wakeup when a backlog waits (0059). The cap bounds
+    // the wait of this worker's own sources.
+    [[nodiscard]] bool steal_burst() noexcept
+    {
+        usize k = 0;
+        while (k < steal_burst_max && steal_one()) {
+            ++k;
+        }
+        if (k > 0 && !pulling_) {
+            rt_.pulling.fetch_add(1, std::memory_order_seq_cst);
+            pulling_ = true;
+        } else if (k == 0 && pulling_) {
+            // Park as the model does: announce, stop pulling, look once more.
+            rxp_.sleeping.store(true, std::memory_order_seq_cst);
+            rt_.pulling.fetch_sub(1, std::memory_order_seq_cst);
+            pulling_ = false;
+            return others_waiting();
+        }
+        return k > 0;
+    }
+
+    // --- the send pipeline (Feature 5 §2, §5.2) ----------------------------
+
+    // §5.2: a counter block for `count` packets, or none (no keypair, or the limit).
+    [[nodiscard]] session::TxBlock reserve(PeerId peer, usize count) noexcept
+    {
+        auto const b = sessions().reserve(peer, count, now_);
+        if (b.at_limit) {
+            counters().nonce_block_limit_stage.add();
+        }
+        if (b.rekey_wanted) {
+            want_handshake(peer, WantReason::rekey_on_send);
+        }
+        return b;
+    }
+
+    // Stage 1 done for tx_pkt_[0, count) under `b`: the job takes a slot in
+    // its peer's order. Small jobs run inline; others wait on the deque.
+    template <typename BufOf>
+    void submit_tx(PeerId peer, session::TxBlock const& b, sockaddr_in6 const& to, usize count,
+                   bool gso, u32 cap, BufOf buf_of) noexcept
+    {
+        auto const p = static_cast<u32>(peer);
+        usize const bufs = gso ? 1 : count;
+        auto const drain = [this](bool take) noexcept {
+            if (take) {
+                take_own_tx();
+            }
+            retire_tx();
+        };
+        if (!make_room(txp_.table, p, tx_stalled_peer_, tx_peer_packets_,
+                       counters().tx_inflight_peer_full, drain)) {
+            for (usize k = 0; k < bufs; ++k) {
+                pool_.free(buf_of(k));
+            }
+            return;
+        }
+        auto const s = txp_.table.open(
+            p,
+            TxJob{.block = b, .peer = p, .count = static_cast<u32>(count), .mtu = cap, .gso = gso});
+        STYX_ASSERT(s.has_value());
+        std::copy_n(tx_pkt_.begin(), count, txp_.packets.at(*s).begin());
+        for (usize k = 0; k < bufs; ++k) {
+            tx_slot_buf_.at(*s).at(k) = buf_of(k);
+        }
+        tx_slot_to_.at(*s) = to;
+        if (count < job_min() || !txp_.jobs().push(*s)) {
+            run_tx_job(txp_, *s, false);
+            retire_tx();
+            return;
+        }
+        ++tx_queued_;
+        pass_queued_ += count >= rx_job_min ? 1 : 0;
+        maybe_wake(txp_.jobs().approx_size());
+    }
+
+    void take_own_tx() noexcept
+    {
+        if (tx_queued_ == 0) {
+            return; // only this worker pushes: nothing since the last take
+        }
+        while (auto const s = txp_.jobs().take()) {
+            run_tx_job(txp_, *s, false);
+        }
+        tx_queued_ = 0;
+    }
+
+    // Input read: run the send jobs no helper took, then retire.
+    void end_tx_drain() noexcept
+    {
+        if (!push_mode_) {
+            take_own_tx();
+        } else {
+            trim_own(txp_, tx_top_);
+        }
+        retire_tx();
+    }
+
+    // Stage 3 on send: done slots in per-peer order. Their datagrams join the
+    // send batch, which one sendmmsg flushes across jobs (§2).
+    void retire_tx() noexcept
+    {
+        txp_.table.retire([this](u32 s, TxJob const& j) { retire_tx_job(s, j); });
+    }
+
+    void retire_tx_job(u32 s, TxJob const& j) noexcept
+    {
+        (j.stolen ? counters().tx_jobs_offloaded : counters().tx_jobs_inline).add();
+        auto const pkts = std::span<TxPacket const>(txp_.packets.at(s)).first(j.count);
+        if (j.gso) {
+            u32 total = 0;
+            for (TxPacket const& t : pkts) {
+                total += t.wire_len;
+            }
+            queue_message(tx_slot_to_.at(s),
+                          TxEntry{.buf = tx_slot_buf_.at(s).at(0),
+                                  .length = total,
+                                  .dest = 0,
+                                  .offset = tx_offset,
+                                  .gso = static_cast<u16>(j.count > 1 ? pkts[0].wire_len : 0)});
+        } else {
+            queue_singles(tx_slot_to_.at(s), pkts,
+                          [&](usize k) { return tx_slot_buf_.at(s).at(k); });
+        }
+        note_sent(PeerId{j.peer}, j.count); // §7: stage 3, once per job
+    }
+
+    // Stage 3: done slots in per-peer order, each packet committed in order.
+    void retire_rx() noexcept
+    {
+        rxp_.table.retire([this](u32 s, RxJob const& j) { retire_job(s, j); });
+    }
+
+    void retire_job(u32 s, RxJob const& j) noexcept
+    {
+        (j.stolen ? counters().jobs_offloaded : counters().jobs_inline).add();
+        for (u32 i = 0; i < j.count; ++i) {
+            RxItem const& it = rxp_.items.at(s).at(i);
+            BufId const b = item_buf_.at(s).at(i);
+            if ((j.failed >> i & 1U) != 0) {
+                counters().rx_drop.at(static_cast<usize>(session::RxDrop::auth_failed)).add();
+                release(b);
+            } else if (!commit_one(b, it.rx, slot_src_.at(s).at(item_src_.at(s).at(i)))) {
+                release(b);
+            }
+        }
+    }
+
+    // §7 (orderly stop): no more input or stealing; finish this worker's jobs.
+    void stop_rx() noexcept
+    {
+        {
+            session::RcuReadLock const lock;
+            end_drain();
+            while (rxp_.table.open_count() > 0) {
+                retire_rx();
+            }
+            write_tun();
+            take_own_tx();
+            while (txp_.table.open_count() > 0) {
+                retire_tx();
+            }
+            flush_sends();
+        }
+        rx_hold_.reset();
+    }
+
+    // Open slots' keypairs must outlive this wakeup's read section (invariant 6).
+    void hold_for_open_jobs() noexcept
+    {
+        if (rxp_.table.open_count() + txp_.table.open_count() == 0) {
+            rx_hold_.reset();
+        } else if (!rx_hold_) {
+            rx_hold_.emplace();
+        }
+    }
+
+    // §6.1 steps 7 to 13 for one opened packet. True if it waits for the TUN
+    // flush, holding its reference to `b`.
+    [[nodiscard]] bool commit_one(BufId b, session::RxPacket const& rx,
+                                  sockaddr_in6 const& from) noexcept
+    {
+        PeerId const peer = rx.keypair->peer;
+        // A GRO batch is nearly always one peer: look it up once (0046).
+        if (rx_peer_ != static_cast<u32>(peer)) {
+            rx_peer_ = static_cast<u32>(peer);
+            rx_act_ = &peers().activity(peer);
+        }
+        auto const c = sessions().commit(rx, now_);
         PeerActivity& act = *rx_act_;
         u32 const tick = tick_of(now_);
         if (c.authenticated) {
@@ -645,16 +1188,28 @@ private:
         case CommitKind::deliver: {
             touch(act, act.last_data_rx, tick, peer, lifecycle::wake_rx);
             counters().rx_data.add();
+            if (release_n_ == release_.size() || deliver_n_ == deliver_.size()) {
+                write_tun();
+            }
             if (vnet_) {
                 // Feature 4 §4.2 and §6: to the coalescer, which writes it
                 // merged or alone, in order within its flow.
-                auto const at = static_cast<usize>(c.packet.data() - d.data());
-                std::span<u8> const p = d.subspan(at, c.packet.size());
-                if (auto const h = io::parse_inner(p); h && h->total_len == p.size()) {
+                auto const at = static_cast<usize>(c.packet.data() - rx.plaintext.data());
+                std::span<u8> const p = rx.plaintext.subspan(at, c.packet.size());
+                // One full parse per run of same-shaped packets (decision 0057).
+                auto h = io::parse_in_run(p, rx_run_);
+                if (!h) {
+                    h = io::parse_inner(p);
+                    if (h && h->total_len == p.size()) {
+                        rx_run_ = io::run_of(p, *h);
+                    }
+                }
+                if (h && h->total_len == p.size()) {
                     coalescer_.offer(p, *h, tun_sink_);
                 } else {
                     tun_sink_.write(io::VnetHdr{}, std::array{std::span<u8 const>(p)});
                 }
+                release_.at(release_n_++) = b;
                 return true;
             }
             deliver_.at(deliver_n_++) = Delivery{.buf = b, .packet = c.packet};
@@ -662,6 +1217,9 @@ private:
         }
         case CommitKind::keepalive:
             counters().rx_keepalive.add();
+            break;
+        case CommitKind::control:
+            on_ctl(peer, c.packet);
             break;
         case CommitKind::drop:
             counters().rx_drop.at(static_cast<usize>(c.reason)).add();
@@ -693,6 +1251,26 @@ private:
         event(WorkerEventKind::endpoint_changed, peer, 0);
     }
 
+    // Feature 6 §5: to control, which acks requests and drives probing.
+    void on_ctl(PeerId peer, std::span<u8 const> plaintext) noexcept
+    {
+        auto const m = proto::parse_ctl(plaintext);
+        if (!m) {
+            counters().ctl_rx_bad.add();
+            return;
+        }
+        auto const r = slot_.events.try_push_notify(WorkerEvent{.kind = WorkerEventKind::ctl,
+                                                                .detail = static_cast<u8>(m->kind),
+                                                                .size = m->size,
+                                                                .peer = static_cast<u32>(peer),
+                                                                .token = m->token});
+        if (r == rt::PushResult::full) {
+            counters().events_dropped.add();
+        } else if (r == rt::PushResult::pushed_wake) {
+            rt_.control_bell->ring();
+        }
+    }
+
     void on_promoted(PeerId peer) noexcept
     {
         // Other workers may hold staged packets for this peer: they retry
@@ -708,26 +1286,36 @@ private:
 
     void flush_tun() noexcept
     {
+        write_tun();
+        if (promoted_pending_) {
+            promoted_pending_ = false;
+            retry_staged();
+        }
+    }
+
+    // The packets committed so far, to the TUN; then their buffers' references go.
+    void write_tun() noexcept
+    {
         if (vnet_) {
             coalescer_.flush(tun_sink_);
-            for (usize i = 0; i < held_n_; ++i) {
-                pool_.free(held_.at(i));
+            for (usize i = 0; i < release_n_; ++i) {
+                release(release_.at(i));
             }
-            held_n_ = 0;
+            release_n_ = 0;
         }
         for (usize i = 0; i < deliver_n_; ++i) {
             Delivery const& d = deliver_.at(i);
             auto const w = os::write_packet(slot_.tun.get(), d.packet);
             if (!w || !*w) {
                 counters().tun_write_drop.add();
+#if STYX_FAULT_POINTS
+            } else {
+                tun_fault_point(std::array{std::span<u8 const>(d.packet)});
+#endif
             }
-            pool_.free(d.buf);
+            release(d.buf);
         }
         deliver_n_ = 0;
-        if (promoted_pending_) {
-            promoted_pending_ = false;
-            retry_staged();
-        }
     }
 
     // --- send (§6 TUN) ---------------------------------------------------
@@ -783,7 +1371,7 @@ private:
                 counters().malformed.add();
                 continue;
             }
-            auto const peer = rt_.routes.lookup(view->family(), view->destination());
+            auto const peer = rt_.sessions->route(view->family(), view->destination());
             if (!peer) {
                 counters().no_route.add();
                 continue;
@@ -823,6 +1411,11 @@ private:
             }
             return;
         }
+        u32 const path = cached_path(peer);
+        u32 const e = path_e(path, rt_.mtu);
+        if (e < rt_.mtu) {
+            count = fit_path(count, e, (path & path_probing) != 0);
+        }
         if (!staging_.empty(static_cast<u32>(peer))) {
             send_staged(peer); // packets staged earlier go first
         }
@@ -834,9 +1427,76 @@ private:
             usize const i = group_.at(k);
             tx_pkt_.at(k) = tx_packet(std::span(tun_data_.at(i), rt::small_stride), tun_len_.at(i));
         }
-        if (!encrypt_and_queue(peer, *to, count,
+        if (!encrypt_and_queue(peer, *to, count, e,
                                [&](usize k) { return tun_buf_.at(group_.at(k)); })) {
             stage_group(peer, count);
+        }
+    }
+
+    // Feature 6 §4: group_[0, count) without the packets over E that must be
+    // dropped (each answered with a PTB); returns how many are left.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named at its one call
+    usize fit_path(usize count, u32 e, bool probing) noexcept
+    {
+        usize kept = 0;
+        for (usize k = 0; k < count; ++k) {
+            usize const i = group_.at(k);
+            std::span<u8 const> const pkt(tun_data_.at(i) + rt::headroom, tun_len_.at(i));
+            if (pkt.size() > e) {
+                if (over_mtu_drop(pkt, probing)) {
+                    counters().tx_over_mtu_dropped.add();
+                    send_ptb(pkt, e);
+                    pool_.free(tun_buf_.at(i));
+                    continue;
+                }
+                counters().tx_over_mtu_fragmented.add();
+            }
+            group_.at(kept++) = i;
+        }
+        return kept;
+    }
+
+    // §4's table for one inner packet over E: IPv4 with DF set, or IPv6 over
+    // 1280, is dropped once the path is settled; anything else goes whole.
+    [[nodiscard]] static bool over_mtu_drop(std::span<u8 const> pkt, bool probing) noexcept
+    {
+        if (probing) {
+            return false;
+        }
+        if (static_cast<proto::IpFamily>(pkt[0] >> 4U) == proto::IpFamily::v4) {
+            return (pkt[io::off::ipv4_flags_fragment] & ipv4_df_byte) != 0;
+        }
+        return pkt.size() > ipv6_min_mtu;
+    }
+
+    // §4.1: a PTB for `pkt` to this worker's TUN queue, at most 100 a second
+    // with a burst of 20.
+    void send_ptb(std::span<u8 const> pkt, u32 e) noexcept
+    {
+        i64 const elapsed = now_.ns - ptb_refill_ns_;
+        if (elapsed >= ptb_interval_ns) {
+            auto const add = static_cast<u64>(elapsed / ptb_interval_ns);
+            ptb_tokens_ = static_cast<u32>(std::min<u64>(ptb_burst, ptb_tokens_ + add));
+            ptb_refill_ns_ = ptb_tokens_ == ptb_burst
+                                 ? now_.ns
+                                 : ptb_refill_ns_ + (static_cast<i64>(add) * ptb_interval_ns);
+        }
+        if (ptb_tokens_ == 0) {
+            counters().ptb_limited.add();
+            return;
+        }
+        std::array<u8, io::vnet::size + io::ptb_max_v6> buf{}; // a zero vnet header: no GSO
+        usize const head = vnet_ ? io::vnet::size : 0;
+        usize const n = io::build_ptb(pkt, static_cast<u16>(e), std::span(buf).subspan(head));
+        if (n == 0) {
+            return;
+        }
+        --ptb_tokens_;
+        auto const w = os::write_packet(slot_.tun.get(), std::span(buf).first(head + n));
+        if (w && *w) {
+            counters().ptb_sent.add();
+        } else {
+            counters().tun_write_drop.add();
         }
     }
 
@@ -870,15 +1530,30 @@ private:
     // Encrypts tx_pkt_[0, count) for `peer` and moves them to the send
     // batch. False (nothing changed) when no keypair can send.
     template <typename BufOf>
-    bool encrypt_and_queue(PeerId peer, sockaddr_in6 const& to, usize count, BufOf buf_of) noexcept
+    bool encrypt_and_queue(PeerId peer, sockaddr_in6 const& to, usize count, u32 cap,
+                           BufOf buf_of) noexcept
     {
-        auto const r = sessions().encrypt(peer, std::span(tx_pkt_).first(count), rt_.mtu, now_);
-        if (r.status != SendStatus::ok) {
+        auto const b = reserve(peer, count);
+        if (b.keypair == nullptr) {
             return false;
         }
+        if (offload_) {
+            submit_tx(peer, b, to, count, false, cap, buf_of);
+            return true;
+        }
+        seal_block(b, std::span(tx_pkt_).first(count), cap);
         note_sent(peer, count);
+        queue_singles(to, std::span<TxPacket const>(tx_pkt_).first(count), buf_of);
+        return true;
+    }
+
+    // Sealed single datagrams into the send batch, with one destination.
+    template <typename BufOf>
+    void queue_singles(sockaddr_in6 const& to, std::span<TxPacket const> pkts,
+                       BufOf buf_of) noexcept
+    {
         u32 dest = no_dest; // added with the first packet that fits
-        for (usize k = 0; k < count; ++k) {
+        for (usize k = 0; k < pkts.size(); ++k) {
             if (tx_n_ == tx_.size()) {
                 flush_sends();
                 dest = no_dest; // a flush that empties tx_ also empties tx_dest_
@@ -894,15 +1569,11 @@ private:
                 dest = add_dest(to);
             }
             tx_.at(tx_n_++) = TxEntry{.buf = buf_of(k),
-                                      .length = tx_pkt_.at(k).wire_len,
+                                      .length = pkts[k].wire_len,
                                       .dest = dest,
                                       .offset = tx_offset,
                                       .gso = 0};
         }
-        if (r.rekey_wanted) {
-            want_handshake(peer, WantReason::rekey_on_send);
-        }
-        return true;
     }
 
     // After encrypting `count` packets for `peer`: activity ticks and the
@@ -957,14 +1628,22 @@ private:
     }
 
     // The peer's endpoint as of this wakeup: one seqlock read per peer per
-    // wakeup (§7.1), shared by sending and the roaming check.
+    // wakeup (§7.1), shared by sending and the roaming check. Its Feature 6
+    // path word comes with it (path_cache_).
     [[nodiscard]] sockaddr_in6 const& cached_endpoint(PeerId peer) noexcept
     {
         if (endpoint_cache_peer_ != static_cast<u32>(peer)) {
             endpoint_cache_ = peers().endpoint(peer).load();
+            path_cache_ = peers().control(peer).path.load(std::memory_order_relaxed);
             endpoint_cache_peer_ = static_cast<u32>(peer);
         }
         return endpoint_cache_;
+    }
+
+    [[nodiscard]] u32 cached_path(PeerId peer) noexcept
+    {
+        (void)cached_endpoint(peer);
+        return path_cache_;
     }
 
     void stage(PeerId peer, BufId b, u32 len) noexcept
@@ -991,8 +1670,10 @@ private:
             PeerId const peer{p};
             u32 const gen = peers().control(peer).staged_gen.load(std::memory_order_relaxed);
             if (gen != staging_.drop_generation(p)) {
+                bool const removed =
+                    peers().control(peer).removed.load(std::memory_order_relaxed) != 0;
                 while (!staging_.empty(p)) {
-                    counters().staged_dropped.add();
+                    (removed ? counters().staged_dropped_removed : counters().staged_dropped).add();
                     pool_.free(staging_.pop(p).buf);
                 }
             } else {
@@ -1016,7 +1697,9 @@ private:
                 tx_pkt_.at(k) = tx_packet(pool_.bytes(e.buf), e.length);
                 staged_buf_.at(k) = e.buf;
             }
-            if (!encrypt_and_queue(peer, *to, count, [&](usize k) { return staged_buf_.at(k); })) {
+            u32 const cap = path_e(cached_path(peer), rt_.mtu);
+            if (!encrypt_and_queue(peer, *to, count, cap,
+                                   [&](usize k) { return staged_buf_.at(k); })) {
                 return;
             }
             for (usize k = 0; k < count; ++k) {
@@ -1239,18 +1922,16 @@ private:
         return sp->count;
     }
 
-    [[nodiscard]] io::SegmentLayout layout() const noexcept
+    [[nodiscard]] static io::SegmentLayout layout(u32 cap) noexcept
     {
-        return io::SegmentLayout{.head_room = proto::data_header_size,
-                                 .tail_room = crypto::aead_tag_size,
-                                 .mtu = rt_.mtu};
+        return io::SegmentLayout{
+            .head_room = proto::data_header_size, .tail_room = crypto::aead_tag_size, .mtu = cap};
     }
 
-    // §3.1 for one super-packet.
-    void send_superpacket(io::VnetHdr const& vh, io::SuperPacket const& sp,
-                          std::span<u8 const> pkt) noexcept
+    // §3.1 for one super-packet; Feature 6 §4 when its segments exceed E.
+    void send_superpacket(io::VnetHdr vh, io::SuperPacket sp, std::span<u8 const> pkt) noexcept
     {
-        usize const count = sp.count;
+        usize count = sp.count;
         if (sp.inner.payload_offset() + vh.gso_size > rt_.mtu) {
             counters().malformed.add(count); // segments would exceed the tunnel MTU
             return;
@@ -1260,7 +1941,7 @@ private:
             counters().inner_bad.add(count);
             return;
         }
-        auto const peer = rt_.routes.lookup(view->family(), view->destination());
+        auto const peer = rt_.sessions->route(view->family(), view->destination());
         if (!peer) {
             counters().no_route.add(count);
             return;
@@ -1272,6 +1953,16 @@ private:
             counters().no_endpoint.add(count);
             return;
         }
+        u32 const path = cached_path(*peer);
+        u32 const e = path_e(path, rt_.mtu);
+        auto const fit = fit_superpacket(vh, sp, pkt, path);
+        if (!fit) {
+            return;
+        }
+        if (*fit) {
+            ptb_for_first(vh, sp, pkt, e); // a re-cut TCP super-packet on a settled path
+        }
+        count = sp.count;
         if (!staging_.empty(static_cast<u32>(*peer))) {
             send_staged(*peer);
         }
@@ -1280,7 +1971,8 @@ private:
             split_to_singles(vh, sp, pkt, 0);
             return;
         }
-        usize const full = io::padded_length(sp.inner.payload_offset() + vh.gso_size, rt_.mtu) +
+        u32 const cap = std::max<u32>(e, static_cast<u32>(sp.inner.payload_offset() + vh.gso_size));
+        usize const full = io::padded_length(sp.inner.payload_offset() + vh.gso_size, cap) +
                            proto::data_header_size + crypto::aead_tag_size;
         usize const per_msg = std::min(gso_max_segments, gso_max_bytes / full);
         usize first = 0;
@@ -1293,7 +1985,7 @@ private:
             }
             std::span<u8> const room =
                 out->bytes.subspan(tx_offset, std::min(per_msg * full, gso_max_bytes));
-            auto const n = io::segment(csum_, vh, sp, pkt, layout(), first, room,
+            auto const n = io::segment(csum_, vh, sp, pkt, layout(cap), first, room,
                                        std::span(segs_).first(per_msg));
             if (!n || *n == 0) {
                 pool_.free(out->id);
@@ -1308,18 +2000,21 @@ private:
                     .inner_len = static_cast<u32>(g.inner_len),
                     .wire_len = 0};
             }
-            auto const r = sessions().encrypt(*peer, std::span(tx_pkt_).first(*n), rt_.mtu, now_);
-            if (r.status != SendStatus::ok) {
+            auto const b = reserve(*peer, *n);
+            if (b.keypair == nullptr) {
                 // No usable keypair: the rest goes the single-packet way,
                 // which stages it and asks for a handshake.
                 pool_.free(out->id);
                 split_to_singles(vh, sp, pkt, first);
                 return;
             }
-            note_sent(*peer, *n);
-            if (r.rekey_wanted) {
-                want_handshake(*peer, WantReason::rekey_on_send);
+            if (offload_) {
+                submit_tx(*peer, b, *to, *n, true, cap, [&](usize) { return out->id; });
+                first += *n;
+                continue;
             }
+            seal_block(b, std::span(tx_pkt_).first(*n), cap);
+            note_sent(*peer, *n);
             usize total = 0;
             for (usize k = 0; k < *n; ++k) {
                 total += tx_pkt_.at(k).wire_len;
@@ -1331,6 +2026,61 @@ private:
                                   .offset = tx_offset,
                                   .gso = static_cast<u16>(*n > 1 ? tx_pkt_.at(0).wire_len : 0)});
             first += *n;
+        }
+    }
+
+    // Feature 6 §4 for a super-packet whose segments exceed E: TCP is re-cut
+    // to fit (`vh` and `sp` change), UDP dropped with a PTB or sent whole.
+    // Empty if dropped; else whether a PTB is due.
+    [[nodiscard]] std::optional<bool> fit_superpacket(io::VnetHdr& vh, io::SuperPacket& sp,
+                                                      std::span<u8 const> pkt, u32 path) noexcept
+    {
+        u32 const e = path_e(path, rt_.mtu);
+        usize const count = sp.count;
+        if (sp.inner.payload_offset() + vh.gso_size <= e) {
+            return false;
+        }
+        bool const probing = (path & path_probing) != 0;
+        if (vh.gso_type != io::vnet::gso_udp_l4 && e > sp.inner.payload_offset()) {
+            vh.gso_size = static_cast<u16>(e - sp.inner.payload_offset());
+            auto const re = io::plan_segments(vh, pkt);
+            if (!re) {
+                counters().inner_bad.add(count);
+                return std::nullopt;
+            }
+            sp = *re;
+            counters().tx_recut_tcp.add();
+            return !probing;
+        }
+        if (over_mtu_drop(first_segment(vh, sp, pkt), probing)) {
+            counters().tx_over_mtu_dropped.add(count);
+            ptb_for_first(vh, sp, pkt, e);
+            return std::nullopt;
+        }
+        counters().tx_over_mtu_fragmented.add(count);
+        return false;
+    }
+
+    // The first segment's inner bytes: what §4's table looks at.
+    [[nodiscard]] static std::span<u8 const> first_segment(io::VnetHdr const& vh,
+                                                           io::SuperPacket const& sp,
+                                                           std::span<u8 const> pkt) noexcept
+    {
+        return pkt.first(std::min(pkt.size(), sp.inner.payload_offset() + vh.gso_size));
+    }
+
+    // §4.1: a PTB quoting the super-packet's first segment with its lengths
+    // corrected, cut into a stack buffer.
+    void ptb_for_first(io::VnetHdr const& vh, io::SuperPacket const& sp, std::span<u8 const> pkt,
+                       u32 e) noexcept
+    {
+        std::array<u8, max_mtu + proto::data_min_size + proto::padding_multiple> room{};
+        std::array<io::Segment, 1> seg{};
+        auto const n = io::segment(csum_, vh, sp, pkt, layout(rt_.mtu), 0, room, seg);
+        if (n && *n == 1) {
+            send_ptb(
+                std::span(room).subspan(seg[0].offset + proto::data_header_size, seg[0].inner_len),
+                e);
         }
     }
 
@@ -1353,7 +2103,7 @@ private:
             }
             std::array<io::Segment, 1> seg{};
             auto const n =
-                io::segment(csum_, vh, sp, pkt, layout(), i,
+                io::segment(csum_, vh, sp, pkt, layout(rt_.mtu), i,
                             b->bytes.subspan(tx_offset, rt::small_stride - tx_offset), seg);
             if (!n || *n != 1) {
                 counters().malformed.add();
@@ -1493,14 +2243,51 @@ private:
     rt::BufferPool pool_;
     os::Epoll epoll_;
     Staging staging_;
+    std::vector<u16> refs_; // per buffer: its receive, its packets in jobs or waiting for the TUN
     MonoTime now_{};
+
+    // Feature 5 receive pipeline (§2 to §5).
+    RxPipe& rxp_ = slot_.rx;
+    bool offload_ = rt_.workers > 1 || forced_pipeline(); // else every job runs inline
+    // Slots one peer may hold while helpers have its jobs (0058, 0059).
+    // 0060 (provisional): 0059's share of 8 full jobs per table, counted in packets.
+    usize rx_peer_packets_ = rt_.workers > 1 ? rx_slots / 4 * rx_job_min : ~usize{0};
+    usize tx_peer_packets_ = rt_.workers > 1 ? tx_slots / 4 * tx_job_max : ~usize{0};
+    usize peer_slots_ = rt_.workers > 1 ? rx_slots / 4 * 3 : rx_slots;
+    u32 stalled_peer_ = no_peer; // timed out at its share; drops without waiting
+    u32 rx_open_ = no_slot;      // the job stage 1 is filling
+    u32 rx_open_peer_ = no_peer;
+    usize rx_queued_ = 0;   // jobs pushed since the deque was last emptied
+    u32 in_peer_ = no_peer; // stage 1's last peer, this wakeup
+    bool in_owned_ = false;
+    u32 victim_ = 0;
+    bool stole_ = false;     // ran another worker's job: look for more before sleeping
+    bool pulling_ = false;   // 0064: counted in rt_.pulling
+    bool push_mode_ = false; // 0064: under load, queued jobs stay for helpers
+    bool take_back_ = false; // 0064: run own jobs this pass (nobody pulls)
+    usize pass_queued_ = 0;  // jobs pushed this pass
+    i64 rx_top_ = -1;        // deque tops at the last trim
+    i64 tx_top_ = -1;
+    u32 load_passes_ = 0; // passes running that pushed a job
+    // Feature 5 send pipeline (§2, §5.2): each slot's buffers and destination.
+    TxPipe& txp_ = slot_.tx;
+    std::array<std::array<BufId, tx_job_max>, tx_slots> tx_slot_buf_{};
+    std::array<sockaddr_in6, tx_slots> tx_slot_to_{};
+    usize tx_queued_ = 0;           // send jobs pushed since the deque was last emptied
+    u32 tx_stalled_peer_ = no_peer; // as stalled_peer_, for sends
+    std::array<std::array<BufId, rx_job_min>, rx_slots> item_buf_{};
+    std::array<std::array<sockaddr_in6, rx_job_min>, rx_slots> slot_src_{}; // a job's sources
+    std::array<std::array<u8, rx_job_min>, rx_slots> item_src_{};           // each packet's
+    sockaddr_in6 const* last_from_ = nullptr; // the open job's last source, this drain
+    usize src_n_ = 0;
+    std::optional<session::RcuReadLock> rx_hold_; // keeps open slots' keypairs across epoll_wait
 
     // Receive scratch.
     std::array<mmsghdr, batch> rx_msg_{};
     std::array<iovec, batch> rx_iov_{}; // NOLINT(misc-include-cleaner): see the include
     std::array<sockaddr_in6, batch> rx_addr_{};
     std::array<BufId, batch> rx_buf_{};
-    std::array<Delivery, batch> deliver_{};
+    std::array<Delivery, rx_slots * rx_job_min> deliver_{};
     usize deliver_n_ = 0;
     bool promoted_pending_ = false;
 
@@ -1512,6 +2299,8 @@ private:
     std::array<usize, batch> group_{};
     std::array<TxPacket, batch> tx_pkt_{};
     std::array<BufId, batch> staged_buf_{};
+    u32 ptb_tokens_ = ptb_burst; // Feature 6 §4.1
+    i64 ptb_refill_ns_ = 0;
     std::array<TxEntry, 2 * batch> tx_{};
     std::array<mmsghdr, 2 * batch> tx_msg_{};
     std::array<iovec, 2 * batch> tx_iov_{}; // NOLINT(misc-include-cleaner): see the include
@@ -1521,8 +2310,9 @@ private:
     bool want_writable_ = false;
     sockaddr_in6 endpoint_cache_{};
     u32 endpoint_cache_peer_ = no_peer;
-    u32 rx_peer_ = no_peer; // on_data's last peer, this wakeup
-    bool rx_owned_ = false;
+    u32 path_cache_ = 0;    // the cached peer's path word
+    io::InnerRun rx_run_{}; // the last inner run seen; any value is safe (0057)
+    u32 rx_peer_ = no_peer; // commit_one's last peer, this wakeup
     PeerActivity* rx_act_ = nullptr;
 
     bool udp_paused_ = false;
@@ -1538,8 +2328,8 @@ private:
                (os::tun_offload::uso4 | os::tun_offload::uso6),
         .single_flags = 0}};
     TunSink tun_sink_{slot_.tun.get(), slot_.counters};
-    std::array<BufId, batch> held_{}; // buffers the coalescer's packets are in
-    usize held_n_ = 0;
+    std::array<BufId, rx_slots * rx_job_min> release_{}; // references the coalescer's packets hold
+    usize release_n_ = 0;
     std::array<mmsghdr, gro_batch> gro_msg_{};
     std::array<std::array<iovec, 2>, gro_batch> gro_iov_{}; // NOLINT(misc-include-cleaner)
     std::array<BufId, gro_batch> gro_large_{};

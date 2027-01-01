@@ -102,8 +102,9 @@ set_tests_properties(fuzz_io_csum PROPERTIES
 
 # Feature 4 §11.3: the §7 validators (vnet header, inner IPv4, TCP, UDP; the
 # inner IPv6 validator is fuzz_wire_inner's), the segmenter, the coalescer
-# and the §8.3 link reply, one binary each, chosen by STYX_FUZZ_IO.
-set(_styx_io_targets vnet ipv4 tcp udp segment coalesce link)
+# and the §8.3 link reply, one binary each, chosen by STYX_FUZZ_IO. Feature 5
+# M1b adds the run parse against parse_inner (decision 0057).
+set(_styx_io_targets vnet ipv4 tcp udp segment coalesce link run)
 foreach(_name IN LISTS _styx_io_targets)
     list(FIND _styx_io_targets ${_name} _index)
     set(_target fuzz_io_${_name})
@@ -117,7 +118,7 @@ foreach(_name IN LISTS _styx_io_targets)
     set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/${_name}")
     if(_name STREQUAL "vnet")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/segment")
-    elseif(_name STREQUAL "ipv4")
+    elseif(_name STREQUAL "ipv4" OR _name STREQUAL "run")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/inner")
     elseif(_name STREQUAL "tcp" OR _name STREQUAL "udp")
         set(_seeds "${PROJECT_SOURCE_DIR}/tests/vectors/io/fuzz_seeds/l4")
@@ -125,6 +126,30 @@ foreach(_name IN LISTS _styx_io_targets)
         set(_seeds "")
     endif()
     add_test(NAME ${_target} COMMAND ${_target} -runs=200000 -max_len=70000 "${_corpus}" ${_seeds})
+    set_tests_properties(${_target} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+endforeach()
+
+# Feature 5 §11.3 (M4): the allowed-IPs trie against a linear reference.
+styx_add_fuzz_target(fuzz_session_trie trie_fuzz.cpp)
+target_link_libraries(fuzz_session_trie PRIVATE styx::session)
+set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/fuzz_session_trie")
+file(MAKE_DIRECTORY "${_corpus}")
+add_test(NAME fuzz_session_trie COMMAND fuzz_session_trie -runs=200000 -max_len=1024 "${_corpus}")
+set_tests_properties(fuzz_session_trie PROPERTIES
+    ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
+
+# Feature 6 §9: the §5 message validator, the route reply and the PTB builder.
+set(_styx_pmtu_targets ctl route ptb)
+foreach(_name IN LISTS _styx_pmtu_targets)
+    list(FIND _styx_pmtu_targets ${_name} _index)
+    set(_target fuzz_pmtu_${_name})
+    styx_add_fuzz_target(${_target} pmtu_fuzz.cpp)
+    target_compile_definitions(${_target} PRIVATE STYX_FUZZ_PMTU=${_index})
+    target_link_libraries(${_target} PRIVATE styx::io styx::proto)
+    set(_corpus "${CMAKE_CURRENT_BINARY_DIR}/corpus/${_target}")
+    file(MAKE_DIRECTORY "${_corpus}")
+    add_test(NAME ${_target} COMMAND ${_target} -runs=200000 -max_len=4096 "${_corpus}")
     set_tests_properties(${_target} PROPERTIES
         ENVIRONMENT_MODIFICATION "${STYX_SANITIZER_TEST_ENV}")
 endforeach()

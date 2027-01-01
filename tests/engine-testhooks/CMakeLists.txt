@@ -27,7 +27,8 @@ endif()
 
 # The fault-point build (feature 2 §11, M4; decision 0025): styx::os, and
 # the two libraries that call into it, compiled again from the same sources
-# with STYX_FAULT_POINTS=1. In this copy every startup system call asks
+# with STYX_FAULT_POINTS=1, and styx::session for its null AEAD (Feature 5
+# E1). In this copy every startup system call asks
 # os::fault_point whether to fail, each worker wakeup calls
 # engine::worker_fault_point and each handshake thread step calls
 # engine::handshake_fault_point; faults.cpp defines them for the program,
@@ -51,9 +52,11 @@ function(styx_fault_point_copy target copy)
     get_target_property(links ${target} LINK_LIBRARIES)
     list(TRANSFORM links REPLACE "^styx::os$" styx_os_faults)
     list(TRANSFORM links REPLACE "^styx::rt$" styx_rt_faults)
+    list(TRANSFORM links REPLACE "^styx::session$" styx_session_faults)
     target_link_libraries(${copy} PUBLIC ${links})
 endfunction()
 styx_fault_point_copy(styx_os styx_os_faults)
+styx_fault_point_copy(styx_session styx_session_faults)
 styx_fault_point_copy(styx_rt styx_rt_faults)
 styx_fault_point_copy(styx_engine styx_engine_faults)
 
@@ -61,9 +64,9 @@ if(NOT STYX_NETNS_TEST_HOOKS)
     return()
 endif()
 
-add_library(styx_test_hooks STATIC hooks.cpp faults.cpp)
+add_library(styx_test_hooks STATIC hooks.cpp faults.cpp flow_order.cpp)
 styx_target_defaults(styx_test_hooks)
-target_link_libraries(styx_test_hooks PUBLIC styx::session styx::crypto styx_engine_faults)
+target_link_libraries(styx_test_hooks PUBLIC styx_session_faults styx::crypto styx_engine_faults)
 
 add_executable(styx-engine-testhooks main.cpp)
 styx_target_defaults(styx-engine-testhooks)

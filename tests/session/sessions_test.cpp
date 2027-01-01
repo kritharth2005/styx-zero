@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string_view>
@@ -74,8 +75,7 @@ struct Side {
     std::unique_ptr<SessionTable> table;
 };
 
-struct Link {
-    RcuThread rcu; // this test thread reads and retires
+struct Pair {
     Side a;
     Side b;
     u8 next_key = 1;
@@ -119,6 +119,11 @@ struct Link {
         return r;
     }
 };
+
+struct RcuHolder {
+    RcuThread rcu; // this test thread reads and retires
+};
+struct Link : RcuHolder, Pair {};
 
 // A buffer for one outgoing packet with the headroom and tailroom of §5.
 struct Tx {
@@ -364,6 +369,27 @@ TEST(SessionsTest, NonIpPlaintextIsDropped)
     EXPECT_TRUE(c.authenticated) << "it authenticated; only the inner packet is bad";
 }
 
+// Feature 6 §5: a 0xF1 plaintext goes to the engine whole, padding included,
+// with no allowed-IPs check (it has no source address).
+TEST(SessionsTest, ControlPlaintextIsReturnedWhole)
+{
+    Link l;
+    ASSERT_TRUE(l.b.table->set_allowed_ips(peer0, prefixes({"10.0.0.0/24"})));
+    (void)l.handshake(t0);
+    std::vector<u8> msg(16, 0);
+    msg[0] = 0xF1;
+    // Inline send_one: c.packet points into the receive buffer.
+    RcuReadLock const lock;
+    Tx tx(msg);
+    ASSERT_EQ(l.a.table->encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t0).status, SendStatus::ok);
+    auto rx = l.b.table->decrypt(tx.wire(), t0);
+    ASSERT_TRUE(rx.has_value());
+    auto const c = l.b.table->commit(*rx, t0);
+    EXPECT_EQ(c.kind, CommitKind::control);
+    EXPECT_TRUE(c.authenticated);
+    EXPECT_TRUE(std::ranges::equal(c.packet, msg));
+}
+
 // §10.2 / §10.3: cryptokey routing checks the inner source on receive.
 TEST(SessionsTest, InnerSourceOutsideAllowedIpsIsDropped)
 {
@@ -437,6 +463,128 @@ TEST(SessionsTest, ForgedPacketLeavesWindowAndBufferUnchanged)
     ASSERT_TRUE(rx.has_value());
     EXPECT_EQ(l.b.table->commit(*rx, t0).kind, CommitKind::deliver);
     EXPECT_EQ(send_one(*l.a.table, *l.b.table, ipv4_packet(60), t0).kind, CommitKind::deliver);
+}
+
+// Feature 5 §2, §5.3: prepare on one thread, open on helper threads, commit in
+// order on the first.
+struct StagedResult {
+    CommitKind kind = CommitKind::drop;
+    RxDrop reason = RxDrop::malformed;
+    std::vector<u8> packet;
+};
+
+// Arrival order for `wires`: swaps, duplicates, and a forged copy of wire 5.
+std::vector<std::vector<u8>> arrivals_of(std::vector<std::vector<u8>> const& wires)
+{
+    std::vector<std::vector<u8>> out;
+    for (usize i = 0; i < wires.size(); ++i) {
+        usize j = i;
+        if (i % 7 == 3 && i + 1 < wires.size()) {
+            j = i + 1;
+        } else if (i % 7 == 4) {
+            j = i - 1;
+        }
+        out.push_back(wires[j]);
+        if (i % 11 == 0) {
+            out.push_back(wires[i]);
+        }
+    }
+    out.push_back(wires[5]);
+    out.back()[30] ^= 1U;
+    return out;
+}
+
+// Opens the prepared packets of `rx` on four threads; ok[i] says which authenticated.
+std::vector<u8> open_on_helpers(std::vector<std::optional<RxPacket>> const& rx)
+{
+    std::vector<u8> ok(rx.size(), 0);
+    std::vector<std::thread> helpers;
+    constexpr usize threads = 4;
+    helpers.reserve(threads);
+    for (usize h = 0; h < threads; ++h) {
+        helpers.emplace_back([&, h] {
+            RcuThread const rcu;
+            RcuReadLock const lock;
+            for (usize i = h; i < rx.size(); i += threads) {
+                ok[i] = rx[i] && SessionTable::open(*rx[i]) ? 1 : 0;
+            }
+        });
+    }
+    for (auto& t : helpers) {
+        t.join();
+    }
+    return ok;
+}
+
+std::vector<StagedResult> staged_receive(SessionTable& table, std::vector<std::vector<u8>>& in)
+{
+    RcuReadLock const lock;
+    std::vector<StagedResult> out(in.size());
+    std::vector<std::optional<RxPacket>> rx(in.size());
+    for (usize i = 0; i < in.size(); ++i) {
+        auto const p = table.prepare(in[i], t0);
+        if (p) {
+            rx[i] = *p;
+        } else {
+            out[i].reason = p.error();
+        }
+    }
+    auto const ok = open_on_helpers(rx);
+    for (usize i = 0; i < in.size(); ++i) {
+        auto const& p = rx[i];
+        if (!p.has_value()) {
+            continue;
+        }
+        if (ok[i] == 0) {
+            out[i].reason = RxDrop::auth_failed;
+            continue;
+        }
+        auto const c = table.commit(*p, t0);
+        out[i] = {.kind = c.kind, .reason = c.reason, .packet = {c.packet.begin(), c.packet.end()}};
+    }
+    return out;
+}
+
+// The same results as decrypt and commit, packet by packet.
+TEST(SessionsTest, StagedReceiveMatchesDecryptAndCommit)
+{
+    // Two links with the same indices and keys: one staged, one the reference.
+    Link l;
+    Pair m;
+    for (Pair* k : {static_cast<Pair*>(&l), &m}) {
+        k->a.idx.push(0x01020304);
+        k->b.idx.push(0x0A0B0C0D);
+        (void)k->handshake(t0);
+    }
+    std::vector<std::vector<u8>> wires;
+    {
+        RcuReadLock const lock;
+        for (usize i = 0; i < 96; ++i) {
+            Tx tx(ipv4_packet(40 + (i * 13 % 1300)));
+            ASSERT_EQ(l.a.table->encrypt(peer0, std::span{&tx.pkt, 1}, mtu, t0).status,
+                      SendStatus::ok);
+            wires.emplace_back(tx.wire().begin(), tx.wire().end());
+        }
+    }
+    auto arrivals = arrivals_of(wires);
+    auto copies = arrivals;
+    auto const staged = staged_receive(*l.b.table, arrivals);
+    RcuReadLock const lock;
+    for (usize i = 0; i < copies.size(); ++i) {
+        auto const d = m.b.table->decrypt(copies[i], t0);
+        // Accept and reject match (§5.3). A packet refused here as a known
+        // replay was prepared before its twin's commit when staged, so it is
+        // refused later, as a replay or, if forged, as a tag failure.
+        if (!d) {
+            EXPECT_EQ(staged[i].kind, CommitKind::drop) << i;
+            EXPECT_TRUE(d.error() == RxDrop::replay || staged[i].reason == d.error()) << i;
+            continue;
+        }
+        auto const c = m.b.table->commit(*d, t0);
+        EXPECT_EQ(staged[i].kind, c.kind) << i;
+        EXPECT_EQ(staged[i].reason, c.reason) << i;
+        EXPECT_TRUE(std::ranges::equal(staged[i].packet, c.packet)) << i;
+    }
 }
 
 TEST(SessionsTest, UnknownReceiverIndexIsDropped)
@@ -572,6 +720,59 @@ TEST(SessionsTest, BatchUsesConsecutiveCountersAndRespectsTheLimit)
     auto rx = l.b.table->decrypt(std::span{txs[0]->buf}.first(batch[0].wire_len), t0);
     ASSERT_TRUE(rx.has_value());
     EXPECT_EQ(rx->counter, (u64{1} << 32U) + 5);
+}
+
+// Feature 5 §5.2: blocks reserved in order on one thread and sealed on
+// others carry their own counters, and decrypt and commit in order; a block
+// that would reach REJECT_AFTER_MESSAGES is refused and says so.
+TEST(SessionsTest, ReservedBlocksSealOnHelpers)
+{
+    Link l;
+    auto [ka, kb] = l.handshake(t0);
+    constexpr usize blocks = 16;
+    constexpr usize per_block = 5;
+    std::vector<std::unique_ptr<Tx>> txs;
+    std::vector<TxPacket> pkts;
+    for (usize i = 0; i < blocks * per_block; ++i) {
+        txs.push_back(std::make_unique<Tx>(ipv4_packet(40 + i)));
+        pkts.push_back(txs.back()->pkt);
+    }
+    std::vector<TxBlock> reserved;
+    {
+        RcuReadLock const lock;
+        for (usize b = 0; b < blocks; ++b) {
+            reserved.push_back(l.a.table->reserve(peer0, per_block, t0));
+            ASSERT_NE(reserved.back().keypair, nullptr);
+            EXPECT_EQ(reserved.back().first, b * per_block);
+        }
+    }
+    std::vector<std::thread> helpers;
+    constexpr usize threads = 4;
+    helpers.reserve(threads);
+    for (usize h = 0; h < threads; ++h) {
+        helpers.emplace_back([&, h] {
+            RcuThread const rcu;
+            RcuReadLock const lock;
+            for (usize b = h; b < blocks; b += threads) {
+                SessionTable::seal(reserved[b], std::span{pkts}.subspan(b * per_block, per_block),
+                                   mtu);
+            }
+        });
+    }
+    for (auto& t : helpers) {
+        t.join();
+    }
+    RcuReadLock const lock;
+    for (usize i = 0; i < pkts.size(); ++i) {
+        auto rx = l.b.table->decrypt(std::span{txs[i]->buf}.first(pkts[i].wire_len), t0);
+        ASSERT_TRUE(rx.has_value()) << i;
+        EXPECT_EQ(rx->counter, i);
+        EXPECT_EQ(l.b.table->commit(*rx, t0).kind, CommitKind::deliver) << i;
+    }
+    ka->send_counter.store(proto::reject_after_messages - 4, std::memory_order_relaxed);
+    auto const late = l.a.table->reserve(peer0, per_block, t0);
+    EXPECT_EQ(late.keypair, nullptr);
+    EXPECT_TRUE(late.at_limit);
 }
 
 // §10.2 nonce uniqueness: across many keypairs and rekeys, send ≠ receive

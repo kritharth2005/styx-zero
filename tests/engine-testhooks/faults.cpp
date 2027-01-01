@@ -10,13 +10,18 @@
 #include "styx/os/clock.hpp"
 #include "styx/os/inject.hpp"
 
+#include <fcntl.h>
+#include <sys/types.h>
 #include <time.h> // NOLINT(modernize-deprecated-headers): nanosleep is POSIX
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace styx::testhooks {
 namespace {
@@ -27,13 +32,26 @@ struct Armed {
     std::optional<u32> wedge_worker;
     i64 wedge_after_ns = 0;
     i64 wedge_for_ns = 0; // 0: for good
+    std::optional<u32> stall_peer;
+    i64 stall_ns = 0;
 };
 Armed armed; // NOLINT(*-avoid-non-const-global-variables): set before the engine's threads start
 
+// One sealed counter block (Feature 5 §11.2), as the log file stores it.
+struct NonceBlock {
+    u32 index = 0;
+    u32 count = 0;
+    u64 first = 0;
+};
+constexpr usize nonce_capacity = usize{1} << 22U; // 64 MiB
+
 // NOLINTBEGIN(*-avoid-non-const-global-variables): shared by the engine's threads
+std::vector<NonceBlock> nonces; // sized by arm_faults, before the workers start
+std::atomic<usize> nonce_n{0};
 std::atomic<u64> calls{0};           // fault points reached
 std::atomic<i64> first_wakeup_ns{0}; // the wedged worker's first wakeup
 std::atomic<bool> stalled{false};    // a bounded wedge has run
+std::atomic<i64> last_stall_ns{0};   // the last stolen-job stall
 // NOLINTEND(*-avoid-non-const-global-variables)
 
 void say(char const* text, u64 a, char const* b) noexcept
@@ -51,12 +69,37 @@ void say(char const* text, u64 a, char const* b) noexcept
 
 } // namespace
 
-void arm_faults(HookOptions const& hooks) noexcept
+bool arm_faults(HookOptions const& hooks) noexcept
 {
+    if (hooks.nonce_log) {
+        nonces.resize(nonce_capacity);
+    }
     armed.fail_call = hooks.fail_call.value_or(0);
     armed.wedge_worker = hooks.wedge_worker;
     armed.wedge_after_ns = static_cast<i64>(hooks.wedge_after_ms) * 1'000'000;
     armed.wedge_for_ns = static_cast<i64>(hooks.wedge_for_ms) * 1'000'000;
+    armed.stall_peer = hooks.stall_peer;
+    armed.stall_ns = static_cast<i64>(hooks.stall_ms) * 1'000'000;
+    return true;
+}
+
+bool write_nonce_log(HookOptions const& hooks) noexcept
+{
+    if (!hooks.nonce_log || nonces.empty()) {
+        return true;
+    }
+    usize const n = nonce_n.load(std::memory_order_acquire);
+    usize const kept = std::min(n, nonce_capacity);
+    auto const bytes = std::as_bytes(std::span(nonces).first(kept));
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2)
+    int const fd = ::open(hooks.nonce_log->c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    bool ok =
+        fd >= 0 && ::write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size());
+    if (fd >= 0) {
+        ok = ::close(fd) == 0 && ok;
+    }
+    say("styx-engine: nonce-log blocks=%llu%s\n", n, n > kept ? " (over capacity)" : "");
+    return ok && n == kept;
 }
 
 } // namespace styx::testhooks
@@ -111,6 +154,41 @@ void worker_fault_point(u32 worker) noexcept
     for (;;) { // never returns: the heartbeat stops, work piles up
         constexpr timespec second{.tv_sec = 1, .tv_nsec = 0};
         (void)::nanosleep(&second, nullptr);
+    }
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): declared in inject.hpp
+void steal_fault_point(u32 owner, u32 peer) noexcept
+{
+    using styx::testhooks::armed;
+    if (!armed.stall_peer || *armed.stall_peer != peer) {
+        return;
+    }
+    constexpr i64 every_ns = 100'000'000;
+    i64 const now = os::boottime_now().ns;
+    i64 last = styx::testhooks::last_stall_ns.load(std::memory_order_relaxed);
+    if (now - last < every_ns ||
+        !styx::testhooks::last_stall_ns.compare_exchange_strong(last, now)) {
+        return;
+    }
+    styx::testhooks::say("styx-engine: fault: stalling a job of owner %llu%s\n", owner, "");
+    timespec want{.tv_sec = armed.stall_ns / 1'000'000'000,
+                  .tv_nsec = armed.stall_ns % 1'000'000'000};
+    timespec left{};
+    while (::nanosleep(&want, &left) != 0) {
+        want = left;
+    }
+}
+
+void nonce_fault_point(u32 index, u64 first, u32 count) noexcept
+{
+    using styx::testhooks::nonces;
+    if (nonces.empty()) {
+        return;
+    }
+    usize const i = styx::testhooks::nonce_n.fetch_add(1, std::memory_order_acq_rel);
+    if (i < styx::testhooks::nonce_capacity) {
+        nonces[i] = styx::testhooks::NonceBlock{.index = index, .count = count, .first = first};
     }
 }
 

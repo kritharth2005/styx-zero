@@ -159,24 +159,33 @@ jobs:
     # wireguard-go (tools/xcheck/go.mod pin) in network namespaces. Needs root
     # for `ip netns`, TUN and WireGuard devices. Decision 0016. The
     # rekey runs (about 2.6 min each) cannot overlap, so they set each job's
-    # time: netns runs 8 (Feature 1's 4 and the engine's W = 4) and
-    # netns-slow the other 8 (label slow, the engine's W = 1 and 2) on a
-    # second runner. About 25 and 22 min (decision 0024).
+    # time (decision 0024). Features 5 and 6 doubled the set, so each of
+    # netns and netns-slow runs as two presets on separate runners (0077):
+    # serial time locally about 32 and 23 min, 21 and 23 min.
     name: netns interop (kernel WireGuard, wireguard-go) ${{ matrix.preset }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - preset: netns
-            timeout: 40
-          - preset: netns-slow
-            timeout: 40
+          - preset: netns-core
+            timeout: 60
+            tests: 50
+          - preset: netns-pipeline
+            timeout: 50
+            tests: 41
+          - preset: netns-slow-engine
+            timeout: 45
+            tests: 36
+          - preset: netns-slow-pipeline
+            timeout: 45
+            tests: 36
           # Feature 3 (decision 0033 item 1): the lost-handshake matrix,
           # label lifecycle, 24 rekey runs that cannot overlap: 66.5 min
           # locally, so 100 here (decision 0036 Part D).
           - preset: netns-lifecycle
             timeout: 100
+            tests: 90
     timeout-minutes: ${{ matrix.timeout }}
     env:
       CC: gcc-13
@@ -186,8 +195,10 @@ jobs:
       - name: Install toolchain and network tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography \
-            gcc-13 g++-13 iproute2 iputils-ping wireguard-tools nftables
+          # iperf3 and ethtool for the steal and GRO runs, tcpdump for the path MTU ones.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ninja-build \
+            python3-cryptography gcc-13 g++-13 iproute2 iputils-ping wireguard-tools nftables \
+            iperf3 ethtool tcpdump
       - name: Install the pinned Go
         run: |
           tools/ci/install-go.sh "$RUNNER_TEMP"
@@ -207,7 +218,10 @@ jobs:
       # with no rekey involved, so the rekey cases judge loss only around
       # the rekey against the stream's background; local runs keep the
       # strict default (decision 0017).
+      # A stop below the job's limit, so a hang still leaves the job's log
+      # and the uploaded work directories (run.sh's watchdog dumps into them).
       - run: sudo --preserve-env=PATH env "PATH=$PATH" STYX_REKEY_STRICT=0 ctest --preset ${{ matrix.preset }}
+        timeout-minutes: ${{ matrix.tests }}
       # Every test's work directory, kept by run.sh under STYX_NETNS_LOGS, on
       # success too: flakes are investigated from their logs (decision
       # 0016), and passing runs record the runner's kernel and loss figures.
@@ -215,7 +229,7 @@ jobs:
       # logs, even throwaway ones. run.sh makes the files world-readable,
       # because they are written as root.
       - name: Upload the netns logs
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.preset }}-logs-attempt-${{ github.run_attempt }}

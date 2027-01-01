@@ -30,19 +30,33 @@ public:
     RcuThread& operator=(RcuThread&&) = delete;
 };
 
+// Read sections this thread holds through RcuReadLock: an inline load for the
+// per-packet asserts, where urcu_memb_read_ongoing() is a call (decision 0057).
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+inline thread_local int rcu_read_depth = 0;
+
 class RcuReadLock {
 public:
-    RcuReadLock() noexcept { urcu_memb_read_lock(); }
-    ~RcuReadLock() { urcu_memb_read_unlock(); }
+    RcuReadLock() noexcept
+    {
+        urcu_memb_read_lock();
+        ++rcu_read_depth;
+    }
+    ~RcuReadLock()
+    {
+        --rcu_read_depth;
+        urcu_memb_read_unlock();
+    }
     RcuReadLock(RcuReadLock const&) = delete;
     RcuReadLock& operator=(RcuReadLock const&) = delete;
     RcuReadLock(RcuReadLock&&) = delete;
     RcuReadLock& operator=(RcuReadLock&&) = delete;
 };
 
+// Inside an RcuReadLock on this thread (Styx takes read sections only through it).
 [[nodiscard]] inline bool in_rcu_read_section() noexcept
 {
-    return urcu_memb_read_ongoing() != 0;
+    return rcu_read_depth > 0;
 }
 
 // Waits until every keypair retired so far has been reclaimed (rcu_barrier).

@@ -60,9 +60,33 @@ BOOLEAN WireCheckInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t len);
 
 BOOLEAN WireCheckCompleteInnerUdp(uint32_t segment_len, uint8_t *base, uint32_t len);
 
+BOOLEAN WireCheckInnerIpv4tcpRun(uint8_t vihl, uint8_t doff, uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerIpv4tcpRun(uint8_t vihl, uint8_t doff, uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerIpv6tcpRun(uint8_t doff, uint32_t packet_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerIpv6tcpRun(uint8_t doff, uint32_t packet_len, uint8_t *base, uint32_t len);
+
 BOOLEAN WireCheckLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len);
 
 BOOLEAN WireCheckCompleteLinkReply(uint32_t msg_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCtlMessage(uint32_t plain_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteCtlMessage(uint32_t plain_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckInnerIcmpHead(uint32_t icmp_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteInnerIcmpHead(uint32_t icmp_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckRouteReply(uint32_t msg_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteRouteReply(uint32_t msg_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckRtAttrList(uint32_t list_len, uint8_t *base, uint32_t len);
+
+BOOLEAN WireCheckCompleteRtAttrList(uint32_t list_len, uint8_t *base, uint32_t len);
 #ifdef __cplusplus
 }
 #endif

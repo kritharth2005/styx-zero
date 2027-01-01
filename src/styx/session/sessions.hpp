@@ -15,27 +15,33 @@
 // takes a keypair out of the word retires it: removes it from the index
 // table, then defers its free with call_rcu (§4.3).
 //
-// Threads: install, retire_all and set_allowed_ips from the handshake or
-// control thread; encrypt from any registered thread; decrypt from any
-// registered thread; commit only from the peer's ordered receive stage. Every
-// data-path call runs inside an RcuReadLock (rcu.hpp).
+// Allowed IPs (Feature 5 §6.2): one PrefixTrie for all peers, written by the
+// control thread, read lock-free by the data path for routing and step 12.
+//
+// Threads: install, retire_all from the handshake or control thread;
+// set_allowed_ips and remove_allowed_ips from the control thread; encrypt from any registered
+// thread; decrypt from any registered thread; commit only from the peer's ordered receive stage.
+// Every data-path call runs inside an RcuReadLock (rcu.hpp).
 
 #include "styx/core/time.hpp"
 #include "styx/core/types.hpp"
 #include "styx/crypto/locked_memory.hpp"
 #include "styx/crypto/secret_slab.hpp"
 #include "styx/proto/constants.hpp"
+#include "styx/proto/messages.hpp"
 #include "styx/session/allowed_ips.hpp"
 #include "styx/session/index_table.hpp"
 #include "styx/session/keypair.hpp"
 #include "styx/session/memlock.hpp"
 #include "styx/session/noise.hpp"
 #include "styx/session/peer_id.hpp"
+#include "styx/session/prefix_trie.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -62,6 +68,15 @@ struct SendResult {
     bool rekey_wanted = false; // §5: past REKEY_AFTER_MESSAGES, or ours and > 120 s old
 };
 
+// encrypt() in two parts (Feature 5 §5.2): a counter block reserved by the
+// sending worker, then sealed by any thread while the keypair lives (RCU).
+struct TxBlock {
+    Keypair* keypair = nullptr; // null: no keypair can send (§5)
+    u64 first = 0;              // the block's first counter
+    bool at_limit = false;      // refused: the block would reach REJECT_AFTER_MESSAGES
+    bool rekey_wanted = false;
+};
+
 // §6.1 drops. Dropping a bad packet is a normal result, not an error.
 enum class RxDrop : u8 {
     malformed,        // step 2: not a data message
@@ -86,6 +101,7 @@ enum class CommitKind : u8 {
     drop,      // see `reason`
     keepalive, // step 11: authenticated, nothing to deliver
     deliver,   // step 13: `packet` goes to the TUN device
+    control,   // Feature 6 §5: `packet` is the plaintext of a message between Styx peers
 };
 
 struct CommitResult {
@@ -152,8 +168,20 @@ public:
     SessionTable(SessionTable&&) = delete;
     SessionTable& operator=(SessionTable&&) = delete;
 
-    // Configuration (control thread, before the peer has traffic).
+    // Control thread: the peer's prefixes become exactly `prefixes`; one
+    // another peer holds moves (§6.2). False if out of memory: the peer then
+    // holds a subset, so the caller removes the peer.
     [[nodiscard]] bool set_allowed_ips(PeerId peer, std::span<IpPrefix const> prefixes);
+    // Control thread: unmaps every prefix of `peer` (§6.3 removal).
+    void remove_allowed_ips(PeerId peer);
+
+    // §6.2 send lookup: the peer whose allowed IPs best match `destination`.
+    // Any thread, in an RcuReadLock.
+    [[nodiscard]] std::optional<PeerId> route(proto::IpFamily family,
+                                              std::span<u8 const> destination) const noexcept
+    {
+        return allowed_.lookup(family, destination);
+    }
 
     // §4.2 "handshake completes": takes the session's keys into a new
     // keypair and binds `session.local_index` (which the caller allocated)
@@ -175,10 +203,20 @@ public:
     // §5. In an RcuReadLock.
     [[nodiscard]] SendResult encrypt(PeerId peer, std::span<TxPacket> packets, u32 mtu,
                                      MonoTime now) noexcept;
+    // encrypt() in two parts: `n` counters for `peer`, then the packets sealed
+    // with them in order, from any thread in an RcuReadLock the keypair outlives.
+    [[nodiscard]] TxBlock reserve(PeerId peer, u64 n, MonoTime now) noexcept;
+    static void seal(TxBlock const& block, std::span<TxPacket> packets, u32 mtu) noexcept;
 
     // §6.1 steps 2 to 6, any thread. In an RcuReadLock.
     [[nodiscard]] std::expected<RxPacket, RxDrop> decrypt(std::span<u8> datagram,
                                                           MonoTime now) noexcept;
+    // decrypt() in two parts (Feature 5 §2): steps 2 to 5, then step 6. prepare's
+    // plaintext is still ciphertext; open() decrypts it in place, from any thread
+    // in an RcuReadLock that the keypair outlives. False: auth failed, unchanged.
+    [[nodiscard]] std::expected<RxPacket, RxDrop> prepare(std::span<u8> datagram,
+                                                          MonoTime now) noexcept;
+    [[nodiscard]] static bool open(RxPacket const& packet) noexcept;
 
     // §6.1 steps 7 to 13, the peer's ordered receive stage. In the same
     // RcuReadLock as the decrypt() that produced `packet`.
@@ -212,7 +250,6 @@ private:
         // Written by the handshake thread (install) and the peer's ordered
         // stage (promotion), always by CAS.
         std::atomic<u64> slots{empty_word};
-        AllowedIps allowed; // fixed after configuration
     };
 
     SessionTable(crypto::ObjectSlab<Keypair> slab, IndexTable& indices, usize max_peers);
@@ -228,6 +265,7 @@ private:
     crypto::ObjectSlab<Keypair> slab_;
     IndexTable* indices_;          // not owned
     std::vector<PeerState> peers_; // sized once
+    PrefixTrie allowed_;           // §6.2: every peer's allowed IPs
     // Keypairs ever retired (by any thread that retires: handshake, ordered
     // receive stage, control) and reclaimed (by the RCU callback thread).
     // Only the destructor reads them; see ~SessionTable.

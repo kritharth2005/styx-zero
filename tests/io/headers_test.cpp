@@ -303,5 +303,74 @@ TEST(InnerHeaders, MatchesTheOracleOnMutatedIpv4)
     }
 }
 
+// Feature 5 M1b (decision 0057): parse_in_run accepts a later packet exactly
+// when parse_inner gives it the run's header shape, and then agrees with it.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+std::vector<u8> tcp_packet(std::mt19937& rng, bool v4, usize ip_opts, usize tcp_opts, usize payload)
+{
+    usize const ip_len = v4 ? 20 + ip_opts : 40;
+    usize const l4_len = 20 + tcp_opts;
+    std::vector<u8> p(ip_len + l4_len + payload);
+    for (auto& b : p) {
+        b = static_cast<u8>(rng());
+    }
+    if (v4) {
+        p[0] = static_cast<u8>(0x40 | (ip_len / 4));
+        store_be16(p, off::ipv4_total_length, static_cast<u16>(p.size()));
+        store_be16(p, off::ipv4_flags_fragment, 0x4000);
+        p[off::ipv4_protocol] = ip_proto::tcp;
+    } else {
+        p[0] = static_cast<u8>(0x60 | (rng() % 16));
+        store_be16(p, off::ipv6_payload_length, static_cast<u16>(p.size() - 40));
+        p[off::ipv6_next_header] = ip_proto::tcp;
+    }
+    p[ip_len + 12] = static_cast<u8>(((l4_len / 4) << 4U) | (rng() % 8 == 0 ? rng() % 16 : 0));
+    return p;
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+TEST(InnerHeaders, RunParseMatchesParseInner)
+{
+    std::mt19937 rng(57); // NOLINT(cert-msc32-c,cert-msc51-cpp): reproducible
+    usize accepted = 0;
+    for (int c = 0; c < 20'000; ++c) {
+        bool const v4 = rng() % 2 == 0;
+        usize const ip_opts = v4 ? 4 * (rng() % 3) : 0;
+        usize const tcp_opts = 4 * (rng() % 4);
+        auto const p0 = tcp_packet(rng, v4, ip_opts, tcp_opts, 1 + (rng() % 1400));
+        auto const h0 = must(parse_inner(p0));
+        InnerRun const run = run_of(p0, h0);
+        ASSERT_NE(run.doff, 0);
+        // Mostly true run members, some with a header byte or the length changed.
+        auto p1 = rng() % 4 == 0 ? tcp_packet(rng, rng() % 2 == 0, 4 * (rng() % 3), 4 * (rng() % 4),
+                                              rng() % 1400)
+                                 : tcp_packet(rng, v4, ip_opts, tcp_opts, rng() % 1400);
+        if (rng() % 3 == 0) {
+            usize const at = rng() % std::min<usize>(p1.size(), 80);
+            p1[at] = static_cast<u8>(rng());
+        }
+        if (rng() % 8 == 0) {
+            p1.resize(rng() % (p1.size() + 1));
+        }
+        auto const got = parse_in_run(p1, run);
+        auto const want = p1.empty() ? std::nullopt : parse_inner(p1);
+        bool const may = want && want->total_len == p1.size() && want->family == h0.family &&
+                         want->l4 == ip_proto::tcp && !want->fragment &&
+                         want->ip_header_len == h0.ip_header_len &&
+                         p1[want->l4_offset() + 12] == run.doff && (!v4 || p1[0] == run.vihl);
+        ASSERT_EQ(got.has_value(), may) << "case " << c;
+        if (got && want) {
+            accepted += 1;
+            EXPECT_EQ(got->family, want->family);
+            EXPECT_EQ(got->ip_header_len, want->ip_header_len);
+            EXPECT_EQ(got->l4, want->l4);
+            EXPECT_EQ(got->l4_header_len, want->l4_header_len);
+            EXPECT_EQ(got->total_len, want->total_len);
+            EXPECT_EQ(got->fragment, want->fragment);
+        }
+    }
+    EXPECT_GT(accepted, 5'000U) << "the run path should take most true members";
+}
+
 } // namespace
 } // namespace styx::io

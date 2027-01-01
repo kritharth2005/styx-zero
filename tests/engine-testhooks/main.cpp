@@ -4,6 +4,8 @@
 #include "hooks.hpp"
 
 #include "styx/engine/engine.hpp"
+#include "styx/engine/inject.hpp"
+#include "styx/session/inject.hpp"
 
 #include "../netns/netns_util.hpp"
 
@@ -34,12 +36,28 @@ int main(int argc, char** argv)
     std::set_terminate([] { std::abort(); });
     try {
         auto split = styx::testhooks::split_args(std::span(argv, static_cast<std::size_t>(argc)));
-        styx::testhooks::arm_faults(split.hooks);
+        if (!styx::testhooks::arm_faults(split.hooks)) {
+            throw std::runtime_error("no memory for the nonce log");
+        }
+        styx::testhooks::arm_flow_order(split.hooks);
+        styx::session::null_aead = split.hooks.null_aead;
+        styx::engine::steal_always = split.hooks.steal_always;
+        styx::engine::churn_every_s = split.hooks.churn_every_s;
+        styx::engine::churn_count = split.hooks.churn_count;
+        styx::engine::hello_every_s = split.hooks.hello_every_s;
+        styx::engine::fixed_path = split.hooks.fixed_path;
+        styx::engine::pmtu_raise_s = split.hooks.pmtu_raise_s;
+        styx::engine::path_change_on_hup = split.hooks.path_change_on_hup;
         styx::testhooks::EphemeralRandom rng;
         if (split.hooks.ephemeral_file) {
             rng.fix_next_ephemeral(styx::netns::decode_key(read_line(*split.hooks.ephemeral_file)));
         }
-        return styx::engine::run(split.engine_argv, rng);
+        int const rc = styx::engine::run(split.engine_argv, rng);
+        styx::testhooks::report_flow_order();
+        if (!styx::testhooks::write_nonce_log(split.hooks)) {
+            return rc == 0 ? 1 : rc;
+        }
+        return rc;
     } catch (std::exception const& e) {
         std::cerr << "styx-engine-testhooks: " << e.what() << '\n';
         return 2;

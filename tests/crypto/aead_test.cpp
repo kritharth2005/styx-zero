@@ -10,10 +10,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace styx::crypto {
@@ -164,6 +167,76 @@ TEST(AeadTest, OnePassMatchesEverCryptAtEveryLength)
         ASSERT_EQ(a, plain) << "len " << len;
         ASSERT_TRUE(detail::aead_decrypt_hacl(key, nonce, ad, b, tb).has_value());
     }
+}
+
+// Feature 5 §5.4: helper threads run the one-pass AEAD and EverCrypt's on
+// random lengths (0 to 65,535), alignments and headroom offsets; they agree.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+TEST(AeadTest, OnePassMatchesEverCryptFromHelperThreads)
+{
+    if (!detail::aead_one_pass()) {
+        GTEST_SKIP() << "no AVX2: the one-pass AEAD is not used";
+    }
+    constexpr int threads = 4;
+    constexpr int rounds = 150;
+    constexpr usize max_len = 65'535;
+    constexpr usize max_offset = 127;
+    std::atomic<int> bad{0};
+    std::vector<std::thread> ts;
+    ts.reserve(threads);
+    for (int t = 0; t < threads; ++t) {
+        ts.emplace_back([&bad, t] {
+            std::mt19937 rng(
+                static_cast<u32>(540 + t)); // NOLINT(cert-msc32-c,cert-msc51-cpp): fixed seed
+            auto byte = [&rng] {
+                return static_cast<u8>(rng());
+            };
+            std::vector<u8> a(max_offset + max_len);
+            std::vector<u8> b(max_offset + max_len);
+            for (int r = 0; r < rounds; ++r) {
+                // Half the rounds stay at packet sizes, where most traffic is.
+                usize const len = r % 2 == 0 ? rng() % 2049 : rng() % (max_len + 1);
+                usize const oa = rng() % (max_offset + 1);
+                usize const ob = rng() % (max_offset + 1);
+                std::array<u8, aead_key_size> kb{};
+                for (auto& x : kb) {
+                    x = byte();
+                }
+                SecretKey32 const key{std::span<u8 const, aead_key_size>{kb}};
+                std::array<u8, aead_nonce_size> nonce{};
+                for (auto& x : nonce) {
+                    x = byte();
+                }
+                std::vector<u8> ad(rng() % 33);
+                for (auto& x : ad) {
+                    x = byte();
+                }
+                std::vector<u8> plain(len);
+                for (auto& x : plain) {
+                    x = byte();
+                }
+                auto const da = std::span<u8>(a).subspan(oa, len);
+                auto const db = std::span<u8>(b).subspan(ob, len);
+                std::ranges::copy(plain, da.begin());
+                std::ranges::copy(plain, db.begin());
+                std::array<u8, aead_tag_size> ta{};
+                std::array<u8, aead_tag_size> tb{};
+                detail::aead_encrypt_nonce(key, nonce, ad, da, ta);
+                detail::aead_encrypt_hacl(key, nonce, ad, db, tb);
+                bool ok = ta == tb && std::ranges::equal(da, db);
+                ok = ok && detail::aead_decrypt_nonce(key, nonce, ad, db, tb).has_value();
+                ok = ok && detail::aead_decrypt_hacl(key, nonce, ad, da, ta).has_value();
+                ok = ok && std::ranges::equal(da, plain) && std::ranges::equal(db, plain);
+                if (!ok) {
+                    bad.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    for (auto& t : ts) {
+        t.join();
+    }
+    EXPECT_EQ(bad.load(), 0);
 }
 
 } // namespace

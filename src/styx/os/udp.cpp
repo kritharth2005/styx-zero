@@ -137,6 +137,17 @@ std::expected<Fd, Error> open_udp_reuseport(UdpOptions const& opts) noexcept
     if (auto r = set_int(fd.get(), SOL_SOCKET, SO_REUSEPORT, 1, "setsockopt SO_REUSEPORT"); !r) {
         return std::unexpected(r.error());
     }
+    // Feature 6 §3: IPv4 DF clear, ICMP-learned MTUs ignored; IPv6 still uses them.
+    if (auto r = set_int(fd.get(), IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_OMIT,
+                         "setsockopt IP_MTU_DISCOVER");
+        !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = set_int(fd.get(), IPPROTO_IPV6, IPV6_MTU_DISCOVER, IPV6_PMTUDISC_DONT,
+                         "setsockopt IPV6_MTU_DISCOVER");
+        !r) {
+        return std::unexpected(r.error());
+    }
     if (opts.recv_buffer > 0) {
         if (auto r = set_buffer(fd.get(), SO_RCVBUFFORCE, SO_RCVBUF, opts.recv_buffer); !r) {
             return std::unexpected(r.error());
@@ -206,6 +217,45 @@ bool send_one(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcep
         auto const* addr = reinterpret_cast<sockaddr const*>(&to);
         ssize_t const n = ::sendto(fd, bytes.data(), bytes.size(), MSG_DONTWAIT, addr, sizeof to);
         if (n >= 0) {
+            return true;
+        }
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+}
+
+bool send_df(int fd, std::span<u8 const> bytes, sockaddr_in6 const& to) noexcept
+{
+    if (IN6_IS_ADDR_V4MAPPED(&to.sin6_addr)) {
+        int probe = IP_PMTUDISC_PROBE;
+        int omit = IP_PMTUDISC_OMIT;
+        if (::setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &probe, sizeof probe) != 0) {
+            return false;
+        }
+        bool const ok = send_one(fd, bytes, to);
+        (void)::setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &omit, sizeof omit);
+        return ok;
+    }
+    alignas(cmsghdr) std::array<u8, CMSG_SPACE(sizeof(int))> room{};
+    // NOLINTNEXTLINE(misc-include-cleaner): iovec comes with <sys/socket.h>
+    iovec iov{.iov_base = const_cast<u8*>(bytes.data()), // NOLINT(*-const-cast): sendmsg's API
+              .iov_len = bytes.size()};
+    msghdr h{};
+    h.msg_name = const_cast<sockaddr_in6*>(&to); // NOLINT(*-const-cast): sendmsg's API
+    h.msg_namelen = sizeof to;
+    h.msg_iov = &iov;
+    h.msg_iovlen = 1;
+    h.msg_control = room.data();
+    h.msg_controllen = room.size();
+    cmsghdr* c = CMSG_FIRSTHDR(&h);
+    c->cmsg_level = IPPROTO_IPV6;
+    c->cmsg_type = IPV6_DONTFRAG;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    int const one = 1;
+    std::memcpy(CMSG_DATA(c), &one, sizeof one);
+    for (;;) {
+        if (::sendmsg(fd, &h, MSG_DONTWAIT) >= 0) {
             return true;
         }
         if (errno != EINTR) {
