@@ -136,6 +136,8 @@ private:
         lifecycle::State s{};
         MonoTime armed = lifecycle::never;
         WakeSeen seen{}; // the ticks the last evaluation read
+        WakeSeen held{}; // the ticks a sweep last skipped for (0075)
+        bool holding = false;
         rt::Timer timer{&LifecycleDriver::on_timer, this};
     };
     [[nodiscard]] Peer& peer_(PeerId p) noexcept;

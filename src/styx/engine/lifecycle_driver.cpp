@@ -243,6 +243,7 @@ void LifecycleDriver::evaluate(Peer& p, Input const& first, MonoTime now,
         }
         u8 const passed = execute(p, before, r, now, seen, src);
         p.seen = seen;
+        p.holding = false;
         arm(p, r.deadline);
 #ifndef NDEBUG
         // §4.1, in builds with assertions on: a keyed phase has a usable
@@ -485,8 +486,11 @@ void LifecycleDriver::sweep(MonoTime now) noexcept
         WakeSeen seen;
         lc::Observed const o = observe(p.id, now, seen);
         // 0075: a wanted tick that moved is an edge whose worker has not
-        // taken the bit yet; its event will report it.
-        if (edge_moved(p.s.wake_wanted, p.seen, seen)) {
+        // taken the bit yet; its event will report it. Unchanged at the
+        // next visit, the event was dropped (ring full): correct it then.
+        if (edge_moved(p.s.wake_wanted, p.seen, seen) && (!p.holding || p.held != seen)) {
+            p.held = seen;
+            p.holding = true;
             continue;
         }
         lc::StepResult const r = lc::step(copy, Input{.kind = InputKind::deadline}, now, o, draws);

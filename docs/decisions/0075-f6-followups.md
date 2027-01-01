@@ -93,6 +93,40 @@ nor the passive keepalive is armed. The path MTU tests do exactly that.
 sweep treats a moved `tx_first_since_rx` like a moved tick.
 `LifecycleDriver.SweepLeavesAHalfStoredSendAlone` asserts without the fix.
 
+**In a release build** the assertion is compiled out. The sweep logs
+`warning what=lifecycle_sweep_correction`, counts it, and evaluates the
+peer with a deadline input. Nothing is due, so the evaluation only arms
+the stale timer at the time the send's own event would arm it a moment
+later. There is no extra handshake, no keepalive and no change of phase.
+The one visible effect is the counter: `lifecycle-summary` reports
+`lifecycle_sweep_corrections=1`, which the netns tests fail on in every
+build (run.sh).
+
+**A skipped peer is always picked up later.** The sweep skips a peer in
+three cases:
+- a wanted bit a worker took: its event is queued. If the queue was
+  full, the worker gives the bit back, so the next sweep no longer skips.
+- a handshake request flag: cleared when its event is handled, or by the
+  worker at once if the queue was full.
+- a moved tick (this section): the event may have been dropped, with the
+  bit given back and no later tick change to retry it. The first skip
+  now remembers the ticks. A sweep that finds the same ticks at the
+  peer's next visit (a second later) evaluates it, as a correction.
+  `LifecycleDriver.SweepCorrectsAnEdgeWhoseEventWasDropped` checks this.
+
+**Every multi-step write the sweep reads** (in `observe`):
+
+| Write | Writer | Status |
+|---|---|---|
+| `last_rx`, then `last_data_rx` | worker, on receive | Safe. Both are covered by `wake_rx`. When `wake_rx` is not wanted, a receive only moves deadlines later: the stale rule disarms, the probe moves out, and the passive keepalive keeps its first receive. |
+| `tx_first_since_rx`, then `last_data_tx` | worker, on send | Fixed above. |
+| `last_tx` (any send, including control's keepalives and probes) | worker, control | Safe: the lifecycle does not read it. |
+| endpoint store, then `endpoint_changed` (which the lifecycle ignores) | worker, on roam | Safe. Only presence is read, and roaming follows a receive that already moved `last_rx`. That receive disarms the stale rule. It arms the probe no earlier than the passive keepalive, which is armed whenever `wake_rx` is not wanted. |
+| current keypair (promotion), then `promoted` | worker | Safe. Before the event the responder is Connecting, where a usable key arms nothing new. In a keyed phase the newer key only moves expiry later. |
+| keypair from the handshake thread, then its result | handshake thread | Safe, for the same reason. |
+| send counter past REJECT_AFTER_MESSAGES | worker | Not reachable: a rekey is requested at REKEY_AFTER_MESSAGES, far below it. |
+| `handshake_wanted`, wake bits | worker | The skips above. |
+
 ## 4. CF-4 send at W = 1 (0074)
 
 The path word is now read with the per-wakeup endpoint cache, not once

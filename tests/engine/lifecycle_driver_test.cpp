@@ -273,6 +273,38 @@ TEST(LifecycleDriver, SweepLeavesAHalfStoredSendAlone)
     EXPECT_EQ(r.driver.sweep_corrections(), 0U);
 }
 
+// A worker stored a tick but its event was dropped (ring full: it gave the
+// bit back). The first sweep skips the peer; the next, a second later with
+// nothing new, corrects it rather than skipping forever (0075).
+TEST(LifecycleDriver, SweepCorrectsAnEdgeWhoseEventWasDropped)
+{
+    MonoTime const t0{1'000 * ns_per_s};
+    Rig r(t0);
+    r.io.key = lc::Keys{.usable = true, .created = t0, .we_initiated = true};
+    r.driver.start(1, t0);
+    r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                 .peer = 0,
+                                                 .epoch = r.driver.state(peer0).epoch},
+                                 t0);
+    MonoTime const t1{t0.ns + ns_per_s};
+    r.receive(t1);
+    r.control(t1);
+    ASSERT_NE(r.driver.state(peer0).wake_wanted & lc::wake_tx, 0);
+
+    MonoTime const t2{t1.ns + ns_per_s};
+    r.send_first_half(t2);
+    r.peers.activity(peer0).last_data_tx.store(tick_of(t2), std::memory_order_seq_cst);
+    r.driver.sweep(MonoTime{t2.ns + (10 * ms)});
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
+    MonoTime const t3{t2.ns + ns_per_s};
+#ifdef NDEBUG
+    r.driver.sweep(t3);
+    EXPECT_EQ(r.driver.sweep_corrections(), 1U);
+#else
+    EXPECT_DEATH(r.driver.sweep(t3), "sweep_corrections_ == 0");
+#endif
+}
+
 // Feature 2's rule, kept: one handshake request event per attempt. While
 // the peer is Rekeying the automaton ignores the workers' rekey requests,
 // so the request flag stays set and workers raise no more; it is cleared
