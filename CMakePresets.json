@@ -152,6 +152,42 @@
       "filter": { "include": { "label": "^slow$" }, "exclude": { "label": "^lifecycle$" } }
     },
     {
+      "name": "netns-core",
+      "displayName": "netns, split for CI: Feature 1 to 4 families",
+      "inherits": "netns",
+      "filter": {
+        "include": { "label": "netns" },
+        "exclude": { "label": "^slow$", "name": "^Netns(Mtu|Pipeline|Steal)\\." }
+      }
+    },
+    {
+      "name": "netns-pipeline",
+      "displayName": "netns, split for CI: pipeline, steal and path MTU families",
+      "inherits": "netns",
+      "filter": {
+        "include": { "label": "netns", "name": "^Netns(Mtu|Pipeline|Steal)\\." },
+        "exclude": { "label": "^slow$" }
+      }
+    },
+    {
+      "name": "netns-slow-engine",
+      "displayName": "netns-slow, split for CI: all but pipeline and steal",
+      "inherits": "netns-slow",
+      "filter": {
+        "include": { "label": "^slow$" },
+        "exclude": { "label": "^lifecycle$", "name": "^Netns(Pipeline|Steal)\\." }
+      }
+    },
+    {
+      "name": "netns-slow-pipeline",
+      "displayName": "netns-slow, split for CI: pipeline and steal",
+      "inherits": "netns-slow",
+      "filter": {
+        "include": { "label": "^slow$", "name": "^Netns(Pipeline|Steal)\\." },
+        "exclude": { "label": "^lifecycle$" }
+      }
+    },
+    {
       "name": "netns-lifecycle",
       "displayName": "Feature 3 lifecycle runs in network namespaces (root)",
       "configurePreset": "netns",

@@ -159,19 +159,23 @@ jobs:
     # wireguard-go (tools/xcheck/go.mod pin) in network namespaces. Needs root
     # for `ip netns`, TUN and WireGuard devices. Decision 0016. The
     # rekey runs (about 2.6 min each) cannot overlap, so they set each job's
-    # time: netns runs 8 (Feature 1's 4 and the engine's W = 4) and
-    # netns-slow the other 8 (label slow, the engine's W = 1 and 2) on a
-    # second runner. About 25 and 22 min (decision 0024).
+    # time (decision 0024). Features 5 and 6 doubled the set, so each of
+    # netns and netns-slow runs as two presets on separate runners (0077):
+    # serial time locally about 32 and 23 min, 21 and 23 min.
     name: netns interop (kernel WireGuard, wireguard-go) ${{ matrix.preset }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - preset: netns
-            timeout: 40
-          - preset: netns-slow
-            timeout: 40
+          - preset: netns-core
+            timeout: 60
+          - preset: netns-pipeline
+            timeout: 50
+          - preset: netns-slow-engine
+            timeout: 45
+          - preset: netns-slow-pipeline
+            timeout: 45
           # Feature 3 (decision 0033 item 1): the lost-handshake matrix,
           # label lifecycle, 24 rekey runs that cannot overlap: 66.5 min
           # locally, so 100 here (decision 0036 Part D).
@@ -186,8 +190,10 @@ jobs:
       - name: Install toolchain and network tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build python3-cryptography \
-            gcc-13 g++-13 iproute2 iputils-ping wireguard-tools nftables
+          # iperf3 and ethtool for the steal and GRO runs, tcpdump for the path MTU ones.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ninja-build \
+            python3-cryptography gcc-13 g++-13 iproute2 iputils-ping wireguard-tools nftables \
+            iperf3 ethtool tcpdump
       - name: Install the pinned Go
         run: |
           tools/ci/install-go.sh "$RUNNER_TEMP"
