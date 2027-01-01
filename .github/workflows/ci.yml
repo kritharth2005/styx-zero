@@ -170,17 +170,22 @@ jobs:
         include:
           - preset: netns-core
             timeout: 60
+            tests: 50
           - preset: netns-pipeline
             timeout: 50
+            tests: 41
           - preset: netns-slow-engine
             timeout: 45
+            tests: 36
           - preset: netns-slow-pipeline
             timeout: 45
+            tests: 36
           # Feature 3 (decision 0033 item 1): the lost-handshake matrix,
           # label lifecycle, 24 rekey runs that cannot overlap: 66.5 min
           # locally, so 100 here (decision 0036 Part D).
           - preset: netns-lifecycle
             timeout: 100
+            tests: 90
     timeout-minutes: ${{ matrix.timeout }}
     env:
       CC: gcc-13
@@ -213,7 +218,10 @@ jobs:
       # with no rekey involved, so the rekey cases judge loss only around
       # the rekey against the stream's background; local runs keep the
       # strict default (decision 0017).
+      # A stop below the job's limit, so a hang still leaves the job's log
+      # and the uploaded work directories (run.sh's watchdog dumps into them).
       - run: sudo --preserve-env=PATH env "PATH=$PATH" STYX_REKEY_STRICT=0 ctest --preset ${{ matrix.preset }}
+        timeout-minutes: ${{ matrix.tests }}
       # Every test's work directory, kept by run.sh under STYX_NETNS_LOGS, on
       # success too: flakes are investigated from their logs (decision
       # 0016), and passing runs record the runner's kernel and loss figures.
@@ -221,7 +229,7 @@ jobs:
       # logs, even throwaway ones. run.sh makes the files world-readable,
       # because they are written as root.
       - name: Upload the netns logs
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.preset }}-logs-attempt-${{ github.run_attempt }}
