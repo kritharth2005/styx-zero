@@ -76,6 +76,37 @@ struct Rig {
             });
         }
     }
+    // A worker saw an authenticated packet with no data (a keepalive or a
+    // Feature 6 control message) at `t`.
+    void receive_empty(MonoTime t)
+    {
+        PeerActivity& a = peers.activity(peer0);
+        touch_activity(a.last_rx, a.wake, tick_of(t), lc::wake_rx, [&]() noexcept {
+            pending.push_back(
+                WorkerEvent{.kind = WorkerEventKind::activity, .detail = lc::wake_rx, .peer = 0});
+            return true;
+        });
+    }
+    // The first half of a worker's data send at `t` (note_sent):
+    // tx_first_since_rx, stored before tx_data.
+    void send_first_half(MonoTime t) const
+    {
+        PeerActivity& a = peers.activity(peer0);
+        u32 const tick = tick_of(t);
+        if (restarts_tx_first(a.tx_first_since_rx.load(), a.last_rx.load(), tick)) {
+            a.tx_first_since_rx.store(tick, std::memory_order_relaxed);
+        }
+    }
+    // The second half: tx_data, with the wake bit.
+    void send_second_half(MonoTime t)
+    {
+        PeerActivity& a = peers.activity(peer0);
+        touch_activity(a.last_data_tx, a.wake, tick_of(t), lc::wake_tx, [&]() noexcept {
+            pending.push_back(
+                WorkerEvent{.kind = WorkerEventKind::activity, .detail = lc::wake_tx, .peer = 0});
+            return true;
+        });
+    }
     // A worker sent a data packet at `t` on a keypair created at `key`, the
     // initiator's: past REKEY_AFTER_TIME it asks for a rekey, through the
     // worker's own code. Returns whether an event was raised.
@@ -200,6 +231,45 @@ TEST(LifecycleDriver, SweepLeavesAnEdgeOnItsWay)
     MonoTime const t3{t2.ns + (20 * ms)};
     r.control(t3);
     r.driver.sweep(t3);
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
+}
+
+// The worker stores tx_first_since_rx before tx_data. A sweep that reads
+// tx_data between the two sees only the first: on its way, not missed.
+TEST(LifecycleDriver, SweepLeavesAHalfStoredSendAlone)
+{
+    MonoTime const t0{1'000 * ns_per_s};
+    Rig r(t0);
+    r.io.key = lc::Keys{.usable = true, .created = t0, .we_initiated = true};
+    r.driver.start(1, t0);
+    r.driver.on_handshake_result(HandshakeResult{.kind = HandshakeEvent::established,
+                                                 .peer = 0,
+                                                 .epoch = r.driver.state(peer0).epoch},
+                                 t0);
+    // Data in, data out, then a keepalive in: neither the stale rule nor the
+    // passive keepalive is armed, and control wants the next send.
+    MonoTime const t1{t0.ns + ns_per_s};
+    r.receive(t1);
+    r.control(t1);
+    MonoTime const t2{t1.ns + ns_per_s};
+    r.send_first_half(t2);
+    r.send_second_half(t2);
+    r.control(t2);
+    MonoTime const t3{t2.ns + ns_per_s};
+    r.receive_empty(t3);
+    r.control(t3);
+    ASSERT_NE(r.driver.state(peer0).wake_wanted & lc::wake_tx, 0);
+
+    // A sweep between the two halves of the next send.
+    MonoTime const t4{t3.ns + ns_per_s};
+    r.send_first_half(t4);
+    r.driver.sweep(MonoTime{t4.ns + (10 * ms)});
+    EXPECT_EQ(r.driver.sweep_corrections(), 0U);
+
+    r.send_second_half(t4);
+    MonoTime const t5{t4.ns + (20 * ms)};
+    r.control(t5);
+    r.driver.sweep(t5);
     EXPECT_EQ(r.driver.sweep_corrections(), 0U);
 }
 

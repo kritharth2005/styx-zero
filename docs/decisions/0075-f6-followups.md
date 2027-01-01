@@ -76,6 +76,23 @@ last evaluation. It skips a peer whose wanted tick has moved since,
 because that edge's event is on its way. The roam test passed 3 of 3
 afterwards.
 
+**A second window (found 2027-01-01 on PR #3).** A worker's data send
+stores `tx_first_since_rx`, then `tx_data`. A sweep that read `tx_data`
+between the two saw the new `tx_first_since_rx` with the old `tx_data`.
+The stale rule then looked due 15 s out, earlier than the armed timer,
+and the sweep counted a correction. This needs data in, data out, then an
+empty packet in (a keepalive or a path probe), so neither the stale rule
+nor the passive keepalive is armed. The path MTU tests do exactly that.
+- In CI the responder's engine asserted. Its peer then sent initiations
+  for 100 s with no answer, and the test hit ctest's 120 s timeout
+  (`NetnsMtu.w1.path-1400-4` and `path-1500-6`, runs 53186478682 and
+  53186474246).
+- The watchdog dump showed the assert in `styxB.log`.
+
+`WakeSeen` now carries `tx_first_since_rx`, read after `tx_data`. The
+sweep treats a moved `tx_first_since_rx` like a moved tick.
+`LifecycleDriver.SweepLeavesAHalfStoredSendAlone` asserts without the fix.
+
 ## 4. CF-4 send at W = 1 (0074)
 
 The path word is now read with the per-wakeup endpoint cache, not once

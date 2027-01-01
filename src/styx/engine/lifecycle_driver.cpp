@@ -71,7 +71,9 @@ constexpr i64 tick_ns = i64{1} << rt::timer_tick_shift;
 {
     bool const rx =
         (wanted & lc::wake_rx) != 0 && (now.rx_any != was.rx_any || now.rx_data != was.rx_data);
-    bool const tx = (wanted & lc::wake_tx) != 0 && now.tx_data != was.tx_data;
+    // tx_first alone moved: a send half stored, its tx_data still to come.
+    bool const tx =
+        (wanted & lc::wake_tx) != 0 && (now.tx_data != was.tx_data || now.tx_first != was.tx_first);
     return rx || tx;
 }
 
@@ -209,15 +211,13 @@ lc::Observed LifecycleDriver::observe(PeerId peer, MonoTime now, WakeSeen& seen)
     PeerActivity const& a = peers_.activity(peer);
     // seq_cst: the SetWake re-check compares with these (§6.2).
     seen = read_wake_ticks(a);
-    // Stored before tx_data by the worker, which publishes it.
-    u32 const tx_first = a.tx_first_since_rx.load(std::memory_order_relaxed);
     return lc::Observed{
         .endpoint = peers_.endpoint(peer).load().sin6_family != 0,
         .key = io_.keys(peer, now),
         .rx_any = rx_time(now, seen.rx_any),
         .rx_data = rx_time(now, seen.rx_data),
         .tx_data = tx_time(now, seen.tx_data),
-        .tx_first_since_rx = tx_time(now, tx_first),
+        .tx_first_since_rx = tx_time(now, seen.tx_first),
     };
 }
 
