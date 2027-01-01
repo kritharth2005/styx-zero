@@ -46,7 +46,7 @@ p99 at most +10%.
 Correctness: each passed the netns subset (combo, ofo, churn, nonce, gro,
 wggo rekey-load; 6 of 6). E2 also passed the subset under TSan (6 of 6) and
 the stall tests (stall, stall-idle, stall-bulk, wedge, backpressure,
-socket-drops; 6 of 6). The GenMC result for E2's push_wake model is in §4.
+socket-drops; 6 of 6). GenMC for E2's push_wake model did not finish (§4).
 
 ## 3. Results: 5 alternating rounds, medians [min-max], change against base
 
@@ -88,7 +88,9 @@ alternating, Gbit/s:
 | 2 | 6.00 / 5.95 | 6.33 / 6.34 (+5.5 / +6.6%) |
 | 4 | 5.99 / 5.98 | 5.74 / 5.75 (-4.2 / -3.8%) |
 
-GenMC (push_wake with E2's wake threshold): see the report for 2027-01-01.
+GenMC (push_wake with E2's wake threshold, RC11): no error in 100 minutes,
+but the run did not finish (timeout), so it proves nothing either way. The
+looser threshold lets the owner ring more often, which grows the state space.
 
 ## 5. What this says
 
