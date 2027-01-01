@@ -350,7 +350,7 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
                      p1[want->l4_offset() + 12] == run.doff &&
                      (want->family != proto::IpFamily::v4 || p1[0] == run.vihl);
     check(got.has_value() == may);
-    if (got) {
+    if (got && want) { // got implies want (checked above)
         check(got->family == want->family && got->ip_header_len == want->ip_header_len &&
               got->l4 == want->l4 && got->l4_header_len == want->l4_header_len &&
               got->total_len == want->total_len && got->fragment == want->fragment);

@@ -405,7 +405,7 @@ private:
         }
     }
 
-    WallTime wall_now() const
+    [[nodiscard]] WallTime wall_now() const
     {
         timespec ts{};
         // <time.h> is included; tidy attributes CLOCK_REALTIME to <linux/time.h>,
