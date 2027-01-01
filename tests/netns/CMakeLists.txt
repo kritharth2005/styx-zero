@@ -370,3 +370,13 @@ add_test(NAME NetnsEngine.w2.kernel.tun-deleted
 set_tests_properties(NetnsEngine.w2.kernel.tun-deleted PROPERTIES
     LABELS netns TIMEOUT 60
     ENVIRONMENT "${_engine_env};STYX_ENGINE_WORKERS=2")
+
+# run.sh dumps its state 10 s before the ctest timeout, which kills it
+# with no logs (0077 CI split follow-up).
+get_property(_netns_tests DIRECTORY PROPERTY TESTS)
+foreach(_t IN LISTS _netns_tests)
+    get_test_property(${_t} TIMEOUT _timeout)
+    if(_timeout)
+        set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT "STYX_NETNS_TIMEOUT=${_timeout}")
+    endif()
+endforeach()

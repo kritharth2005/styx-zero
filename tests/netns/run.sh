@@ -107,6 +107,29 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
+
+# Before the ctest timeout kills this script with no logs: dump where each
+# process waits, the inner TCP state and the engine logs, then keep them.
+watchdog() { # runs in a subshell forked at start, so it finds the engines itself
+    set +e
+    sleep "$1"
+    {
+        echo "=== watchdog: ctest timeout in 10 s"
+        ps -eo pgid,pid,ppid,stat,wchan:24,etimes,args --forest | awk -v g="$(ps -o pgid= $$ | tr -d ' ')" 'NR == 1 || $1 == g'
+        for p in $(pgrep -f -- "--config $work/engine"); do
+            for t in /proc/"$p"/task/*; do echo "engine $p task ${t##*/}: $(cat "$t"/comm 2>/dev/null) $(cat "$t"/wchan 2>/dev/null)"; done
+        done
+        for ns in "$nsA" "$nsB"; do echo "--- ss $ns"; ip netns exec "$ns" ss -tin 2>&1 | head -20; done
+        for f in "$work"/styx.log "$work"/styxB.log; do [[ -f $f ]] && { echo "--- tail $(basename "$f")"; tail -25 "$f"; }; done
+    } >"$work/watchdog.txt" 2>&1
+    cat "$work/watchdog.txt" >&2
+    if [[ -n ${STYX_NETNS_LOGS:-} ]]; then
+        mkdir -p "$STYX_NETNS_LOGS"; cp -r "$work" "$STYX_NETNS_LOGS/" 2>/dev/null; chmod -R a+rX "$STYX_NETNS_LOGS" 2>/dev/null
+    fi
+}
+if [[ ${STYX_NETNS_TIMEOUT:-0} -gt 20 ]]; then
+    watchdog $((STYX_NETNS_TIMEOUT - 10)) &
+fi
 set -E
 trap 'err_at="$LINENO: $BASH_COMMAND (exit $?)"' ERR
 
