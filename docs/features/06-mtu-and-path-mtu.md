@@ -1,7 +1,7 @@
 # Feature 6: MTU and Path MTU
 
-**Status:** designed 2026-12-30. M0 to M4 built 2026-12-31 (decisions 0066 to 0073); M5 measured 2026-12-31 (0074): three §11 targets missed, for the owner. Branch `feature-06-path-mtu`, created from the tip of `feature-05-crypto-pipeline`. Commit locally only. Do not push.
-**Read first:** `CLAUDE.md`, then Feature 1 (message format, padding), Feature 3 §4 to §7 (automaton style, epochs, roaming), Feature 4 §2 to §4 (vnet header, segmenter, GSO fallback), Feature 5 §2 and §5, and decisions 0048 and 0058 to 0064.
+**Status:** designed 2026-12-30. M0 to M4 built 2026-12-31 (decisions 0066 to 0073); M5 measured 2026-12-31 (0074); follow-ups in 0075 and 0076. Defaults and the W = 4 CF-4 caps set by the owner (0077). Branch `feature-06-path-mtu`, created from the tip of `feature-05-crypto-pipeline`.
+**Read first:** [`docs/ENGINEERING.md`](../ENGINEERING.md), then Feature 1 (message format, padding), Feature 3 §4 to §7 (automaton style, epochs, roaming), Feature 4 §2 to §4 (vnet header, segmenter, GSO fallback), Feature 5 §2 and §5, and decisions 0048 and 0058 to 0064.
 **Delivers:** a per-peer effective MTU; ICMP "packet too big" into the TUN for inner packets that cannot fit; path MTU probing between two Styx peers (the RFC 8899 method, over authenticated messages inside the tunnel); recovery when the path shrinks.
 **Does not deliver:** changes to the four WireGuard messages; probing toward stock WireGuard peers; changing the interface MTU at run time; routes or addresses (Feature 7); padding as a traffic-analysis defence.
 
@@ -147,7 +147,7 @@ Every earlier test stays unchanged and green.
 
 | Item | Target |
 |---|---|
-| CF-4 bulk at W = 1 to 4 | within 175 receive / 115 send, and no more than 2 cycles above Feature 5 |
+| CF-4 bulk at W = 1 to 4 | within 175 receive / 115 send at W = 1 and 2, 190 / 130 at W = 4 (0077), and no more than 2 cycles above Feature 5 |
 | Single-flow throughput | no lower than Feature 5 beyond run-to-run spread |
 | Throughput with a 1400-byte local link | reported against Feature 5, which falls back to single sends there |
 | Time to settle, clean 1500 path | 2 round trips after the first data |
